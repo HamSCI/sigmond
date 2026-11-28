@@ -1777,3 +1777,180 @@ class ManualHoldNamesTheCardsOwnRadiodTests(unittest.TestCase):
         self.assertEqual(rc, 0)
         restart.assert_called_once_with("radiod@south.service", [],
                                         stopped_recorder=False)
+
+
+class VbusSwitchLadderTests(PortResetHarness):
+    """Michael, 2026-11-28: the recovery ladder runs John's inline VBUS switch
+    first, then a hub port uhubctl can switch, then a request for a hand
+    replug.  The hub here is one uhubctl cannot switch at all, the worst case,
+    so any recovery comes from the switch alone."""
+
+    CFG = {"unit": "radiod@ac0g.service", "consumers": []}
+    TTY = "/dev/serial/by-id/usb-Silicon_Labs_CP2104_02EBDC4F-if00-port0"
+
+    def setUp(self):
+        super().setUp()
+        self.pulses, self.cuts_card, self.pulse_error = [], True, None
+        self.found = [sdr.vbus_switch.Candidate(self.TTY, "02EBDC4F", "3-1")]
+        for name, value in {
+            "hub_switchable": lambda loc: (False, []),
+            "all_rx888": lambda *a, **k: [self.card] if self.present else [],
+        }.items():
+            self._saved[name] = getattr(sdr, name)
+            setattr(sdr, name, value)
+        mod = sdr.vbus_switch
+        saved = (mod.pulse, mod.candidates)
+        self.addCleanup(lambda: (setattr(mod, "pulse", saved[0]),
+                                 setattr(mod, "candidates", saved[1])))
+        mod.pulse = self._pulse
+        mod.candidates = lambda *a, **k: list(self.found)
+
+    def _pulse(self, path, seconds, watch=None, **kw):
+        if self.pulse_error:
+            raise self.pulse_error
+        self.pulses.append((path, seconds))
+        was = self.present
+        if self.cuts_card:
+            self.present = False
+        left = watch() if watch else None
+        self.present = was if not self.cuts_card else True
+        return left
+
+    def test_a_wedge_on_an_unswitchable_hub_is_cleared_by_the_switch(self):
+        self.tick()
+        self.assertEqual(len(self.pulses), 1, self.log)
+        self.assertEqual(self.cycles, [])
+        self.assertGreaterEqual(self.pulses[0][1], sdr.vbus_switch.FIRMWARE_CLEAR_S)
+        self.assertTrue(any("recovered by a VBUS cut" in m for m in self.log), self.log)
+        self.assertEqual(self.restarts, ["radiod@ac0g.service"])
+        self.assertIn("port-reset", self.kinds())
+
+    def test_the_cut_respects_the_wedge_cooldown(self):
+        self.tick()
+        for _ in range(6):
+            self.tick()
+        self.assertEqual(len(self.pulses), 1)
+
+    def test_a_vanished_card_is_cut_even_on_a_data_only_hub(self):
+        self.CFG = dict(self.CFG, recover_port_data_only=True)
+        self.wedged = False
+        self.tick()                                 # learn the healthy card
+        self.assertEqual(self.pulses, [])
+        self.present = False
+        self.tick(dt=sdr.ABSENT_GRACE_S + 5)
+        self.tick()
+        self.assertEqual(len(self.pulses), 1, self.log)
+        self.assertNotIn("needs-replug", self.kinds())
+
+    def test_an_adopted_switch_that_does_not_cut_the_card_falls_back_and_is_dropped(self):
+        self.cuts_card = False
+        self.CFG = dict(self.CFG, recover_hub="1-1", recover_port="2")
+        self.tick()
+        self.assertEqual(len(self.pulses), 1)
+        self.assertEqual(len(self.cycles), 1, self.log)     # uhubctl, the next rung
+        st = json.loads((self.tmp / "sdr-recover.json").read_text())
+        self.assertIn(self.TTY, st["vbus_rejected"])
+        self.t += sdr.WEDGE_RESET_COOLDOWN_S
+        self.tick()
+        self.assertEqual(len(self.pulses), 1)               # never adopted again
+
+    def test_a_switch_that_cannot_open_falls_back_to_uhubctl(self):
+        self.pulse_error = sdr.vbus_switch.SwitchError("cannot open")
+        self.CFG = dict(self.CFG, recover_hub="1-1", recover_port="2")
+        self.tick()
+        self.assertEqual(len(self.cycles), 1, self.log)
+
+    def test_power_left_off_by_the_switch_asks_for_hands(self):
+        self.pulse_error = sdr.vbus_switch.SwitchError("restore failed",
+                                                       power_left_off=True)
+        self.tick()
+        self.assertIn("needs-replug", self.kinds())
+        self.assertEqual(self.cycles, [])
+
+    def test_two_cards_with_no_declared_pairing_never_cut(self):
+        other = sdr.Located("4-2", "4", "2", "OTHER", "5000", product="00f1")
+        sdr.all_rx888 = lambda *a, **k: [self.card, other]
+        self.tick()
+        self.assertEqual(self.pulses, [])
+
+    def test_a_declared_pairing_cuts_on_a_two_card_host(self):
+        other = sdr.Located("4-2", "4", "2", "OTHER", "5000", product="00f1")
+        sdr.all_rx888 = lambda *a, **k: [self.card, other]
+        self.CFG = dict(self.CFG, vbus_switch={"S": self.TTY})
+        self.tick()
+        self.assertEqual([p for p, _ in self.pulses], [self.TTY])
+
+    def test_probe_names_the_switch(self):
+        self.tick("--probe")
+        self.assertTrue(any("vbus_switch=" in m and self.TTY in m for m in self.log), self.log)
+
+
+class ManualHoldWithVbusSwitchTests(unittest.TestCase):
+    """--off / --on through the switch: no uhubctl, and the hold names it."""
+
+    TTY = "/dev/ttyUSB0"
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.hold = Path(self.tmp.name) / "sdr-hold.json"
+        mock.patch.object(sdr, "HOLD_PATH", self.hold).start()
+        mock.patch.object(sdr, "_stop_station").start()
+        self.uhub = mock.patch.object(sdr, "_uhubctl_set", return_value=True).start()
+        self.hub_sw = mock.patch.object(sdr, "hub_switchable").start()
+        mock.patch.object(sdr, "detect_radiod_unit", return_value="radiod@x.service").start()
+        mock.patch.object(sdr, "unit_for_serial", return_value=None).start()
+        mock.patch.object(sdr, "installed_units", return_value=[]).start()
+        mock.patch.object(sdr, "time").start().time.return_value = 1000.0
+        self.off = mock.patch.object(sdr, "start_holder",
+                                     return_value=(True, "sigmond-vbus-hold-CARD")).start()
+        self.stop_h = mock.patch.object(sdr, "stop_holder").start()
+        self.rel = mock.patch.object(sdr.vbus_switch, "release").start()
+        self.card = sdr.Located("2-1", "2", "1", "CARD", "5000", "1", "1", "00f1", "7")
+        mock.patch.object(sdr, "all_rx888", return_value=[self.card]).start()
+        self.addCleanup(mock.patch.stopall)
+        self.addCleanup(self.tmp.cleanup)
+
+    def test_off_cuts_through_the_switch_and_records_it(self):
+        with mock.patch.object(sdr, "locate_rx888", return_value=None):
+            rc = sdr.manual_off("CARD", {"vbus_switch": {"CARD": self.TTY}})
+        self.assertEqual(rc, 0)
+        self.off.assert_called_once_with(self.TTY, "CARD")
+        self.uhub.assert_not_called()
+        self.hub_sw.assert_not_called()
+        hold = json.loads(self.hold.read_text())["CARD"]
+        self.assertEqual(hold["vbus_switch"], self.TTY)
+        self.assertEqual(hold["vbus_holder"], "sigmond-vbus-hold-CARD")
+        self.assertEqual(hold["port_power"], "vbus-switch")
+
+    def test_off_whose_card_comes_back_says_the_cut_did_not_hold(self):
+        seen = iter([None] + [self.card] * 20)
+        with mock.patch.object(sdr, "locate_rx888", side_effect=lambda **k: next(seen)):
+            rc = sdr.manual_off("CARD", {"vbus_switch": {"CARD": self.TTY}})
+        self.assertEqual(rc, 1)
+
+    def test_on_releases_the_switch_not_uhubctl(self):
+        self.hold.write_text(json.dumps({"CARD": {
+            "serial": "CARD", "devpath": "2-1", "locations": [["2", "1", False]],
+            "vbus_switch": self.TTY, "vbus_holder": "sigmond-vbus-hold-CARD",
+            "radiod_unit": "radiod@x.service",
+            "consumers": [], "since": 1000.0}}))
+        with mock.patch.object(sdr, "wait_for_running_card",
+                               return_value=(self.card, "ready")), \
+             mock.patch.object(sdr, "restart_station", return_value=True):
+            rc = sdr.manual_on("CARD", {})
+        self.assertEqual(rc, 0)
+        self.stop_h.assert_called_once_with("sigmond-vbus-hold-CARD")
+        self.rel.assert_called_once_with(self.TTY)
+        self.uhub.assert_not_called()
+        self.assertFalse(self.hold.exists())
+
+    def test_off_whose_holder_will_not_start_keeps_the_hold_and_fails(self):
+        self.off.return_value = (False, "sigmond-vbus-hold-CARD")
+        rc = sdr.manual_off("CARD", {"vbus_switch": {"CARD": self.TTY}})
+        self.assertEqual(rc, 1)
+        self.assertIn("CARD", json.loads(self.hold.read_text()))
+
+
+def test_the_holder_unit_name_is_systemd_safe():
+    assert sdr.holder_unit("0009002B03C4142E") == "sigmond-vbus-hold-0009002B03C4142E"
+    assert sdr.holder_unit("2-1.4") == "sigmond-vbus-hold-214"

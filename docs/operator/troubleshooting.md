@@ -711,6 +711,32 @@ latched without its SuperSpeed link, asks for the replug at once. To see what
 the helper learned, run `sudo sigmond-sdr-recover --probe` `[VM]`; the line
 reads `power=usb2-only`, `data-only`, `unverified` or `both`.
 
+**An inline power switch.** Most hubs that claim to switch port power cut
+only the data link, so a card that needs a real power cycle stays dark until
+someone replugs it. A small inline switch fixes that. It sits in the RX888's
+own USB3 cable, and its USB-C control port appears as a Silicon Labs CP2104
+(`10c4:ea60`, `/dev/ttyUSB*`). `sigmond-sdr-recover` tries recovery in this
+order: the switch, then a hub port `uhubctl` can switch, then a request for a
+hand replug.
+
+On a machine with one RX888 and one CP2104, the helper finds the switch by
+itself. The first cut proves the pairing: the card must leave the bus while
+its power is off. If it stays, the helper stops using that CP2104 and moves
+to the next rung. On a machine with two or more cards, name each card's
+switch in `/etc/sigmond/topology.toml`; the helper never guesses which radio
+to cut:
+
+```toml
+[radiod.vbus_switch]
+"0009002B03C4142E" = "/dev/serial/by-id/usb-Silicon_Labs_CP2104_USB_to_UART_Bridge_Controller_02EBDC4F-if00-port0"
+```
+
+Use the `/dev/serial/by-id/` name, since `/dev/ttyUSB0` can change at boot.
+`sudo sigmond-sdr-recover --probe` names the switch it will use, and
+`--status` lists it beside each card. `--off --serial <card>` holds the card
+dark through the switch until `--on`. A cut lasts at least 5 s, because a
+shorter one can leave the card's firmware running.
+
 The heartbeat and the fleet board show the exit-1 findings as red, marked FAIL.
 They show `sdr-recovered` as amber, marked "unsure". `smd fleet doctor` lists a host that has only
 `sdr-recovered` under "clean, with reports:".

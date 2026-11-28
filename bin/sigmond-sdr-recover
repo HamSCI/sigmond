@@ -36,6 +36,14 @@ alarm per episode, "needs a hand replug at the RX888", and the helper stops
 resetting until the card comes back healthy.  It never resets a port that
 holds anything but the RX-888.
 
+**An inline VBUS switch comes first.**  John's switch (2026-11-28) sits in
+the RX-888's own cable and cuts its 5 V while a CP2104's RTS and DTR differ
+(lib/sigmond/vbus_switch.py).  Michael's ladder: that switch, then a hub port
+uhubctl can switch, then a hand-replug alarm.  A declared pairing
+(`[radiod.vbus_switch]`) or a lone CP2104 beside a lone card gets the first
+cut; a present card that stays on the bus through it sends the run to the
+next rung, and an adopted switch that failed so is never used again.
+
 Two rules govern the design, and AC0G-B4 taught both the hard way.
 
 **Fire on the cause, never on a consequence.**  timestd-hpps-watchdog restarted
@@ -136,6 +144,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)),
 from sigmond.paths import LIFECYCLE_LOCK  # noqa: E402
 from sigmond import sdr_events  # noqa: E402
 from sigmond import usb_hubs  # noqa: E402
+from sigmond import vbus_switch  # noqa: E402
 from sigmond import recorder_watchdog  # noqa: E402
 from sigmond.radiod_ready import READY_SETTLE_S  # noqa: E402
 
@@ -1309,6 +1318,68 @@ def _power_now(state: dict, cfg: dict) -> Tuple[str, str]:
     return port_power(halves, cfg)
 
 
+# ─── John's inline VBUS switch: the first rung ──────────────────────────────
+#
+# The recovery ladder (Michael, 2026-11-28): an inline VBUS switch first, then
+# a hub port uhubctl can switch, then a request for a hand replug.  The switch
+# cuts the card's own 5 V, which no consumer hub we measured does; see
+# lib/sigmond/vbus_switch.py for the device and how a pairing is found.
+
+
+def switch_pairing(cfg: dict, state: dict, present: bool
+                   ) -> Optional["vbus_switch.Pairing"]:
+    """The switch that powers the watched card, or None.  A pairing a cut has
+    disproved (state["vbus_rejected"]) is never adopted again."""
+    n = len(all_rx888()) if present else 0
+    try:
+        return vbus_switch.pairing_for(cfg, state.get("serial"), n,
+                                       rejected=state.get("vbus_rejected") or [])
+    except Exception as exc:  # noqa: BLE001 -- a scan fault must not stop recovery
+        _log(f"could not look for a VBUS switch: {exc}")
+        return None
+
+
+def cut_with_switch(pairing: "vbus_switch.Pairing", state: dict, now: float,
+                    present: bool, off_seconds: int) -> str:
+    """Cut the card's power through its switch: "cut", "fallback" (try the
+    next rung) or "left-off" (the switch may have left the card dark).
+
+    A present card must leave the bus during the cut.  If it stays, the
+    switch does not power this card: an adopted pairing is dropped for good,
+    a declared one is named as wrong, and the next rung runs."""
+    secs = max(float(off_seconds), vbus_switch.FIRMWARE_CLEAR_S)
+    serial = state.get("serial")
+    watch = (lambda: locate_rx888(serial=serial) is None) if present else None
+    state["last_cycle_at"] = now
+    state.pop("said", None)
+    save_state(state)
+    # A port-reset event, so sdr_events opens and closes episodes as before.
+    note_event("port-reset", f"vbus-switch {pairing.tty}")
+    _log(f"cutting the RX888's power for {secs:g} s through its switch "
+         f"{pairing.tty} ({pairing.how})")
+    try:
+        left = vbus_switch.pulse(pairing.tty, secs, watch=watch)
+    except vbus_switch.SwitchError as exc:
+        _log(f"switch {pairing.tty}: {exc}")
+        return "left-off" if exc.power_left_off else "fallback"
+    if left is False:
+        if pairing.how == "adopted":
+            rejected = state.setdefault("vbus_rejected", [])
+            if pairing.tty not in rejected:
+                rejected.append(pairing.tty)
+            _log(f"the card stayed on the bus while {pairing.tty} was cut — "
+                 f"that CP2104 does not power this card; not using it again")
+        else:
+            _log(f"⛔ the card stayed on the bus while its DECLARED switch "
+                 f"{pairing.tty} was cut — check [radiod.vbus_switch] in "
+                 f"{CONFIG_PATH}")
+        save_state(state)
+        return "fallback"
+    if left:
+        state["vbus_switch_proven"] = pairing.tty
+    return "cut"
+
+
 # ─── manual power control: --off / --on ──────────────────────────────────────
 #
 # Why this exists.  The only proof that a hub really cuts VBUS is watching the
@@ -1433,6 +1504,95 @@ def unit_for_serial(serial: Optional[str]) -> Optional[str]:
     return f"radiod@{inst}.service" if inst else None
 
 
+def _held_units(card: Located, cfg: dict) -> Tuple[Optional[str], List[str]]:
+    """The radiod that opens this card and the declared consumers, for a hold."""
+    radiod_unit = (unit_for_serial(card.serial) or cfg.get("unit")
+                   or detect_radiod_unit())
+    consumers, missing = expand_consumers_checked(cfg.get("consumers", []),
+                                                  installed_units())
+    if missing:
+        _log(f"declared consumers that match no installed unit: {missing}")
+    if not consumers:
+        _log("NO CONSUMERS DECLARED in [radiod].consumers — only radiod will "
+             "be stopped and restarted; recorders keep a stale RTP anchor "
+             "until restarted by hand.  Declare them in topology.toml.")
+    return radiod_unit, consumers
+
+
+def holder_unit(key: str) -> str:
+    """The transient unit that holds one card's switch cut."""
+    return "sigmond-vbus-hold-" + re.sub(r"[^A-Za-z0-9]", "", key or "card")
+
+
+def start_holder(tty: str, key: str) -> Tuple[bool, str]:
+    """Start the process that keeps the switch's port open with DTR low.
+    ⛔ The cut ends when the port closes (the cp210x driver resets the lines;
+    B1, 11-28), so the holder must outlive this command.  A transient unit
+    shows in systemctl, stops with --on, and fails safe: if it dies, power
+    comes back."""
+    unit = holder_unit(key)
+    r = _run(["systemd-run", f"--unit={unit}", "--collect",
+              f"--description=sigmond: hold RX-888 {key} off through its VBUS switch",
+              sys.executable or "/usr/bin/python3",
+              os.path.realpath(vbus_switch.__file__), "hold", tty], timeout=30)
+    if r.returncode != 0:
+        _log(f"could not start {unit}: {(r.stderr or '').strip()}")
+    return r.returncode == 0, unit
+
+
+def stop_holder(unit: str) -> None:
+    _run(["systemctl", "stop", unit], timeout=30)
+
+
+def manual_off_switch(card: Located, key: str, holds: dict,
+                      pairing: "vbus_switch.Pairing", cfg: dict) -> int:
+    """--off through the card's VBUS switch: no uhubctl, no shared-port
+    check (the switch powers nothing but this card).  A holder unit keeps the
+    cut; --on stops it."""
+    radiod_unit, consumers = _held_units(card, cfg)
+    locations = [[card.hub, card.port, False]]
+    if card.peer_hub and card.peer_port:
+        locations.append([card.peer_hub, card.peer_port, False])
+    holds[key] = {
+        "serial": card.serial, "devpath": card.devpath,
+        "locations": locations, "vbus_switch": pairing.tty,
+        "vbus_holder": holder_unit(key),
+        "radiod_unit": radiod_unit, "consumers": consumers,
+        "since": time.time(), "port_power": "vbus-switch",
+    }
+    save_hold(holds)
+    _log(f"hold written for {key}: the recovery timer and the radiod watchdog "
+         f"will leave this radio alone until --on")
+    with _with_lifecycle_lock():
+        _stop_station(radiod_unit, consumers)
+        _log(f"cutting power through the switch {pairing.tty} ({pairing.how})")
+        started, unit = start_holder(pairing.tty, key)
+        if not started:
+            _log("⛔ the cut did not start.  The hold stands; run --on to clear it")
+            return 1
+    gone = False
+    for _ in range(10):
+        time.sleep(1)
+        if locate_rx888(serial=card.serial) is None:
+            gone = True
+            break
+    if gone:
+        # A holder that died after the cut closed the port and gave the card
+        # its power back; the card then re-enumerates within seconds.
+        time.sleep(5)
+        gone = locate_rx888(serial=card.serial) is None
+    if not gone:
+        _log(f"⛔ {card.serial or card.devpath} is on the bus with its switch "
+             f"cut — the holder {holder_unit(key)} died, or the switch does "
+             f"not power this card.  The hold stands; run --on to restore")
+        return 1
+    _log(f"{card.serial or card.devpath} is off the bus and held off by its "
+         f"switch {pairing.tty}.  Its LED should be dark.  Restore with: "
+         f"sigmond-sdr-recover --on"
+         + (f" --serial {card.serial}" if card.serial else ""))
+    return 0
+
+
 def manual_off(serial: Optional[str], cfg: dict) -> int:
     """Take one RX-888's port down and LEAVE it down, under a hold."""
     card, err = _select_card(serial)
@@ -1446,6 +1606,13 @@ def manual_off(serial: Optional[str], cfg: dict) -> int:
              f"{time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(holds[key].get('since', 0)))}"
              f" — run --on first")
         return 1
+
+    # 0. The ladder's first rung: the card's own VBUS switch.
+    pairing = vbus_switch.pairing_for(
+        cfg, card.serial, len(all_rx888()),
+        rejected=load_state().get("vbus_rejected") or [])
+    if pairing is not None:
+        return manual_off_switch(card, key, holds, pairing, cfg)
 
     # 1. Every half of the physical jack must be switchable, or "off" is a
     #    half-measure: the card keeps VBUS from the half uhubctl could not
@@ -1475,16 +1642,7 @@ def manual_off(serial: Optional[str], cfg: dict) -> int:
             + " — a power cut would drop it too")
         return 1
 
-    radiod_unit = (unit_for_serial(card.serial) or cfg.get("unit")
-                   or detect_radiod_unit())
-    consumers, missing = expand_consumers_checked(cfg.get("consumers", []),
-                                                  installed_units())
-    if missing:
-        _log(f"declared consumers that match no installed unit: {missing}")
-    if not consumers:
-        _log("NO CONSUMERS DECLARED in [radiod].consumers — only radiod will "
-             "be stopped and restarted; recorders keep a stale RTP anchor "
-             "until restarted by hand.  Declare them in topology.toml.")
+    radiod_unit, consumers = _held_units(card, cfg)
 
     power, why = port_power(halves, cfg)
     # 3. Write the hold BEFORE touching anything, so a timer that fires while
@@ -1644,12 +1802,21 @@ def manual_on(serial: Optional[str], cfg: dict,
         return 1
 
     ok = True
-    for hub, port, exact in _ss_first(locations):
-        _log(f"switching hub {hub} port {port} ON{' (exact)' if exact else ''}")
-        if not _uhubctl_set(hub, port, exact, "on"):
-            _log(f"⛔ PORT LEFT OFF on hub {hub} port {port} — every uhubctl "
-                 f"form failed; this needs a human at the hub")
+    if hold.get("vbus_switch"):
+        _log(f"restoring power through the switch {hold['vbus_switch']}")
+        stop_holder(hold.get("vbus_holder") or holder_unit(key))
+        try:
+            vbus_switch.release(hold["vbus_switch"])
+        except vbus_switch.SwitchError as exc:
+            _log(f"⛔ {exc}; this needs a human at the switch")
             ok = False
+    else:
+        for hub, port, exact in _ss_first(locations):
+            _log(f"switching hub {hub} port {port} ON{' (exact)' if exact else ''}")
+            if not _uhubctl_set(hub, port, exact, "on"):
+                _log(f"⛔ PORT LEFT OFF on hub {hub} port {port} — every uhubctl "
+                     f"form failed; this needs a human at the hub")
+                ok = False
     if not ok:
         _log("the hold STAYS so the watchdogs do not fight you while the port "
              "is dark; clear it with --on once the port is back")
@@ -1704,13 +1871,17 @@ def manual_status(cfg: dict) -> int:
         note = known_hub_note(card)
         if note:
             _log(f"  {note}")
+        pairing = vbus_switch.pairing_for(cfg, card.serial, len(cards))
+        if pairing:
+            _log(f"  VBUS switch: {pairing.tty} ({pairing.how})")
     if not holds:
         _log("no manual hold is in force — automatic recovery is active")
         return 0
     for key, hold in sorted(holds.items()):
         since = time.strftime("%Y-%m-%dT%H:%M:%SZ",
                               time.gmtime(hold.get("since", 0)))
-        locs = ", ".join(f"hub {h} port {p}" for h, p, _ in hold.get("locations", []))
+        locs = (f"switch {hold['vbus_switch']}" if hold.get("vbus_switch") else
+                ", ".join(f"hub {h} port {p}" for h, p, _ in hold.get("locations", [])))
         _log(f"HELD OFF: {key} since {since} ({locs}); port switching is "
              f"{hold.get('port_power', 'unknown')}.  Restore with "
              f"--on --serial {key}")
@@ -1891,11 +2062,13 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     locations = [tuple(l) for l in state.get("locations") or []] \
         if not cfg.get("recover_hub") else [(hub, port, False)]
     bootstrapped = False
+    switch = switch_pairing(cfg, state, present)
 
     if args.probe:
         _log(f"hub={hub} port={port} ({source}) switchable={state.get('switchable')} "
              f"power={_power_now(state, cfg)[0]} "
              f"control={locations or 'none'} serial={state.get('serial')} "
+             f"vbus_switch={f'{switch.tty} ({switch.how})' if switch else 'none'} "
              f"radiod_unit={radiod_unit} consumers={patterns or 'NONE DECLARED'}")
         note = known_hub_note(locate_rx888()) if present else None
         if note:
@@ -1903,7 +2076,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         save_state(state)
         return 0
 
-    if not (hub and port) and not present:
+    if not (hub and port) and not present and switch is None:
         # Bootstrap: never seen, nothing learned -- but a latched card is
         # visible as a device-less port on a switchable hub.  See
         # bootstrap_locations().
@@ -1918,7 +2091,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                  "hub (a latched RX-888 looks exactly like that, and a port "
                  "with a working device on it is never a candidate): "
                  + ", ".join(f"{h} p{p}" for h, p, _ in boot))
-    if not (hub and port):
+    if not (hub and port) and switch is None:
         msg = ("no hub/port to cycle: nothing in [radiod] and the "
                "card was never seen on a bus this helper could inspect — "
                + ("it is absent right now; cannot recover" if not present
@@ -1938,7 +2111,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         # Cycling is what makes the card exist; radiod is configured after.
         _log("no radiod unit yet — resetting the port anyway to bring the card back, "
              "then bring-up can configure radiod against real hardware")
-    if state.get("switchable") is False and not cfg.get("recover_hub"):
+    if state.get("switchable") is False and not cfg.get("recover_hub") \
+            and switch is None:
         if not present:
             msg = (f"card absent but hub {hub} port {port} cannot "
                    f"be switched — a manual replug is the only recovery")
@@ -2011,7 +2185,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     # v3.73 row 9: on a port where no reset can clear this fault, ask for the
     # hand replug at once instead of resetting and waiting.  AC0G-B4, 10-15: a
     # reset that reached only the hub's USB2 half left the RX888 latched.
-    if decision.cycle and not bootstrapped:
+    if decision.cycle and not bootstrapped and switch is None:
         power, pwhy = _power_now(state, cfg)
         if not present:
             trigger = "absent"
@@ -2045,85 +2219,101 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         _log("dry run — no port reset performed")
         return 0
 
-    # ⛔ LEARNED LOCATIONS ARE BUS PATHS, AND BUS PATHS MOVE ACROSS A REBOOT.
-    # "5-1" is not a hub, it is wherever the kernel happened to enumerate a hub
-    # this boot.  AI6VN, 2026-09-29: the card was learned at hub 4-1 port 4
-    # while 4-1 WAS the USB3 hub; after a reboot the buses renumbered so that
-    # 4-1 became the USB2 hub and the card's real home became 5-1.  The card
-    # had already vanished by the time the system came up, so there was never a
-    # moment with the card present in which to re-learn -- and the helper then
-    # dutifully reset the USB2 hub's port 4, which was EMPTY, once per
-    # attempt, while the card sat on the SuperSpeed half.  rob
-    # replugged the cable by hand and it came straight back at 5 Gbps.
-    #
-    # So when the card is ABSENT, never trust the learned path alone.  Union it
-    # with every device-less port on every switchable hub -- which is what
-    # bootstrap_locations() already finds, and which by construction includes
-    # the card's real port however the buses were numbered this boot.  A port
-    # with a working device on it is never in that set, so the GPSDO, the TS-1
-    # and the magnetometer are never touched.
-    targets = list(locations or [])
-    if not present:
-        extra = [l for l in bootstrap_locations() if l not in targets]
-        if extra:
-            _log(f"card absent — also cycling every device-less port, since a "
-                 f"learned bus path can point at different hardware after a "
-                 f"reboot: {extra}")
-            targets += extra
-    if not targets:
-        targets = [(hub, str(port), False)]
-    # ⛔ Never reset a port that holds anything but the RX-888: the reset
-    # drops the data link of everything on it, and a GPSDO loses lock.
-    # Only the occupied ports drop out; the refusal is not an attempt, so it
-    # sets no cooldown, and it is logged once per change.
-    targets, dirty = partition_targets(targets)
-    if dirty:
-        msg = ("REFUSING the port reset on "
-               + ", ".join(f"hub {h} port {p}: " + ", ".join(f"{d} ({i})" for d, i in o)
-                           for (h, p, _), o in dirty)
-               + " — it shares the port (either half) with the RX-888 and "
-                 "would be dropped too")
-        log_on_change(state, msg)
-    if not targets:
-        save_state(state)
-        return 1 if args.ensure_present else 0
-    # ⛔ DO NOT SPEND A CYCLE -- OR A COOLDOWN -- ON A PORT THAT IS NOT THERE.
-    # See live_targets(): a learned path that no longer resolves is the exact
-    # shape of AI6VN's 2026-10-21 failure, where the cooldown that followed
-    # hid a working hub behind a stale address.
-    # ⚠ REPORT staleness; do NOT withhold the attempt on it.  "uhubctl did
-    # not confirm this port" is not "this port does not exist" -- it is also
-    # what a stubbed, unreadable or merely unlucky probe looks like, and a
-    # probe that cannot confirm must never be the reason a vanished card goes
-    # unrecovered.  So the cycle still runs on everything; what changes is
-    # that a stale address is NAMED, and an all-stale pass does not burn a
-    # cooldown it would spend hiding the real problem.
-    live, stale = live_targets(targets)
-    if stale:
-        log_on_change(state, "learned port(s) uhubctl can no longer address: "
-                      + ", ".join(f"hub {h} port {p}" for h, p, _ in stale)
-                      + " — the bus has renumbered since they were learned; "
-                        "cycling them anyway, but this is the AI6VN 2026-10-21 "
-                        "shape, where a stale path hid a working hub")
-    state["last_cycle_at"] = now
-    state.pop("said", None)     # after a reset, the next "holding" carries news
-    save_state(state)
-    # Record before the reset: a failed one still counts as an attempt, and
-    # the record survives a helper that dies mid-reset.
-    note_event("port-reset", " ".join(f"{h}p{p}" for h, p, _ in targets))
-    if not cycle_port(targets, args.off_seconds):
-        if not live:
-            # Nothing we switched was even addressable, so this was not a real
-            # attempt: clear the cooldown stamp rather than hold off, and force
-            # a fresh probe so the next pass can find the card's true address.
-            state.pop("last_cycle_at", None)
-            state.pop("switchable", None)
-            log_on_change(state, "NO ADDRESSABLE PORT was cycled — every learned "
-                          "location is stale. Not holding off: a cooldown here "
-                          "would hide the fault. If this repeats, the card or "
-                          "its hub needs replugging at the machine.")
+    used_switch = False
+    if switch is not None:
+        outcome = cut_with_switch(switch, state, now, present, args.off_seconds)
+        if outcome == "left-off":
+            _raise_replug_alarm(state, now, f"the switch {switch.tty} may have "
+                                f"left the card without power")
+            return 1
+        used_switch = outcome == "cut"
+        if not used_switch and not (hub and port):
+            _raise_replug_alarm(state, now, f"the switch {switch.tty} did not "
+                                f"cut this card and no hub port can be reset")
+            return 1
+    if used_switch:
+        hp = split_devpath(state.get("devpath") or "")
+        targets = [(hp[0], hp[1], False)] if hp else []
+    else:
+        # ⛔ LEARNED LOCATIONS ARE BUS PATHS, AND BUS PATHS MOVE ACROSS A REBOOT.
+        # "5-1" is not a hub, it is wherever the kernel happened to enumerate a hub
+        # this boot.  AI6VN, 2026-09-29: the card was learned at hub 4-1 port 4
+        # while 4-1 WAS the USB3 hub; after a reboot the buses renumbered so that
+        # 4-1 became the USB2 hub and the card's real home became 5-1.  The card
+        # had already vanished by the time the system came up, so there was never a
+        # moment with the card present in which to re-learn -- and the helper then
+        # dutifully reset the USB2 hub's port 4, which was EMPTY, once per
+        # attempt, while the card sat on the SuperSpeed half.  rob
+        # replugged the cable by hand and it came straight back at 5 Gbps.
+        #
+        # So when the card is ABSENT, never trust the learned path alone.  Union it
+        # with every device-less port on every switchable hub -- which is what
+        # bootstrap_locations() already finds, and which by construction includes
+        # the card's real port however the buses were numbered this boot.  A port
+        # with a working device on it is never in that set, so the GPSDO, the TS-1
+        # and the magnetometer are never touched.
+        targets = list(locations or [])
+        if not present:
+            extra = [l for l in bootstrap_locations() if l not in targets]
+            if extra:
+                _log(f"card absent — also cycling every device-less port, since a "
+                     f"learned bus path can point at different hardware after a "
+                     f"reboot: {extra}")
+                targets += extra
+        if not targets:
+            targets = [(hub, str(port), False)]
+        # ⛔ Never reset a port that holds anything but the RX-888: the reset
+        # drops the data link of everything on it, and a GPSDO loses lock.
+        # Only the occupied ports drop out; the refusal is not an attempt, so it
+        # sets no cooldown, and it is logged once per change.
+        targets, dirty = partition_targets(targets)
+        if dirty:
+            msg = ("REFUSING the port reset on "
+                   + ", ".join(f"hub {h} port {p}: " + ", ".join(f"{d} ({i})" for d, i in o)
+                               for (h, p, _), o in dirty)
+                   + " — it shares the port (either half) with the RX-888 and "
+                     "would be dropped too")
+            log_on_change(state, msg)
+        if not targets:
             save_state(state)
-        return 1
+            return 1 if args.ensure_present else 0
+        # ⛔ DO NOT SPEND A CYCLE -- OR A COOLDOWN -- ON A PORT THAT IS NOT THERE.
+        # See live_targets(): a learned path that no longer resolves is the exact
+        # shape of AI6VN's 2026-10-21 failure, where the cooldown that followed
+        # hid a working hub behind a stale address.
+        # ⚠ REPORT staleness; do NOT withhold the attempt on it.  "uhubctl did
+        # not confirm this port" is not "this port does not exist" -- it is also
+        # what a stubbed, unreadable or merely unlucky probe looks like, and a
+        # probe that cannot confirm must never be the reason a vanished card goes
+        # unrecovered.  So the cycle still runs on everything; what changes is
+        # that a stale address is NAMED, and an all-stale pass does not burn a
+        # cooldown it would spend hiding the real problem.
+        live, stale = live_targets(targets)
+        if stale:
+            log_on_change(state, "learned port(s) uhubctl can no longer address: "
+                          + ", ".join(f"hub {h} port {p}" for h, p, _ in stale)
+                          + " — the bus has renumbered since they were learned; "
+                            "cycling them anyway, but this is the AI6VN 2026-10-21 "
+                            "shape, where a stale path hid a working hub")
+        state["last_cycle_at"] = now
+        state.pop("said", None)     # after a reset, the next "holding" carries news
+        save_state(state)
+        # Record before the reset: a failed one still counts as an attempt, and
+        # the record survives a helper that dies mid-reset.
+        note_event("port-reset", " ".join(f"{h}p{p}" for h, p, _ in targets))
+        if not cycle_port(targets, args.off_seconds):
+            if not live:
+                # Nothing we switched was even addressable, so this was not a real
+                # attempt: clear the cooldown stamp rather than hold off, and force
+                # a fresh probe so the next pass can find the card's true address.
+                state.pop("last_cycle_at", None)
+                state.pop("switchable", None)
+                log_on_change(state, "NO ADDRESSABLE PORT was cycled — every learned "
+                              "location is stale. Not holding off: a cooldown here "
+                              "would hide the fault. If this repeats, the card or "
+                              "its hub needs replugging at the machine.")
+                save_state(state)
+            return 1
     t_on = time.time()      # the port is back ON: only the kernel's words after this count
     state["card_return_at"] = t_on
     if not wait_for_device():
@@ -2146,7 +2336,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         if card is not None and card.product == "00f1":
             break
         time.sleep(2)
-    verdict, why = classify_return(card, kernel_latch_errors(t_on, port_prefixes(targets)))
+    verdict, why = classify_return(card, kernel_latch_errors(
+        t_on, port_prefixes(targets) if targets else None))
     if verdict != "recovered":
         _raise_replug_alarm(state, now, why)
         return 1
@@ -2168,7 +2359,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     with _with_lifecycle_lock():
         ok = restart_station(radiod_unit, consumers)
     if ok:
-        _log(f"recovered by port reset ({why}; radiod ready)")
+        _log(f"recovered by {'a VBUS cut' if used_switch else 'port reset'} "
+             f"({why}; radiod ready)")
         state.pop("latched", None)
         state.pop("replug_alarm_at", None)
         save_state(state)

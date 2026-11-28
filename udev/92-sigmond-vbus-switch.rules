@@ -1,0 +1,6 @@
+# John's inline RX-888 power switch: a CP2104 (10c4:ea60) whose RTS and DTR
+# lines cut the card's VBUS while they differ (lib/sigmond/vbus_switch.py).
+# `sigmond-sdr-recover --off` keeps a holder process on the port; ModemManager
+# probing every new ttyUSB has no business there, and on a station no CP210x
+# is a modem.
+SUBSYSTEM=="tty", ATTRS{idVendor}=="10c4", ATTRS{idProduct}=="ea60", ENV{ID_MM_DEVICE_IGNORE}="1"

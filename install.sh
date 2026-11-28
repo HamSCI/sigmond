@@ -1020,6 +1020,10 @@ $SUDO install -m 0644 "$REPO_DIR/udev/90-sigmond-sdr-arrival.rules" \
 # /var/lib/sigmond/sdr-events.jsonl, which smd doctor reads.
 $SUDO install -m 0644 "$REPO_DIR/udev/91-sigmond-sdr-event.rules" \
      /etc/udev/rules.d/91-sigmond-sdr-event.rules
+# An inline VBUS switch's CP2104: ModemManager must never open it, since an
+# open turns a held-off RX888 back on (lib/sigmond/vbus_switch.py).
+$SUDO install -m 0644 "$REPO_DIR/udev/92-sigmond-vbus-switch.rules" \
+     /etc/udev/rules.d/92-sigmond-vbus-switch.rules
 $SUDO udevadm control --reload-rules 2>/dev/null || true
 $SUDO systemctl daemon-reload
 # enable, NOT --now: on an already-running station this must wait for a boot,
