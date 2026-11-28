@@ -177,6 +177,18 @@ def _reset_dropped(monkeypatch):
     monkeypatch.setattr(client_kit, "_DROPPED_UID", None)
 
 
+def _stat_like(st, **owner):
+    """A copy of a real stat result with only the named fields changed.
+
+    These tests patch os.fstat for the whole process, so pytest itself calls
+    the stub too.  A stub with five fields broke CI (Python 3.11.18) with
+    "'types.SimpleNamespace' object has no attribute 'st_size'"; every other
+    field must pass through untouched."""
+    fields = {k: getattr(st, k) for k in dir(st) if k.startswith("st_")}
+    fields.update(owner)
+    return types.SimpleNamespace(**fields)
+
+
 def _fake_root(monkeypatch):
     calls = []
     monkeypatch.setattr(os, "geteuid", lambda: 0)
@@ -422,8 +434,7 @@ def test_drop_to_owner_refuses_a_root_owned_file(monkeypatch, tmp_path):
 
     def root_fstat(fd):
         st = real_fstat(fd)
-        return types.SimpleNamespace(st_uid=0, st_gid=0, st_dev=st.st_dev, st_ino=st.st_ino,
-                                     st_mode=st.st_mode)
+        return _stat_like(st, st_uid=0, st_gid=0)
     monkeypatch.setattr(os, "fstat", root_fstat)
     with pytest.raises(ValueError, match="root-owned"):
         client_kit.drop_to_owner(str(p))
@@ -441,8 +452,7 @@ def test_drop_to_owner_raises_for_a_second_owner(monkeypatch, tmp_path):
 
     def other(fd):
         st = real_fstat(fd)
-        return types.SimpleNamespace(st_uid=st.st_uid + 1, st_gid=st.st_gid, st_dev=st.st_dev,
-                                     st_ino=st.st_ino, st_mode=st.st_mode)
+        return _stat_like(st, st_uid=st.st_uid + 1)
     monkeypatch.setattr(os, "fstat", other)
     with pytest.raises(ValueError, match="already dropped"):
         client_kit.drop_to_owner(str(b))
