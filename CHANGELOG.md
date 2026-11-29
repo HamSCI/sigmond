@@ -77,6 +77,42 @@ systemctl disable --now sigmond-recorder-watchdog.timer sigmond-storage-expire.t
 
 ---
 
+## sigmond v3.95.1 — a point release of v3.95
+
+The first point release: the v3.95 list with two pins moved, and nothing else.  No new
+image; a station takes it with `smd align`.
+
+### MSK144 side-by-side instances stay off the uploads
+
+- **meteor-scatter 907c7b2 → b8c718f.**  A meteor-scatter config can mark its instance
+  `variant = "f32"` under `[instance]`.  A variant records the same radiod as the
+  station's own instance, under the same reporter ID, and captures I/Q into an archive
+  of its own (`archive-f32`, 20 GB cap).  It never sends a spot anywhere: it starts no
+  PSKReporter sender, and the rows it writes to `psk.spots` carry `local = 1`, which
+  every upload source skips.  Before this, a side-by-side copy with delivery set to
+  `off` still reached wsprdaemon.org inside the WSPR upload, so each spot counted twice.
+  Five stations run F32 variants for the Geminids comparison.
+
+### Fewer dropped packets
+
+- **ka9q-python def52d8 (3.28.0) → 591700e (3.30.0).**  Each client's multicast socket
+  received every group on the host, not just the one it joined, and filtered the rest
+  in Python.  On a busy host that cost every client its own packets: B2 dropped 1.6
+  million datagrams a minute, and psk-recorder and wspr-recorder logged hundreds of
+  gaps an hour.  A socket now receives only its own group (`IP_MULTICAST_ALL = 0`).
+  3.29.0 rides along: SpectrumStream refreshes its channel's lifetime on every poll, so
+  radiod reaps the channel of a client that died.  The ka9q-radio pin stays.
+
+### How it was proven
+
+meteor-scatter's suite passed (740, plus one failure that the old pin shares).
+AC0G-ND, B2 (AC0G-B1A), W2NAF, AB4EJ-RX888 and WB6CXC-7 have run b8c718f with an F32
+variant since 2026-11-29 15:00 UTC.  ka9q-python's suite passed for 3.30.0, and B2 has
+run the multicast fix since 2026-11-28 23:20 UTC.  The canary line on the Release page records the
+canary run on B4 and SIGMA.
+
+---
+
 ## sigmond v3.95 — blessed 2026-11-25
 
 A release of fixes.  Sensed bring-up and run-with-purpose wait for the package pilot.
