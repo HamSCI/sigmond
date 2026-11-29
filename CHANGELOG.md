@@ -77,7 +77,51 @@ systemctl disable --now sigmond-recorder-watchdog.timer sigmond-storage-expire.t
 
 ---
 
-## sigmond v3.95.1 — a point release of v3.95
+## sigmond v3.95.2 — a point release of v3.95
+
+Follows v3.95.1: its two pins stay, and two more move.  No new image; a station
+takes it with `smd align`.
+
+### Spots that never reached wsprdaemon.org
+
+- **hs-uploader b579b78 → 95addc4.**  The WSPR tar carries each cycle's FT8, FT4
+  and MSK144 spots, and two faults left some of them out.
+  - The tar chose a cycle's spots by comparing times as text.  The station stores
+    a spot's time as `…T10:06:00+00:00` while the cycle reads `…T10:06:00Z`, and
+    `+` sorts before `Z`.  So a spot timed exactly on its cycle's start fell into
+    the previous cycle, which had already shipped.  Every station lost every FT8
+    and FT4 slot that starts on an even minute, one slot in eight: on AC0G-B4,
+    no such FT8 spot reached wsprdaemon.org in 12 hours, against 39,519 from the
+    odd minutes.  The times are now compared as instants.
+  - A cycle shipped a few seconds after it ended, but meteor-scatter writes a
+    15-second MSK144 cycle 10 seconds after its first spot, so the last slot of a
+    cycle never rode.  About half of all MSK144 spots went missing.  A cycle that
+    carries these spots now waits 60 seconds past its end; a cycle without them
+    ships as before.
+  - The same update brings two earlier commits that ship the chirp scout's rows.
+    A station without a scout sends nothing new.
+
+### HFDL timing that stopped for good
+
+- **hfdl-recorder 3de4a6d → 42c1a24.**  After one long gap in the stream, which
+  ka9q-python fills with zeros and hands over as a single block, the squitter
+  window keeper treated that block's size as normal for good.  Every later
+  window then read as too late, and nothing was saved until the recorder
+  restarted: AC0G-B2 lost 15 hours of HFDL timing on both receivers on 11-28.
+  The keeper now sizes its guard from recent blocks only.
+
+### How it was proven
+
+hs-uploader's suite passed (1,306), with three new tests that fail on the old
+code; hfdl-recorder's passed (421), with one.  AC0G-B4 ran hs-uploader 95addc4
+from 2026-11-29 20:18 UTC: in its first minutes wsprdaemon.org received 424 FT8
+spots from even-minute slots against 417 from odd ones, where it had received
+none.  AC0G-B2 ran hfdl-recorder 42c1a24 from 19:59 UTC.  The canary line on the
+Release page records the rest.
+
+---
+
+## sigmond v3.95.1 — blessed 2026-11-29, a point release of v3.95
 
 The first point release: the v3.95 list with two pins moved, and nothing else.  No new
 image; a station takes it with `smd align`.
