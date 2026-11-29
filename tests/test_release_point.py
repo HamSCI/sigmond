@@ -1,0 +1,178 @@
+"""sigmond.release_point: which pins a point release may move, and its manifest."""
+import hashlib
+
+import pytest
+
+from sigmond import release_point as rp
+from sigmond.align import _preamble
+from sigmond.doctor import _parse_manifest_components
+from sigmond.release_list import ROWS, ReleaseList, parse_list, format_list
+
+
+def sha(i):
+    return hashlib.sha1(str(i).encode()).hexdigest()
+
+
+BASE = ReleaseList("v3.95", {n: sha(i) for i, n in enumerate(ROWS)})
+SIGMOND_BASE = sha(500)
+SIGMOND_POINT = sha(501)
+FIX = sha(900)
+
+
+def point(version="v3.95.1", **moves):
+    comps = dict(BASE.components)
+    comps.update({k.replace("_", "-") if k != "ubersdr_wsprd" else k: v
+                  for k, v in moves.items()})
+    return ReleaseList(version, comps)
+
+
+def base_manifest(version="v3.95"):
+    # The image row lives in the preamble (appliance_commit), not the block.
+    rows = {n: s for n, s in BASE.components.items() if n != "sigmond-proxmox"}
+    rows["sigmond"] = SIGMOND_BASE
+    width = max(len(n) for n in rows)
+    block = "\n".join(f"    {n:<{width}} {s[:7]}" for n, s in sorted(rows.items()))
+    return (f"image_version: {version}\n"
+            f"appliance_commit: {BASE.components['sigmond-proxmox']}\n"
+            f"appliance_tag: {version}\n"
+            f"wizard_commit: {SIGMOND_BASE}\n"
+            "firstboot_sha256: " + "f" * 64 + "\n"
+            "built_utc: 2026-11-24T16:15:33+00:00\n"
+            "native_built_onion: " + BASE.components["onion"] + "\n"
+            "image_sha256: " + "e" * 64 + "\n"
+            "\n"
+            "image:      (unstamped)\n"
+            "\n"
+            "components (live):\n"
+            f"{block}\n"
+            "\n"
+            "what each is at (newest first):\n"
+            f"    2026-11-24  sigmond   {SIGMOND_BASE[:8]}  release: v3.95 candidate 3\n")
+
+
+def test_base_of():
+    assert rp.base_of("v3.95.1") == "v3.95"
+    assert rp.base_of("v3.100.12") == "v3.100"
+
+
+@pytest.mark.parametrize("bad", ["v3.95", "v3.95.0", "3.95.1", "v3.95.1-rc1", "", None])
+def test_base_of_refuses_a_non_point(bad):
+    with pytest.raises(rp.PointError):
+        rp.base_of(bad)
+
+
+def test_one_moved_pin():
+    assert rp.moved_rows(BASE, point(meteor_scatter=FIX)) == {
+        "meteor-scatter": (BASE.components["meteor-scatter"], FIX)}
+
+
+def test_two_moved_pins():
+    moved = rp.moved_rows(BASE, point(meteor_scatter=FIX, hs_uploader=sha(901)))
+    assert sorted(moved) == ["hs-uploader", "meteor-scatter"]
+
+
+def test_three_moved_pins_refuse():
+    with pytest.raises(rp.PointError, match="at most 2"):
+        rp.moved_rows(BASE, point(meteor_scatter=FIX, hs_uploader=sha(901),
+                                  callhash=sha(902)))
+
+
+def test_no_moved_pin_refuses():
+    with pytest.raises(rp.PointError, match="moves no pin"):
+        rp.moved_rows(BASE, point())
+
+
+@pytest.mark.parametrize("row", ["sigmond-proxmox", "ka9q-radio", "ft8_lib", "onion",
+                                 "wsjtx", "ubersdr_wsprd"])
+def test_fixed_rows_refuse(row):
+    comps = dict(BASE.components, **{row: FIX})
+    with pytest.raises(rp.PointError, match="cannot move " + row):
+        rp.moved_rows(BASE, ReleaseList("v3.95.1", comps))
+
+
+def test_wrong_base_refuses():
+    with pytest.raises(rp.PointError, match="not a point of v3.95"):
+        rp.moved_rows(BASE, point("v3.96.1", meteor_scatter=FIX))
+
+
+def test_full_version_refuses():
+    with pytest.raises(rp.PointError, match="not a point version"):
+        rp.moved_rows(BASE, point("v3.96", meteor_scatter=FIX))
+
+
+def test_added_or_dropped_row_refuses():
+    comps = dict(BASE.components, newthing=FIX)
+    with pytest.raises(rp.PointError, match="adds newthing"):
+        rp.moved_rows(BASE, ReleaseList("v3.95.1", comps))
+    comps = dict(BASE.components)
+    del comps["callhash"]
+    with pytest.raises(rp.PointError, match="drops callhash"):
+        rp.moved_rows(BASE, ReleaseList("v3.95.1", comps))
+
+
+def test_manifest_names_the_point_and_moves_the_rows():
+    text = rp.point_manifest(base_manifest(), BASE, point(meteor_scatter=FIX), SIGMOND_POINT)
+    assert _preamble(text, "image_version") == "v3.95.1"
+    assert _preamble(text, "appliance_tag") == "v3.95.1"
+    assert _preamble(text, "point_of") == "v3.95"
+    assert _preamble(text, "wizard_commit") == SIGMOND_POINT
+    assert _preamble(text, "appliance_commit") == BASE.components["sigmond-proxmox"]
+    assert _preamble(text, "image_sha256") is None
+    assert _preamble(text, "native_built_onion") == BASE.components["onion"]
+    rows = _parse_manifest_components(text)
+    assert rows["sigmond"] == SIGMOND_POINT[:9]
+    assert rows["meteor-scatter"] == FIX[:9]
+    assert rows["callhash"] == BASE.components["callhash"][:7]
+    assert set(rows) == (set(BASE.components) - {"sigmond-proxmox"}) | {"sigmond"}
+    assert "what each is at" not in text
+
+
+def test_manifest_reads_back_through_align(tmp_path):
+    """align's own candidate reader takes the point manifest whole."""
+    from sigmond.align import load_candidate
+    p = tmp_path / "point.manifest.txt"
+    p.write_text(rp.point_manifest(base_manifest(), BASE, point(meteor_scatter=FIX),
+                                   SIGMOND_POINT))
+    rel = load_candidate(str(p))
+    assert rel.tag == "v3.95.1"
+    assert rel.appliance_commit == BASE.components["sigmond-proxmox"]
+    assert rel.components["meteor-scatter"] == FIX[:9]
+    assert rel.components["sigmond"] == SIGMOND_POINT[:9]
+
+
+def test_manifest_refuses_a_base_that_disagrees_with_its_list():
+    other = ReleaseList("v3.95", dict(BASE.components, callhash=sha(777)))
+    with pytest.raises(rp.PointError, match="callhash"):
+        rp.point_manifest(base_manifest(), other,
+                          ReleaseList("v3.95.1", dict(other.components, **{"meteor-scatter": FIX})),
+                          SIGMOND_POINT)
+
+
+def test_manifest_refuses_another_versions_manifest():
+    with pytest.raises(rp.PointError, match="names 'v3.94'"):
+        rp.point_manifest(base_manifest("v3.94"), BASE, point(meteor_scatter=FIX), SIGMOND_POINT)
+
+
+def test_manifest_refuses_a_short_sigmond_commit():
+    with pytest.raises(rp.PointError, match="full commit"):
+        rp.point_manifest(base_manifest(), BASE, point(meteor_scatter=FIX), SIGMOND_POINT[:9])
+
+
+def test_cli_moved_and_manifest(tmp_path, capsys):
+    b, p, m = tmp_path / "b.toml", tmp_path / "p.toml", tmp_path / "m.txt"
+    b.write_text(format_list(BASE))
+    p.write_text(format_list(point(meteor_scatter=FIX)))
+    m.write_text(base_manifest())
+    assert rp.main(["moved", "--base-list", str(b), "--point-list", str(p)]) == 0
+    assert capsys.readouterr().out == (
+        f"meteor-scatter {BASE.components['meteor-scatter']} {FIX}\n")
+    assert rp.main(["manifest", "--base-list", str(b), "--point-list", str(p),
+                    "--base-manifest", str(m), "--sigmond-commit", SIGMOND_POINT]) == 0
+    assert "point_of: v3.95" in capsys.readouterr().out
+    p.write_text(format_list(point()))
+    assert rp.main(["moved", "--base-list", str(b), "--point-list", str(p)]) == 1
+    assert "moves no pin" in capsys.readouterr().err
+
+
+def test_point_list_round_trips():
+    assert parse_list(format_list(point(meteor_scatter=FIX))).version == "v3.95.1"

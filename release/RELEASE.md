@@ -99,6 +99,54 @@ Run the steps in this order.  Each step on B4 or the rig goes on the claude-bus 
     GitHub's redirect and finds vN.  A rate-limited v3.93 station refuses until the API resets
     (next section).
 
+## Point releases
+
+A point release, vN.M.P, carries a fix to the stations between full releases.  It moves one or
+two component pins from the blessed vN.M and nothing else, and it builds no image.  Stations take
+it with `smd align`, and the next full release folds it in.  Use it for a fix to lost data or a
+station fault; features wait for the train.  The design lives in
+`docs/superpowers/specs/2026-11-29-fix-delivery-design.md`.
+
+The pins come from each component's main, so the fix lands there first, as always.  sigmond's own
+commit cannot come from main, which already carries the next version's work.  It sits on the
+branch `release/vN.M`, past the vN.M tag, and changes `release/components.toml` alone.
+
+1. **Write the point list.**  On the devbox:
+
+   ```bash
+   git worktree add /var/tmp/sigmond-vN.M vN.M        # or check out release/vN.M if it exists
+   cd /var/tmp/sigmond-vN.M && git switch -c release/vN.M   # first point release only
+   # in release/components.toml: version = "vN.M.P", and the moved row(s), full commits
+   git add release/components.toml && git commit
+   ```
+
+   A point release may not move `sigmond-proxmox` (the image), the native rows (`onion`,
+   `wsjtx`, `ubersdr_wsprd`), `ka9q-radio` or `ft8_lib`; those move with their owners in a full
+   release.  On main, write the `## sigmond vN.M.P` section of `CHANGELOG.md` and move the same
+   pins in main's list.  Post on the bus, then push both branches.
+
+2. **Canary.**  Run the fix on B4 and SIGMA for a few hours, and check what the fix names.  B4
+   may run the next version's trial; then move only the fixed component there, with the bus told,
+   rather than aligning B4 back to vN.M.
+
+3. **Bless.**
+
+   ```bash
+   release/bless-point.sh vN.M.P --canary "B4 + SIGMA, 4 h: <the check>"           # dry run
+   release/bless-point.sh vN.M.P --canary "B4 + SIGMA, 4 h: <the check>" --apply
+   ```
+
+   The script refuses unless `origin/release/vN.M` changes the list alone, the list moves one or
+   two allowed pins, each pin sits on its repo's main, and the changelog holds the section.  With
+   `--apply` it tags sigmond at the branch head, tags the image repo at vN.M's `appliance_commit`
+   (align checks both), and publishes the Release as Latest.  Its manifest is vN.M's, renamed,
+   with `point_of: vN.M`, the new sigmond commit and the moved rows, and without the image lines.
+
+4. **Stations align.**  `smd align --apply` moves sigmond to the branch head and the moved
+   components to their new pins.  Do not align a station that runs ahead of vN.M on purpose,
+   such as B4 during a trial: align would take it back to vN.M.  Move only the fixed component
+   there.
+
 ## The mirror, and when it ends
 
 smd and pm-align from v3.93 and older read Releases from the image repo alone.  So while any of
