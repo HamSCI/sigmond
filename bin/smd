@@ -1785,20 +1785,28 @@ def _native_rebuilds_due(base: Path) -> list:
     would hold the source as current for good.  `from` names the commit to
     move off: HEAD when it is off the pin, else the commit the build records.
 
-    A source with no checkout here was never built here, so an update has
-    nothing to return (`smd align` builds a missing one); and a checkout at
-    its pin with no build record at all stays held, since a host that never
-    built UberSDR's decoders must not retry the build on every update.  A
-    checkout whose HEAD cannot be read is left out, not rebuilt on a guess."""
+    A source with no checkout and no build record was never built here, so
+    an update has nothing to return (`smd align` builds a missing one).  A
+    source with no checkout whose installed build records another commit IS
+    due: AC0G-B2's decoders came from the source sigmond once carried inside
+    itself (provenance 529ec5d), no checkout ever existed, and skipping it
+    held a jt9 without MSK144 as current for good (2026-11-29).  The builder
+    clones what it needs.  A checkout at its pin with no build record at all
+    stays held, since a host that never built UberSDR's decoders must not
+    retry the build on every update.  A checkout whose HEAD cannot be read
+    is left out, not rebuilt on a guess."""
     due = []
     for name, pin in _native_build_pins().items():
         src = Path(base) / name
+        builder = _NATIVE_BUILD_OF.get(name, name)
         if not (src / '.git').exists():
+            built = _native_built_from(name)
+            if built and not built.startswith(pin):
+                due.append((name, builder, built, pin))
             continue
         head = _git_head(src)
         if not head:
             continue
-        builder = _NATIVE_BUILD_OF.get(name, name)
         if not head.startswith(pin):
             due.append((name, builder, head, pin))
             continue

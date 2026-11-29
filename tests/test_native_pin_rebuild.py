@@ -154,6 +154,26 @@ class StaleBuildAtThePinTests(_SourceRig):
         self.assertEqual(smd._native_built_from("ubersdr_wsprd"), self.new)
         self.assertEqual(len(smd._native_rebuilds_due(self.base)), 1)
 
+    def test_no_checkout_but_a_stale_build_is_due(self):
+        """AC0G-B2, 2026-11-29: its decoders came from the source sigmond
+        once carried inside itself (provenance 529ec5d), so no checkout
+        ever existed.  A missing checkout must not hide an installed build
+        that sits off the pin; the builder clones what it needs."""
+        self._pin(self.new)
+        self._provenance(self.old)
+        empty = Path(self._tmp.name) / "empty"
+        empty.mkdir()
+        self.assertEqual(smd._native_rebuilds_due(empty),
+                         [("ubersdr_wsprd", "ubersdr-decoders",
+                           self.old, self.new)])
+
+    def test_no_checkout_and_a_build_at_the_pin_is_held(self):
+        self._pin(self.new)
+        self._provenance(self.new)
+        empty = Path(self._tmp.name) / "empty"
+        empty.mkdir()
+        self.assertEqual(smd._native_rebuilds_due(empty), [])
+
     def test_diag_checks_the_decoder_builds_against_their_pins(self):
         pins = smd._expected_build_pins()
         self.assertEqual(pins["ubersdr-decoders"],

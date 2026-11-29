@@ -122,6 +122,40 @@ def _no_host_site_profile(monkeypatch, tmp_path_factory):
         monkeypatch.setattr(_cfg, 'SITE_PROFILE_PATH', path)
 
 
+_HOST_BUILD_RECORDS = {'_DECODER_DIR': Path('/usr/local/libexec/sigmond/decoders'),
+                       '_BUILD_MANIFEST_DIR': Path('/var/lib/sigmond/build-manifest')}
+
+
+@pytest.fixture(autouse=True)
+def _no_host_build_records(monkeypatch, tmp_path_factory):
+    """Point every loaded copy of smd at empty decoder and build-manifest
+    directories, so the native-build due check never reads the host's own
+    installed builds.  A devbox carrying a stale UberSDR build (provenance
+    529ec5d, like AC0G-B2) otherwise turns every test tree without a
+    ubersdr_wsprd checkout into a due rebuild (2026-11-29).  Each test file
+    loads bin/smd under its own module name, so this patches any module
+    still pointing at the host paths; a test that patches them itself in
+    setUp runs after this and wins."""
+    empty = tmp_path_factory.mktemp('no-host-builds')
+    # The test files load bin/smd without registering it in sys.modules and
+    # keep it as their own `smd` attribute, so look there too.
+    seen, mods = set(), []
+    for m in list(sys.modules.values()):
+        for cand in (m, getattr(m, 'smd', None)):
+            if cand is not None and id(cand) not in seen:
+                seen.add(id(cand))
+                mods.append(cand)
+    for mod in mods:
+        for name, host in _HOST_BUILD_RECORDS.items():
+            try:
+                if getattr(mod, name, None) == host:
+                    d = empty / name.strip('_').lower()
+                    d.mkdir(exist_ok=True)
+                    monkeypatch.setattr(mod, name, d)
+            except Exception:                                # noqa: BLE001
+                continue
+
+
 @pytest.fixture(autouse=True)
 def _no_host_systemctl(monkeypatch):
     """Keep a test from asking the host's real `systemctl cat` by accident.
