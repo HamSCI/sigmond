@@ -1,23 +1,25 @@
 #!/bin/bash
 # bless-point.sh — bless a point release, vN.M.P, of sigmond.
 #
-# A point release moves one or two component pins from the blessed vN.M and
-# nothing else (docs/superpowers/specs/2026-11-29-fix-delivery-design.md).  It
+# A point release moves one or two component pins from the release it follows
+# (vN.M, or the previous point vN.M.(P-1)) and nothing else (docs/superpowers/specs/2026-11-29-fix-delivery-design.md).  It
 # builds no image, so it skips the image rungs bless-release.sh guards.
 # Stations take it through `smd align`; the next full release folds it in.
 #
 # sigmond's commit for vN.M.P is the head of origin/release/vN.M: one or more
-# commits past the vN.M tag that change release/components.toml and nothing
-# else.  release/RELEASE.md, "Point releases", says how to make it.
+# commits past the tag it follows that change release/components.toml and
+# nothing else.  release/RELEASE.md, "Point releases", says how to make it.
 #
 # It refuses unless ALL of these hold:
 #
-#   0. the version is a point version vN.M.P, and vN.M has a Release on
-#      HamSCI/sigmond with a manifest
-#   1. origin/release/vN.M exists, descends from the vN.M tag, and changes
-#      release/components.toml alone
+#   0. the version is a point version vN.M.P, and the release it follows
+#      (vN.M for P=1, else vN.M.(P-1)) has a Release on HamSCI/sigmond with a
+#      manifest
+#   1. origin/release/vN.M exists, descends from that release's tag, and
+#      changes release/components.toml alone since it
 #   2. the list at that head reads version vN.M.P and moves one or two pins
-#      from the vN.M list, none of them a fixed row (sigmond.release_point)
+#      from that release's list, none of them a fixed row
+#      (sigmond.release_point)
 #   3. each moved pin sits on its repo's origin/main
 #   4. sigmond's origin/main CHANGELOG.md holds exactly one
 #      "## sigmond vN.M.P" heading, not marked (draft), with text under it
@@ -26,7 +28,7 @@
 #
 # Dry-run by default.  --apply, after every gate passes and the operator types
 # the version, tags sigmond at the head (annotated), tags the image repo at
-# the base's appliance_commit (align checks both), and publishes the Release on
+# the appliance_commit vN.M's manifest names (align checks both), and publishes the Release on
 # HamSCI/sigmond as Latest, with the point manifest as its one asset.
 #
 # Usage: bless-point.sh <vN.M.P> --canary "<stations, hours, the check>" [--apply]
@@ -60,29 +62,30 @@ rp() { PYTHONPATH="$REPO/lib" "$PY" -m sigmond.release_point "$@"; }
 WORK=$(mktemp -d "${TMPDIR:-/var/tmp}/bless-point.XXXXXX")
 trap 'rm -rf "$WORK"' EXIT
 
-# 0. a point version, and its base's Release
+# 0. a point version, and the Release it follows
 BASE=$(rp base "$VERSION") || die "gate 0: $VERSION is not a point version"
-gh release view "$BASE" -R "$SLUG" >/dev/null 2>&1 || die "gate 0: no Release $BASE on $SLUG"
-gh release download "$BASE" -R "$SLUG" -p '*manifest.txt' -O "$WORK/base.manifest" \
-    >/dev/null 2>&1 || die "gate 0: Release $BASE has no manifest asset"
-say "ok   0  $VERSION builds on $BASE"
+PREV=$(rp prev "$VERSION") || die "gate 0: $VERSION is not a point version"
+gh release view "$PREV" -R "$SLUG" >/dev/null 2>&1 || die "gate 0: no Release $PREV on $SLUG"
+gh release download "$PREV" -R "$SLUG" -p '*manifest.txt' -O "$WORK/base.manifest" \
+    >/dev/null 2>&1 || die "gate 0: Release $PREV has no manifest asset"
+say "ok   0  $VERSION follows $PREV (a point of $BASE)"
 
 # 1. origin/release/vN.M: past the base tag, touching the list alone
 git -C "$REPO" fetch -q --tags origin || die "gate 1: git fetch failed"
 BRANCH="release/$BASE"
 HEAD=$(git -C "$REPO" rev-parse -q --verify "refs/remotes/origin/$BRANCH^{commit}") \
     || die "gate 1: no origin/$BRANCH"
-BASE_COMMIT=$(git -C "$REPO" rev-parse -q --verify "refs/tags/$BASE^{commit}") \
-    || die "gate 1: no tag $BASE"
-git -C "$REPO" merge-base --is-ancestor "$BASE_COMMIT" "$HEAD" \
-    || die "gate 1: origin/$BRANCH does not descend from $BASE"
-CHANGED=$(git -C "$REPO" diff --name-only "$BASE_COMMIT" "$HEAD")
+PREV_COMMIT=$(git -C "$REPO" rev-parse -q --verify "refs/tags/$PREV^{commit}") \
+    || die "gate 1: no tag $PREV"
+git -C "$REPO" merge-base --is-ancestor "$PREV_COMMIT" "$HEAD" \
+    || die "gate 1: origin/$BRANCH does not descend from $PREV"
+CHANGED=$(git -C "$REPO" diff --name-only "$PREV_COMMIT" "$HEAD")
 [ "$CHANGED" = "release/components.toml" ] \
-    || die "gate 1: $BASE..origin/$BRANCH changes more than release/components.toml: $(echo $CHANGED)"
-say "ok   1  origin/$BRANCH ${HEAD:0:12} changes release/components.toml alone"
+    || die "gate 1: $PREV..origin/$BRANCH changes more than release/components.toml: $(echo $CHANGED)"
+say "ok   1  origin/$BRANCH ${HEAD:0:12} changes release/components.toml alone since $PREV"
 
 # 2. the list moves one or two pins, none fixed
-git -C "$REPO" show "$BASE_COMMIT:release/components.toml" > "$WORK/base.toml"
+git -C "$REPO" show "$PREV_COMMIT:release/components.toml" > "$WORK/base.toml"
 git -C "$REPO" show "$HEAD:release/components.toml" > "$WORK/point.toml"
 MOVED=$(rp moved --base-list "$WORK/base.toml" --point-list "$WORK/point.toml" 2>&1) \
     || die "gate 2: $MOVED"
@@ -133,13 +136,13 @@ say "ok   6  no tag or Release named $VERSION"
 
 # The manifest and the notes
 APPLIANCE=$(sed -n 's/^appliance_commit: *//p' "$WORK/base.manifest" | head -1)
-[[ "$APPLIANCE" =~ ^[0-9a-f]{40}$ ]] || die "the $BASE manifest has no full appliance_commit"
+[[ "$APPLIANCE" =~ ^[0-9a-f]{40}$ ]] || die "the $PREV manifest has no full appliance_commit"
 MANIFEST="$WORK/sigmond-$VERSION-$(date -u +%Y%m%d)-point.manifest.txt"
 rp manifest --base-list "$WORK/base.toml" --point-list "$WORK/point.toml" \
     --base-manifest "$WORK/base.manifest" --sigmond-commit "$HEAD" > "$MANIFEST" \
     || die "the point manifest could not be written"
 {
-    say "A point release of sigmond $BASE: the $BASE list with these pins moved, and nothing else."
+    say "A point release of sigmond $BASE: the $PREV list with these pins moved, and nothing else."
     say "No new image; stations take it with \`smd align\`."
     say ""
     while read -r n old new; do say "- **$n** ${old:0:9} -> ${new:0:9}"; done <<< "$MOVED"

@@ -1,5 +1,6 @@
-"""sigmond.release_point -- a point release, vN.M.P: the blessed vN.M list with
-one or two component pins moved, and nothing else.
+"""sigmond.release_point -- a point release, vN.M.P: the list of the release it
+follows (vN.M, or vN.M.(P-1)) with one or two component pins moved, and
+nothing else.
 
 A point release carries a fix to the stations between full releases
 (docs/superpowers/specs/2026-11-29-fix-delivery-design.md).  It builds no image: stations take
@@ -51,14 +52,26 @@ def base_of(version: str) -> str:
     return m.group(1)
 
 
-def moved_rows(base: ReleaseList, point: ReleaseList) -> dict:
-    """The rows ``point`` moves from ``base``, as {name: (old, new)}.
+def prev_of(version: str) -> str:
+    """The release a point version follows: v3.95.1 -> v3.95, v3.95.2 -> v3.95.1.
+    Each point release moves its pins from the one before it."""
+    m = POINT_TAG_RE.match(version or "")
+    if not m:
+        raise PointError(f"{version!r} is not a point version like v3.95.1")
+    p = int(m.group(2))
+    return m.group(1) if p == 1 else f"{m.group(1)}.{p - 1}"
 
-    Refuses a list whose version is not a point of the base, one that adds
-    or drops a row, one that moves a fixed row, and one that moves none or
-    more than MAX_MOVED."""
-    if base_of(point.version) != base.version:
-        raise PointError(f"list version {point.version} is not a point of {base.version}")
+
+def moved_rows(base: ReleaseList, point: ReleaseList) -> dict:
+    """The rows ``point`` moves from ``base``, the release it follows
+    (prev_of), as {name: (old, new)}.
+
+    Refuses a list that does not follow the base, one that adds or drops a
+    row, one that moves a fixed row, and one that moves none or more than
+    MAX_MOVED."""
+    if prev_of(point.version) != base.version:
+        raise PointError(f"list version {point.version} does not follow {base.version} "
+                         f"(it follows {prev_of(point.version)})")
     added = sorted(set(point.components) - set(base.components))
     dropped = sorted(set(base.components) - set(point.components))
     if added or dropped:
@@ -84,13 +97,16 @@ def point_manifest(base_text: str, base: ReleaseList, point: ReleaseList,
                    sigmond_commit: str) -> str:
     """The manifest the point Release publishes, written from the base's.
 
-    The preamble names the point version and records ``point_of``; the
+    ``base`` is the release the point follows: vN.M or the previous point.
+    The preamble names the point version and records ``point_of``, the full
+    release vN.M; the
     wizard files come from the point's sigmond commit; the image lines go,
     since no image carries this version.  appliance_commit stays: the
     Proxmox host's files do not change.  The components block takes the
     point's sigmond commit and moved pins.  The base's "what each is at"
     tail goes, since it describes the base's rows."""
     moved = moved_rows(base, point)
+    full = base_of(point.version)
     tag = _preamble(base_text, "appliance_tag") or _preamble(base_text, "image_version")
     if tag != base.version:
         raise PointError(f"base manifest names {tag!r}, not {base.version}")
@@ -117,10 +133,12 @@ def point_manifest(base_text: str, base: ReleaseList, point: ReleaseList,
             break
         key = line.split(":", 1)[0]
         if not in_block:
+            if key == "point_of":
+                continue                  # the previous point's; written anew
             if key in ("image_version", "appliance_tag"):
                 out.append(f"{key}: {point.version}")
                 if key == "appliance_tag":
-                    out.append(f"point_of: {base.version}")
+                    out.append(f"point_of: {full}")
                 continue
             if key == "wizard_commit":
                 out.append(f"wizard_commit: {sigmond_commit}")
@@ -141,7 +159,7 @@ def point_manifest(base_text: str, base: ReleaseList, point: ReleaseList,
     if not in_block:
         raise PointError("base manifest has no components block")
     if "point_of:" not in "\n".join(out):
-        out.insert(1, f"point_of: {base.version}")
+        out.insert(1, f"point_of: {full}")
     return "\n".join(out).rstrip("\n") + "\n"
 
 
@@ -150,6 +168,8 @@ def main(argv: list) -> int:
     sub = ap.add_subparsers(dest="cmd", required=True)
     b = sub.add_parser("base", help="print the full release a point version builds on")
     b.add_argument("version")
+    pv = sub.add_parser("prev", help="print the release a point version follows")
+    pv.add_argument("version")
     m = sub.add_parser("moved", help="print the rows the point list moves")
     m.add_argument("--base-list", required=True)
     m.add_argument("--point-list", required=True)
@@ -160,8 +180,8 @@ def main(argv: list) -> int:
     w.add_argument("--sigmond-commit", required=True)
     args = ap.parse_args(argv)
     try:
-        if args.cmd == "base":
-            print(base_of(args.version))
+        if args.cmd in ("base", "prev"):
+            print((base_of if args.cmd == "base" else prev_of)(args.version))
             return 0
         base, point = load_list(args.base_list), load_list(args.point_list)
         if args.cmd == "moved":

@@ -91,7 +91,7 @@ def test_fixed_rows_refuse(row):
 
 
 def test_wrong_base_refuses():
-    with pytest.raises(rp.PointError, match="not a point of v3.95"):
+    with pytest.raises(rp.PointError, match="does not follow v3.95"):
         rp.moved_rows(BASE, point("v3.96.1", meteor_scatter=FIX))
 
 
@@ -176,3 +176,33 @@ def test_cli_moved_and_manifest(tmp_path, capsys):
 
 def test_point_list_round_trips():
     assert parse_list(format_list(point(meteor_scatter=FIX))).version == "v3.95.1"
+
+
+def test_prev_of():
+    assert rp.prev_of("v3.95.1") == "v3.95"
+    assert rp.prev_of("v3.95.2") == "v3.95.1"
+    assert rp.prev_of("v3.95.10") == "v3.95.9"
+
+
+def test_second_point_moves_from_the_first():
+    first = point(meteor_scatter=FIX, ka9q_python=sha(901))
+    second = ReleaseList("v3.95.2", dict(first.components, **{"hfdl-recorder": sha(902)}))
+    assert rp.moved_rows(first, second) == {
+        "hfdl-recorder": (BASE.components["hfdl-recorder"], sha(902))}
+    with pytest.raises(rp.PointError, match="does not follow v3.95"):
+        rp.moved_rows(BASE, second)          # three pins past v3.95, and skips v3.95.1
+
+
+def test_second_point_manifest_from_the_first():
+    first = point(meteor_scatter=FIX, ka9q_python=sha(901))
+    m1 = rp.point_manifest(base_manifest(), BASE, first, SIGMOND_POINT)
+    second = ReleaseList("v3.95.2", dict(first.components, **{"hfdl-recorder": sha(902)}))
+    m2 = rp.point_manifest(m1, first, second, sha(502))
+    assert _preamble(m2, "image_version") == "v3.95.2"
+    assert _preamble(m2, "point_of") == "v3.95"
+    assert m2.count("point_of:") == 1
+    assert _preamble(m2, "wizard_commit") == sha(502)
+    rows = _parse_manifest_components(m2)
+    assert rows["hfdl-recorder"] == sha(902)[:9]
+    assert rows["meteor-scatter"] == FIX[:9]
+    assert rows["sigmond"] == sha(502)[:9]

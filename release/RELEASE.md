@@ -102,7 +102,9 @@ Run the steps in this order.  Each step on B4 or the rig goes on the claude-bus 
 ## Point releases
 
 A point release, vN.M.P, carries a fix to the stations between full releases.  It moves one or
-two component pins from the blessed vN.M and nothing else, and it builds no image.  Stations take
+two component pins from the release it follows, and nothing else, and it builds no image.  The
+first point, vN.M.1, follows vN.M; each later one follows the point before it, so vN.M.2 keeps
+vN.M.1's pins and moves one or two more.  Stations take
 it with `smd align`, and the next full release folds it in.  Use it for a fix to lost data or a
 station fault; features wait for the train.  The design lives in
 `docs/superpowers/specs/2026-11-29-fix-delivery-design.md`.
