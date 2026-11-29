@@ -41,6 +41,41 @@ the card gets its power back.  The holder opens the port exclusively
 (TIOCEXCL), and udev/92-sigmond-vbus-switch.rules keeps ModemManager from
 probing it.
 
+The switch fails ON (John, 2026-11-29).  The CP2104, the XOR gate and the
+74LVC1G06 that drives the FET all run on 3V3 made from the USB-C control
+port's VBUS.  The 74LVC1G06 is open-drain and floats when unpowered, and the
+pull-up on the FET's input goes to the card side's VBUS (the USB-B input), not
+to that 3V3.  So whenever the control side has no power, the FET conducts and
+the card has power.  Consequences:
+
+* Pulling the control cable, or the control port losing its 5 V, gives the
+  card its power back, even in the middle of a hold.  A hold is a convenience
+  for bench work, never a safety lockout: an operator who must keep the card
+  dark unplugs it.
+* A hold that ends that way leaves sdr-hold.json in place, radiod stopped and
+  both watchdogs standing down, with the card powered and idle.  --status
+  does not check the holder unit; a lit LED during a hold means the hold was
+  lost.  --on clears it as usual.
+* How RTS and DTR come up when the CP2104 itself powers up or resets is not
+  specified.  The 200 ms filter absorbs any brief mismatch, and in steady
+  state the lines match until commanded.
+
+Placement under Proxmox.  The appliance hands the VM whole USB controllers by
+PCIe passthrough, so plug the control cable into a port on the SAME controller
+as the RX-888; the CP2104 then appears inside the VM.  If that controller
+itself locks up, the VM loses the switch too.  The controller normally keeps
+its ports' 5 V, so the CP2104 stays powered and holds its last state, which
+is normally "on"; the case left uncovered is a lockup during a hold.  Driving
+the switch from the Proxmox host would cover it, and is not built.
+
+Naming.  The CP2104 has one-time-programmable product and serial strings
+(Silicon Labs' configuration tool or cp210x-cfg).  _looks_like_switch()
+already accepts a product reading "RX888 Power Switch", which tells the switch
+apart from any other CP210x for certain.  John is weighing a small program
+users run once, in case TAPR kitting cannot burn it.  A unique serial per
+board also gives each switch a stable /dev/serial/by-id name, so a host with
+two cards can pair each by name.
+
 Standard library only: sdr-recover runs under the system python3.
 """
 from __future__ import annotations

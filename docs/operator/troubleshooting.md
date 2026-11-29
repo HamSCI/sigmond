@@ -737,6 +737,30 @@ Use the `/dev/serial/by-id/` name, since `/dev/ttyUSB0` can change at boot.
 dark through the switch until `--on`. A cut lasts at least 5 s, because a
 shorter one can leave the card's firmware running.
 
+The switch fails on: whenever its control side has no power, the card has
+power. So `--off` is a convenience for bench work, not a safety lockout. Any
+of these gives the card its power back without `--on`:
+
+- the holder unit stopping or dying (`sigmond-vbus-hold-<card>`);
+- the VM or host rebooting;
+- the control cable being pulled, or its USB port losing power.
+
+When a hold ends that way, the hold record stays, radiod stays stopped, and
+the watchdogs keep standing down, so the card sits powered and idle. `--status`
+does not notice. If the RX888's LED is lit during a hold, the hold was lost;
+run `--on` to bring the station back. To be sure a card stays dark, unplug it.
+
+On a Proxmox appliance, plug the switch's control cable into a port on the
+same USB controller as the RX888. The appliance passes whole controllers to
+the VM, so the CP2104 then appears inside the VM as `/dev/ttyUSB*`, and no
+Proxmox setting is needed. If that controller locks up, the switch goes with
+it. The card usually keeps its power then, but one that was held off stays
+dark until the controller recovers or someone pulls the control cable.
+
+A switch whose CP2104 has been programmed with a product name such as
+"RX888 Power Switch" is recognized by that name. A stock CP2104 is adopted
+only when it is the only one on the machine; otherwise declare it as above.
+
 The heartbeat and the fleet board show the exit-1 findings as red, marked FAIL.
 They show `sdr-recovered` as amber, marked "unsure". `smd fleet doctor` lists a host that has only
 `sdr-recovered` under "clean, with reports:".

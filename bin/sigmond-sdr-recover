@@ -43,6 +43,9 @@ uhubctl can switch, then a hand-replug alarm.  A declared pairing
 (`[radiod.vbus_switch]`) or a lone CP2104 beside a lone card gets the first
 cut; a present card that stays on the bus through it sends the run to the
 next rung, and an adopted switch that failed so is never used again.
+The switch fails ON: if its control side loses power (cable pulled, port
+dead), the card gets its 5 V back, so a --off hold through the switch ends
+without --on.  See vbus_switch.py for what that leaves behind.
 
 Two rules govern the design, and AC0G-B4 taught both the hard way.
 
