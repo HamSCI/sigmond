@@ -442,7 +442,11 @@ Data dominates the FT8 share: 39.6 B/spot as PSKReporter frames against
   `wspr-uploader.service`) that started before wspr-recorder's
   `hs_uploader_shim.py` last changed.  A file dated more than 5 s in the
   future restarts nothing.  Every instance is routed whatever its
-  `*_USE_HS_UPLOADER` flag says: neither client reads it.  When psk-recorder
+  `*_USE_HS_UPLOADER` flag says: neither client reads it.  The one
+  exception is a variant (`smd admin instance add <client> <id> --variant
+  f32`, config `[instance] variant`): it records the station's own radiod
+  under the station's own reporter id, so the migration never touches it,
+  and meteor-scatter never delivers it.  When psk-recorder
   rides `server-merge` beside a meteor-scatter instance off `deposit`, it
   prints an ERROR: hs-uploader keeps one forward flag per receiver, so that
   receiver's FT8/FT4 spots stop reaching pskreporter.  Four verbs run it: `smd sink upload`,

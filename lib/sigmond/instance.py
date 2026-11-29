@@ -469,6 +469,10 @@ def list_instances(catalog_clients: Optional[list[str]] = None) -> list[Instance
                 continue
             # The file is named by the instance key (AC0G-B4); the id it
             # stands for is the [instance] reporter_id inside it (AC0G/B4).
+            # A variant (AC0G-ND-F32.toml) shares its base's reporter id;
+            # listing it would show one reporter twice.
+            if config_variant(cfg):
+                continue
             rid = config_reporter_id(cfg) or stem
             rids_seen.add(instance_key(rid))
             paths = instance_paths(client, rid)
@@ -790,6 +794,114 @@ def create_instance(
         paths.sources.write_text(_sources_stub(client, reporter_id))
 
     return paths
+
+
+# ---------------------------------------------------------------------------
+# Variants: a second instance beside the station's own, for a side-by-side test
+# ---------------------------------------------------------------------------
+#
+# A variant records the same radiod under the same reporter id as the
+# station's own instance (Geminids 2026: meteor-scatter F32 I/Q against the
+# 16-bit control, Michael 11-29).  Its files and unit take the key plus the
+# variant, upper case (AC0G-ND -> AC0G-ND-F32); its config is the base
+# instance's own with ``variant = "f32"`` in [instance].  The client gives the
+# variant its meaning; meteor-scatter keeps a variant's spool, log and archive
+# apart and never delivers its spots.  Sigmond's part: build it from the base,
+# keep it out of list_instances (it is not a second reporter), and keep the
+# routing migration from putting it on the wsprdaemon.org route.
+
+VARIANT_REGEX = re.compile(r"^[a-z0-9]{1,8}$")
+
+
+class InstanceMissing(RuntimeError):
+    """Raised by create_variant when the base instance has no config."""
+
+
+def variant_key(reporter_id: str, variant: str) -> str:
+    """``variant_key('AC0G=ND', 'f32')`` -> ``AC0G-ND-F32``."""
+    v = (variant or "").strip().lower()
+    if not VARIANT_REGEX.match(v):
+        raise InvalidReporterId(
+            f"variant {variant!r}: use 1-8 lower-case letters or digits")
+    return f"{instance_key(reporter_id)}-{v.upper()}"
+
+
+def config_variant(cfg: Path) -> Optional[str]:
+    """The ``[instance] variant`` a per-instance config names, or None."""
+    try:
+        data = tomllib.loads(Path(cfg).read_text())
+    except (OSError, ValueError):
+        return None
+    inst = data.get("instance") if isinstance(data, dict) else None
+    v = inst.get("variant") if isinstance(inst, dict) else None
+    return v.strip().lower() if isinstance(v, str) and v.strip() else None
+
+
+_INSTANCE_HEADER_RE = re.compile(r"^\[instance\][ \t]*(#.*)?$", re.MULTILINE)
+
+
+def _with_variant(text: str, variant: str) -> str:
+    """``text`` with ``variant = "<v>"`` as the first key of [instance]."""
+    m = _INSTANCE_HEADER_RE.search(text)
+    if m is None:
+        raise InvalidReporterId("the base config has no [instance] table")
+    return f'{text[:m.end()]}\nvariant = "{variant}"{text[m.end():]}'
+
+
+def create_variant(
+    client: str,
+    reporter_id: str,
+    variant: str,
+    *,
+    force: bool = False,
+    dry_run: bool = False,
+    etc_root: Optional[Path] = None,
+) -> tuple:
+    """Write ``<key>-<VARIANT>.toml`` and its env file from the base
+    instance's own.  Returns (config path, env path).
+
+    The base config must exist (InstanceMissing otherwise).  A variant config
+    already there raises InstanceExists, unless ``force``: then a config that
+    lacks the variant key gains it (ND's and B2's F32 configs were written by
+    hand on 11-29, before variants existed) and nothing else changes."""
+    v = (variant or "").strip().lower()
+    key = variant_key(reporter_id, v)
+    base = (instance_paths(client, reporter_id) if etc_root is None
+            else instance_paths(client, reporter_id, etc_root=etc_root))
+    config = base.config.parent / f"{key}.toml"
+    env = base.env.parent / f"{key}.env"
+    if not base.config.exists():
+        raise InstanceMissing(
+            f"{client}@{display_reporter_id(reporter_id)} has no config "
+            f"({base.config}); a variant copies the station's own instance, "
+            "so add that first")
+    if config.exists():
+        if not force:
+            raise InstanceExists(
+                f"{config} already exists.  Use --force to add the variant "
+                "key to it, if it lacks one, and leave the rest.")
+        if dry_run or config_variant(config) == v:
+            return config, env
+        config.write_text(_with_variant(config.read_text(), v))
+        return config, env
+    seeded = _with_variant(base.config.read_text(), v)
+    if dry_run:
+        return config, env
+    ts = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    config.write_text(
+        f"# Variant {v} of {client}@{display_reporter_id(reporter_id)}: a "
+        f"side-by-side instance.\n"
+        f"# Created by `smd admin instance add --variant {v}` on {ts}, from "
+        f"{base.config.name}.\n"
+        f"# The client gives the variant its meaning; it never delivers "
+        f"spots.\n\n" + seeded)
+    if not env.exists():
+        env.parent.mkdir(parents=True, exist_ok=True)
+        body = base.env.read_text() if base.env.exists() else ""
+        env.write_text(
+            f"# Variant {v}: copied from {base.env.name} on {ts}.  The client "
+            f"ignores any delivery setting here.\n" + body)
+    return config, env
 
 
 def remove_instance(

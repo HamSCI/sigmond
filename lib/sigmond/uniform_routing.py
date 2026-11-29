@@ -56,6 +56,7 @@ from typing import Optional
 from . import inprocess_senders as ips
 from . import sink_levers
 from .catalog import SUITE_ROOT
+from .instance import config_variant, instance_stem
 from .upload import STANDARD_ROUTE, env_path_for, set_env_flag
 
 ROUTED_CLIENTS = ("psk-recorder", "meteor-scatter")
@@ -226,6 +227,12 @@ def _receiver(unit: str) -> str:
     return inst if inst else "every receiver on this host"
 
 
+def _is_variant(client: str, unit: str, etc: Path) -> bool:
+    """True when the unit's per-instance config names a variant."""
+    key = instance_stem(sink_levers._instance_of(unit))
+    return config_variant(Path(etc) / client / f"{key}.toml") is not None
+
+
 def migrate_routing(topology, *, lowered: Optional[frozenset],
                     apply: bool = True, etc: Path = Path("/etc"),
                     instance_units=ips._instance_units,
@@ -268,6 +275,14 @@ def migrate_routing(topology, *, lowered: Optional[frozenset],
                 ms_off.append(client)
             continue
         for unit in units:
+            # A variant (meteor-scatter@AC0G-ND-F32) records the station's
+            # own radiod under the station's own reporter id; on the route,
+            # every spot would arrive twice.  Its client never delivers it,
+            # and the migration leaves its env alone.
+            if _is_variant(client, unit, etc):
+                res.notes.append(f"{unit}: a side-by-side variant; "
+                                 "never routed")
+                continue
             try:
                 env = show(unit)
             except OSError as exc:

@@ -31101,6 +31101,30 @@ def _instance_add_receiver(plan, dry_run) -> int:
         validate_all=False)
 
 
+def _instance_add_variant(inst, client, reporter_id, variant, *,
+                          force, dry_run) -> int:
+    """`smd admin instance add <client> <id> --variant <name>`."""
+    display_rid = inst.display_reporter_id(reporter_id)
+    try:
+        config, env = inst.create_variant(client, reporter_id, variant,
+                                          force=force, dry_run=dry_run)
+    except (inst.InvalidReporterId, inst.InstanceExists,
+            inst.InstanceMissing) as exc:
+        _err(str(exc))
+        return 1
+    key = config.stem
+    verb = '(dry-run) would write' if dry_run else 'wrote'
+    _ok(f'{verb} variant {variant.lower()} of {client}@{display_rid}')
+    _info(f'  config:   {config}')
+    _info(f'  env:      {env}')
+    if not dry_run:
+        _info('')
+        _info('next: check it, then start it beside the station\'s own:')
+        _info(f'  {client} validate --config {config}')
+        _info(f'  sudo systemctl enable --now {client}@{key}.service')
+    return 0
+
+
 def cmd_instance_add(args) -> int:
     dry_run = getattr(args, 'dry_run', False)
     if not dry_run and _need_root('instance add'):
@@ -31122,6 +31146,15 @@ def cmd_instance_add(args) -> int:
               f'`smd admin instance enable` will fail until it is')
         _info(f'  install with: smd component install {client}')
     radiod = (getattr(args, 'radiod', None) or '').strip() or None
+    variant = (getattr(args, 'variant', None) or '').strip() or None
+    if variant:
+        if radiod:
+            _err('--variant copies the existing instance, radiod binding '
+                 'included; leave out --radiod')
+            return 1
+        return _instance_add_variant(inst, client, reporter_id, variant,
+                                     force=getattr(args, 'force', False),
+                                     dry_run=dry_run)
     plan = None
     if radiod:
         # Validate everything before create_instance: a refusal touches nothing.
@@ -34177,6 +34210,11 @@ def _build_parser() -> argparse.ArgumentParser:
                          help='create only missing files; leave existing ones in place')
     p_i_add.add_argument('--dry-run', action='store_true',
                          help='show what would be created without touching the filesystem')
+    p_i_add.add_argument('--variant', metavar='NAME', default=None,
+                         help='add a side-by-side variant of the existing '
+                              'instance (meteor-scatter: f32) beside it: '
+                              'same radiod and reporter id, files keyed '
+                              '<id>-<NAME>, never routed for upload')
     p_i_add.add_argument('--radiod', metavar='STATUS_DNS', default=None,
                          help='also record the reporter\'s receiver in the site '
                               'profile\'s [[receiver]] list on this radiod, and bind it')

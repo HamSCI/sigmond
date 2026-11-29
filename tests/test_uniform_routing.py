@@ -678,3 +678,18 @@ def test_a_failed_stale_restart_of_a_deposit_meteor_has_its_own_line(rig):
             "old settings") in res.lines()
     assert not any("still flags its rows" in l for l in res.lines())
     assert not res.ok
+
+
+def test_a_variant_is_never_routed(rig):
+    # meteor-scatter@AC0G-ND-F32 records ND's radiod as AC0G/ND beside the
+    # control (Geminids F32, 11-29); deposit would send every spot twice.
+    rig.env("meteor-scatter", "AC0G-ND", METEOR_SCATTER_DELIVERY_MODE="deposit")
+    rig.env("meteor-scatter", "AC0G-ND-F32", METEOR_SCATTER_DELIVERY_MODE="off")
+    cfg = rig.etc / "meteor-scatter" / "AC0G-ND-F32.toml"
+    cfg.write_text('[instance]\nvariant = "f32"\nreporter_id = "AC0G/ND"\n')
+    res = rig.run(ALL, lowered=frozenset())
+    assert "METEOR_SCATTER_DELIVERY_MODE=off" in rig.text("meteor-scatter", "AC0G-ND-F32")
+    assert rig.restarts == []
+    assert res.already == ["meteor-scatter@AC0G-ND.service"]
+    assert res.unforwarded == []
+    assert any("AC0G-ND-F32" in n and "never routed" in n for n in res.notes)
