@@ -197,6 +197,14 @@ def _unloaded(run: Callable, unit: str) -> bool:
     return cp.returncode == 0 and (cp.stdout or "").strip() == "not-found"
 
 
+def _still_failed(run: Callable, unit: str) -> bool:
+    """``unit`` still reads failed.  A stopped, disabled unit whose file
+    stays on disk can drop out of systemd's memory too: reset-failed then
+    exits 1 ("not loaded") while show loads it again and reads "loaded",
+    and nothing was left failed (AC0G-B2 2026-11-30)."""
+    return _systemctl(run, "is-failed", "--quiet", unit).returncode == 0
+
+
 def _wants_links(unit: str, unit_dir: Path) -> list:
     """Every ``<unit_dir>/*.wants/<unit>``, dangling links included (a glob
     on the full pattern skips a link whose target is gone)."""
@@ -594,7 +602,8 @@ def apply_retire(retire: UnitRetire, *, apply: bool, unit_dir: Path, backup_dir:
             _systemctl(run, "disable", unit)   # a dangling unit fails here; cleared below
         if word in _RAN:
             cp = _systemctl(run, "reset-failed", unit)
-            if cp.returncode != 0 and not _unloaded(run, unit):
+            if (cp.returncode != 0 and not _unloaded(run, unit)
+                    and _still_failed(run, unit)):
                 # Left "failed", it would read as retired again at every align.
                 tail = _last_line(cp)
                 errors.append(f"systemctl reset-failed {unit} exit {cp.returncode}"

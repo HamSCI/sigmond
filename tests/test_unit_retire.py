@@ -507,6 +507,20 @@ def test_a_unit_systemd_already_dropped_retires(tmp_path):
     assert ["systemctl", "show", "-p", "LoadState", "--value", SERVICE] in fake.calls
 
 
+def test_a_stopped_timer_systemd_let_go_of_retires(tmp_path):
+    # AC0G-B2 2026-11-30: install.sh's copy of sigmond-t6-stuck-watchdog.timer
+    # was still on disk.  Stop and disable let systemd unload the timer, so
+    # reset-failed exited 1 ("not loaded"), while show loaded it again from
+    # the file and read "loaded".  Nothing was left failed.  mutation check:
+    # drop the is-failed test, and it reads "retire failed"
+    root, unit_dir = _setup(tmp_path, files=(TIMER,))
+    fake = FakeSystemd({TIMER: ("enabled", "active")},
+                       rcs={"reset-failed": 1, "is-failed": 1}, after=("loaded",))
+    step = _retire(fake, root, unit_dir)
+    assert step.outcome == "retired", step.detail
+    assert ["systemctl", "is-failed", "--quiet", TIMER] in fake.calls
+
+
 def test_a_timer_that_will_not_stop_keeps_its_service(tmp_path):
     root, unit_dir = _setup(tmp_path, link={SERVICE: "repo", TIMER: "repo"})
     fake = FakeSystemd({TIMER: ("enabled", "active"), SERVICE: ("static", "inactive")},
