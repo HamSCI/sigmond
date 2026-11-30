@@ -44,6 +44,9 @@ what has run on real hardware.  A release that no station has yet installed says
   before a LAN that carries multicast and record nothing while it looked healthy.
   The add, with or without `--variant`, now writes the drop-in for a client that
   talks to radiod.
+- **The storage trim keeps three days of the HFDL probe rows.**  The three `sigmondb`
+  tables `hfdl_frame`, `hfdl_heard` and `hfdl_listen` take about 300,000 rows a day on
+  a station, and the trim now bounds them at 3 days (`HFDL_PROBE_RETENTION_MIN` sets it).
 
 ### Disk space the guest frees goes back to the host
 

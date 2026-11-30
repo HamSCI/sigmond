@@ -97,6 +97,12 @@ class RetentionTooShort(ValueError):
 #                 No hs-uploader transport reads them; CODAR reaches wd30
 #                 as sigmondb.capture/arrival rows instead.  7 days at
 #                 ~6k rows/day bounds them (AB4EJ held 31k from 5 days).
+#   sigmondb.hfdl_frame / hfdl_heard / hfdl_listen — hfdl probe rows:
+#                 shipped within minutes by the three hfdl-sigmondb
+#                 pipelines; three days rides out an uploader or network
+#                 outage over a weekend.  A station hears ~300,000 rows a
+#                 day.  The trim keys on queued_at.  sigmondb.arrival and
+#                 sigmondb.capture stay untrimmed.
 #   timestd.events — no external consumer wired today; the sink is the
 #                 archive.  Operators choose how long to keep before
 #                 truncating.
@@ -107,6 +113,9 @@ _DEFAULT_RETENTION_MINUTES: Dict[Tuple[str, str], int] = {
     ("superdarn", "detections"):  30 * 24 * 60,
     ("hfdl", "spots"):  7 * 24 * 60,
     ("codar", "spots"):  7 * 24 * 60,
+    ("sigmondb", "hfdl_frame"):   3 * 24 * 60,
+    ("sigmondb", "hfdl_heard"):   3 * 24 * 60,
+    ("sigmondb", "hfdl_listen"):  3 * 24 * 60,
 }
 
 _ENV_OVERRIDES: Dict[Tuple[str, str], str] = {
@@ -116,6 +125,9 @@ _ENV_OVERRIDES: Dict[Tuple[str, str], str] = {
     ("superdarn", "detections"):  "SUPERDARN_RETENTION_MIN",
     ("hfdl", "spots"):  "HFDL_RETENTION_MIN",
     ("codar", "spots"):  "CODAR_RETENTION_MIN",
+    ("sigmondb", "hfdl_frame"):   "HFDL_PROBE_RETENTION_MIN",
+    ("sigmondb", "hfdl_heard"):   "HFDL_PROBE_RETENTION_MIN",
+    ("sigmondb", "hfdl_listen"):  "HFDL_PROBE_RETENTION_MIN",
 }
 
 

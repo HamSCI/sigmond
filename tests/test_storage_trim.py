@@ -469,6 +469,28 @@ class TestPolicyFromEnv(unittest.TestCase):
         self.assertEqual(cs.max_age_seconds, 1440 * 60)
         self.assertEqual(cs.source, "env:CODAR_RETENTION_MIN")
 
+    def test_hfdl_probe_tables_keep_three_days(self):
+        policies = policy_from_env(env={})
+        by_target = {(p.target_db, p.target_table): p for p in policies}
+        for tbl in ("hfdl_frame", "hfdl_heard", "hfdl_listen"):
+            p = by_target[("sigmondb", tbl)]
+            self.assertEqual(p.max_age_seconds, 4320 * 60)
+            self.assertEqual(p.source, "default")
+
+    def test_hfdl_probe_env_override_applies_to_all_three(self):
+        policies = policy_from_env(env={"HFDL_PROBE_RETENTION_MIN": "60"})
+        by_target = {(p.target_db, p.target_table): p for p in policies}
+        for tbl in ("hfdl_frame", "hfdl_heard", "hfdl_listen"):
+            p = by_target[("sigmondb", tbl)]
+            self.assertEqual(p.max_age_seconds, 60 * 60)
+            self.assertEqual(p.source, "env:HFDL_PROBE_RETENTION_MIN")
+
+    def test_arrival_and_capture_stay_untrimmed(self):
+        policies = policy_from_env(env={})
+        targets = {(p.target_db, p.target_table) for p in policies}
+        self.assertNotIn(("sigmondb", "arrival"), targets)
+        self.assertNotIn(("sigmondb", "capture"), targets)
+
     def test_garbage_env_falls_back_to_default(self):
         policies = policy_from_env(env={"PSK_RETENTION_MIN": "tomorrow"})
         psk = [p for p in policies if (p.target_db, p.target_table)
