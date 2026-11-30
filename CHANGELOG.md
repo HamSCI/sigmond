@@ -38,6 +38,12 @@ what has run on real hardware.  A release that no station has yet installed says
   and starts it after the restarts, once fusion runs the code that no longer hosts the
   authority.  A service the profile leaves off, or one an operator disabled, stays as
   it is.  The dry run names it: `would enable and start <unit> (hf-timestd)`.
+- **`smd admin instance add` orders the new instance after `lan.target`.**  The
+  installer writes `10-smd-lan-order.conf` only for the units that exist at install
+  time, so an instance added later, such as the Geminids F32 variants, could start
+  before a LAN that carries multicast and record nothing while it looked healthy.
+  The add, with or without `--variant`, now writes the drop-in for a client that
+  talks to radiod.
 
 ### Disk space the guest frees goes back to the host
 

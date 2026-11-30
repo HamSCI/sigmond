@@ -55,6 +55,8 @@ def _add(smd, box, client='psk-recorder', reporter='AC0G/B1A', radiod=A,
             mock.patch.object(smd, '_need_root', return_value=False), \
             mock.patch.object(smd, '_check_catalog_client', return_value=True), \
             mock.patch.object(smd, '_check_systemd_template', return_value=True), \
+            mock.patch.object(smd, '_instance_order_after_lan',
+                              lambda *a, **k: None), \
             mock.patch.object(inst, 'create_instance', created), \
             mock.patch.object(smd, '_sources_inventory', return_value=([], '')), \
             mock.patch.object(smd, '_sources_bind', box.bind), \

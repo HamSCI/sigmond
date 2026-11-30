@@ -31153,6 +31153,31 @@ def _instance_add_receiver(plan, dry_run) -> int:
         validate_all=False)
 
 
+def _instance_order_after_lan(client, unit, *, dry_run, root=None) -> None:
+    """Order a new instance's unit after lan.target (`sigmond.lan_order`),
+    for a client that talks to radiod.  The installer writes the drop-in
+    only for the units that exist at install time, so an instance added
+    later ran without it (the Geminids F32 variants, 2026-11-29): it could
+    start before a LAN that carries multicast and report perfect health
+    while recording nothing.  Never fails the add; says so instead."""
+    try:
+        from sigmond.catalog import load_catalog
+        from sigmond.lan_order import SYSTEMD_DIR, ensure_lan_ordering
+        entry = load_catalog().get(client)
+        if entry is None or 'ka9q-radio' not in (getattr(entry, 'requires', None) or ()):
+            return
+        msgs = ensure_lan_ordering([unit], dry_run=dry_run,
+                                   root=SYSTEMD_DIR if root is None else root)
+        for msg in msgs:
+            _info(msg)
+        if msgs and not dry_run:
+            subprocess.run(['systemctl', 'daemon-reload'], capture_output=True,
+                           timeout=60)
+    except Exception as exc:                                   # noqa: BLE001
+        _warn(f'could not order {unit} after lan.target: '
+              f'{type(exc).__name__}: {exc}')
+
+
 def _instance_add_variant(inst, client, reporter_id, variant, *,
                           force, dry_run) -> int:
     """`smd admin instance add <client> <id> --variant <name>`."""
@@ -31169,6 +31194,7 @@ def _instance_add_variant(inst, client, reporter_id, variant, *,
     _ok(f'{verb} variant {variant.lower()} of {client}@{display_rid}')
     _info(f'  config:   {config}')
     _info(f'  env:      {env}')
+    _instance_order_after_lan(client, f'{client}@{key}.service', dry_run=dry_run)
     if not dry_run:
         _info('')
         _info('next: check it, then start it beside the station\'s own:')
@@ -31228,6 +31254,8 @@ def cmd_instance_add(args) -> int:
     _info(f'  config:   {paths.config}')
     _info(f'  env:      {paths.env}')
     _info(f'  sources:  {paths.sources}')
+    _instance_order_after_lan(client, inst.unit_name(client, reporter_id),
+                              dry_run=getattr(args, 'dry_run', False))
     if plan:
         rc = _instance_add_receiver(plan, dry_run)
         if rc:
