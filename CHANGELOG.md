@@ -91,7 +91,42 @@ systemctl disable --now sigmond-recorder-watchdog.timer sigmond-storage-expire.t
 
 ---
 
-## sigmond v3.95.2 — a point release of v3.95
+## sigmond v3.95.3 — a point release of v3.95
+
+Follows v3.95.2: its pins stay, and two more move.  No new image; a station
+takes it with `smd align`.
+
+### FT8, FT4 and WSPR slots that slid or stopped after a stream break
+
+ka9q-python hands a client a new stream when radiod's sequence or RTP clock
+restarts, or after a gap too long to fill.  Neither recorder noticed.  Both now
+read the break, from the stream's epoch on ka9q-python 3.31 or from its
+stream-interruption gap on 3.30, so neither pin waits on ka9q-python.
+
+- **psk-recorder 61c07e6 → 36230ab.**  After a backward jump in the RTP clock,
+  the slot clock kept its old high mark, and nothing was harvested until the
+  new stream passed it: up to 24.8 hours at 12 kHz.  The recovery ladder saw
+  samples arrive and called the channel healthy.  The slot clock now
+  re-anchors on the first delivery of the new stream.  Batches also take their
+  label from their first delivered sample, not from the last packet received.
+- **wspr-recorder 1289e38 → cf9cfaa.**  After a break with no drop, the ring ran
+  short by the missing span, and every later slot landed that much late.  The
+  band recorder now resets and syncs again at the next clean minute.
+  - The same update brings Rob's carrier browser and archive work: the
+    WW0WWV-against-WWV page, and an archive that keeps only WW0WWV's carriers
+    unless `[carrier_archive] calls` says otherwise.
+
+### How it was proven
+
+psk-recorder's suite passed (378), with new tests that fail on the old code;
+the one failure, test_contract, fails on origin/main too.  wspr-recorder's
+passed (906), with six new tests; its two failures, test_contract and a
+carrier-archive test, fail without this change.  The canary line on the
+Release page records the stations.
+
+---
+
+## sigmond v3.95.2 — blessed 2026-11-30, a point release of v3.95
 
 Follows v3.95.1: its two pins stay, and two more move.  No new image; a station
 takes it with `smd align`.
