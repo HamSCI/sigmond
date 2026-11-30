@@ -325,6 +325,7 @@ def _profile_json(off):
     import json
     units = {"core_recorder": "timestd-core-recorder.service",
              "fusion": "timestd-fusion.service",
+             "authority_manager": "timestd-authority-manager.service",
              "chrony_monitor": "timestd-chrony-monitor.timer",
              "prune": "timestd-prune.timer"}
     return json.dumps({
@@ -335,11 +336,14 @@ def _profile_json(off):
 
 
 def _drive_hf(*, profile=None, profile_rc=0, dry=False, no_restart=False,
-              stale=True, aligned_rc=None):
+              stale=True, aligned_rc=None, deploy=None, states=None, inactive=()):
     """cmd_align on a station whose hf-timestd runs the rtp profile: the
     profile leaves timestd-fusion.service and timestd-chrony-monitor.timer
     off.  Every declared unit reads disabled but the running main service.
-    Returns (calls, out); a ["RESTART"] entry marks the restart stage."""
+    Returns (calls, out); a ["RESTART"] entry marks the restart stage.
+    ``deploy`` replaces the deploy.toml text; ``states`` maps a unit to the
+    word `systemctl is-enabled` prints for it; units in ``inactive`` read
+    inactive (every other unit reads active)."""
     profile = _profile_json({"timestd-fusion.service", "timestd-chrony-monitor.timer"}) \
         if profile is None else profile
     calls = []
@@ -350,9 +354,12 @@ def _drive_hf(*, profile=None, profile_rc=0, dry=False, no_restart=False,
         if argv[-3:] == ["profile", "show", "--json"]:
             return subprocess.CompletedProcess(argv, profile_rc, profile, "boom")
         if argv[:2] == ["systemctl", "is-active"]:
-            return subprocess.CompletedProcess(argv, 0, "", "")
+            if argv[-1] in inactive:
+                return subprocess.CompletedProcess(argv, 3, "inactive\n", "")
+            return subprocess.CompletedProcess(argv, 0, "active\n", "")
         if argv[:2] == ["systemctl", "is-enabled"]:
-            state = "enabled" if argv[-1] == "timestd-core-recorder.service" else "disabled"
+            state = (states or {}).get(argv[-1]) or (
+                "enabled" if argv[-1] == "timestd-core-recorder.service" else "disabled")
             return subprocess.CompletedProcess(argv, 0 if state == "enabled" else 1,
                                                state + "\n", "")
         if argv[:2] == ["systemctl", "cat"]:
@@ -372,10 +379,11 @@ def _drive_hf(*, profile=None, profile_rc=0, dry=False, no_restart=False,
         repo = base / "hf-timestd"
         (repo / "venv" / "bin").mkdir(parents=True)
         (repo / "venv" / "bin" / "hf-timestd").write_text("#!/bin/sh\n")
-        (repo / "deploy.toml").write_text(_HF_DEPLOY)
+        (repo / "deploy.toml").write_text(_HF_DEPLOY if deploy is None else deploy)
         unit_dir = base / "etc-systemd"
         unit_dir.mkdir()
-        for u in ("timestd-core-recorder.service", "timestd-fusion.service"):
+        for u in ("timestd-core-recorder.service", "timestd-fusion.service",
+                  "timestd-authority-manager.service"):
             (unit_dir / u).write_text(_SERVICE)
         for u in ("timestd-chrony-monitor.timer", "timestd-events.timer"):
             (unit_dir / u).write_text(_TIMER)
@@ -463,6 +471,83 @@ def test_dirty_run_starts_no_declared_timer():
     assert ["systemctl", "enable", "timestd-events.timer"] in calls, out
     assert ["systemctl", "start", "timestd-events.timer"] not in calls, out
     assert "not started (align did not finish cleanly): timestd-events.timer" in out
+
+
+# --- v3.96: a service hf-timestd's profile adds after install ----------------
+# AC0G-B4 2026-11-29 (Plan D D1): align linked the newly declared
+# timestd-authority-manager.service and left it stopped, though the full
+# profile runs it; fusion's new code no longer published authority.json, so
+# the authority went stale for ~7 min until `hf-timestd profile set full`.
+
+_HF_DEPLOY_AUTH = ('[systemd]\nunits = ["timestd-core-recorder.service", '
+                   '"timestd-fusion.service", "timestd-authority-manager.service", '
+                   '"timestd-chrony-monitor.timer", "timestd-events.timer"]\n')
+_AUTH = "timestd-authority-manager.service"
+
+
+def test_new_profile_service_is_enabled_then_started_after_the_restarts():
+    # mutation check: skip services again, and nothing enables or starts it
+    calls, out = _drive_hf(profile=_profile_json(set()), deploy=_HF_DEPLOY_AUTH,
+                           states={_AUTH: "linked"}, inactive={_AUTH})
+    assert ["systemctl", "enable", "--now", _AUTH] not in calls, out
+    restart = calls.index(["RESTART"])
+    enable = calls.index(["systemctl", "enable", _AUTH])
+    start = calls.index(["systemctl", "start", _AUTH])
+    assert enable < restart < start, out
+    # Fusion, already enabled and running, is the restart stage's business.
+    assert ["systemctl", "enable", "timestd-fusion.service"] not in calls, out
+
+
+def test_a_service_the_profile_leaves_off_stays_off():
+    calls, out = _drive_hf(profile=_profile_json({_AUTH}), deploy=_HF_DEPLOY_AUTH,
+                           states={_AUTH: "linked"}, inactive={_AUTH})
+    assert _AUTH not in _enabled_units(calls), out
+    assert ["systemctl", "start", _AUTH] not in calls, out
+
+
+def test_a_disabled_profile_service_is_left_to_its_operator():
+    # Only "linked" (a unit file align linked and nothing ever enabled)
+    # marks a new unit; "disabled" may be someone's choice.
+    calls, out = _drive_hf(profile=_profile_json(set()), deploy=_HF_DEPLOY_AUTH,
+                           states={_AUTH: "disabled"}, inactive={_AUTH})
+    assert _AUTH not in _enabled_units(calls), out
+
+
+def test_a_running_linked_service_is_not_started_again():
+    calls, out = _drive_hf(profile=_profile_json(set()), deploy=_HF_DEPLOY_AUTH,
+                           states={_AUTH: "linked"})
+    assert ["systemctl", "start", _AUTH] not in calls, out
+
+
+def test_dry_run_names_the_new_profile_service():
+    calls, out = _drive_hf(dry=True, profile=_profile_json(set()), deploy=_HF_DEPLOY_AUTH,
+                           states={_AUTH: "linked"}, inactive={_AUTH})
+    assert f"would enable and start {_AUTH} (hf-timestd)" in out
+    assert _mutating(calls) == []
+
+
+def test_dirty_run_enables_but_does_not_start_the_new_service():
+    calls, out = _drive_hf(aligned_rc=1, profile=_profile_json(set()),
+                           deploy=_HF_DEPLOY_AUTH, states={_AUTH: "linked"},
+                           inactive={_AUTH})
+    assert ["systemctl", "enable", _AUTH] in calls, out
+    assert ["systemctl", "start", _AUTH] not in calls, out
+    assert "not started (align did not finish cleanly)" in out
+
+
+def test_dry_run_counts_a_profile_service_the_links_step_would_link():
+    # In the dry run the unit is not linked yet: systemd does not know it.
+    calls = []
+    def run(argv, **kw):
+        calls.append(list(argv))
+        return subprocess.CompletedProcess(argv, 1, "not-found\n", "")
+    line = f"/etc/systemd/system/{_AUTH} \u2192 /opt/git/sigmond/hf-timestd/systemd/{_AUTH}"
+    with mock.patch.object(smd, "_align_run",
+                           lambda argv, *, run, timeout, action, **kw: run(argv)):
+        got = smd._align_new_profile_services(
+            [_AUTH, "timestd-fusion.service"], {_AUTH, "timestd-fusion.service"},
+            set(), linked_now=[line], run=run)
+    assert got == [_AUTH]
 
 
 def test_profile_reader_parses_hf_timestd_json():

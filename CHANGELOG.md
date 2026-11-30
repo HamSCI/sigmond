@@ -30,6 +30,14 @@ what has run on real hardware.  A release that no station has yet installed says
   USB receiver (N8UR) is never scanned for or rewritten.  The three new units
   (`hamsci-physics-vtec`, `timestd-ionex-download`, `timestd-iri-update`) stay off
   radiod's cores.
+- **`smd align` starts a new service hf-timestd's profile runs.**  v3.96 gives the
+  authority manager its own unit, `timestd-authority-manager.service`.  On AC0G-B4,
+  align linked it and left it stopped, and the authority went stale for about 7
+  minutes until `hf-timestd profile set full`.  Align now enables such a service, one
+  the profile runs and nothing ever enabled (`systemctl is-enabled` reads `linked`),
+  and starts it after the restarts, once fusion runs the code that no longer hosts the
+  authority.  A service the profile leaves off, or one an operator disabled, stays as
+  it is.  The dry run names it: `would enable and start <unit> (hf-timestd)`.
 
 ### Disk space the guest frees goes back to the host
 

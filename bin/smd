@@ -9723,10 +9723,46 @@ def _align_device_steps(*, start: bool, base='/opt/git/sigmond') -> list:
     return steps
 
 
+def _align_new_profile_services(units, on, keep, *, linked_now=(),
+                                run=subprocess.run) -> list:
+    """The declared plain `.service` units a component's service profile
+    runs (``on``) that align linked and nothing ever enabled, and that do
+    not run: `systemctl is-enabled` reads "linked" (a `disable` would have
+    removed the link), `is-active` reads anything but active.  In the dry
+    run a unit the links step would link (``linked_now``: its link lines)
+    counts too.  Units in ``keep`` (a drift exception, a move left undone)
+    stay out.
+
+    AC0G-B4 2026-11-29 (v3.96 Plan D D1): align linked the newly declared
+    timestd-authority-manager.service and left it stopped, though the full
+    profile runs it, so the authority went stale.  Only the profile names
+    a service to run: a declared service elsewhere may be a timer's
+    oneshot, and on an rtp station the profile keeps fusion off."""
+    out = []
+    for u in sorted(units):
+        if not u.endswith('.service') or '@' in u or u not in on or u in keep:
+            continue
+        if any(line.split(' \u2192 ')[0].strip().rsplit('/', 1)[-1] == u
+               for line in linked_now):
+            out.append(u)
+            continue
+        r = _align_run(['systemctl', 'is-enabled', u], run=run, timeout=15,
+                       action=f'systemctl is-enabled {u}')
+        lines = (r.stdout or '').strip().splitlines()
+        if (lines[-1].strip() if lines else '') != 'linked':
+            continue
+        if _align_is_active(u, run=run):
+            continue
+        out.append(u)
+    return out
+
+
 def _align_enable_declared_units(apply: bool, *, base='/opt/git/sigmond',
                                  say=print, timers_out=None,
                                  switched_off=(), held_moves=None) -> int:
-    """Link and enable the declared `.timer` units of every running component.
+    """Link and enable the declared `.timer` units of every running component,
+    and the declared services its own service profile runs that were never
+    enabled (`_align_new_profile_services`).
 
     ``held_moves`` maps the new unit of each `[[systemd.moves]]` entry this
     run left undone to its old units (`_align_unit_moves`).  Such a unit
@@ -9738,7 +9774,12 @@ def _align_enable_declared_units(apply: bool, *, base='/opt/git/sigmond',
     timestd-events.timer, hamsci-physics-iri-update.timer).  Services stay
     with the component's own install: on an rtp station hf-timestd's
     profile keeps timestd-fusion.service off, and enabling every declared
-    unit would have switched it on (final review I1).
+    unit would have switched it on (final review I1).  The one exception: a
+    service hf-timestd's profile runs, which align linked and nothing ever
+    enabled (v3.96's timestd-authority-manager.service).  It is enabled
+    here and goes into ``timers_out``, so it starts with the timers, after
+    the restarts: by then fusion runs the code that no longer hosts the
+    authority.
 
     A component qualifies when it has a catalog checkout under `base`,
     topology enables it, the site does not manage it by hand, and it runs
@@ -9800,22 +9841,32 @@ def _align_enable_declared_units(apply: bool, *, base='/opt/git/sigmond',
         timers = [u for u in units if u.endswith('.timer') and '@.' not in u]
         if not timers:
             continue
-        off, why = drift_units.profile_left_off(base, name)
-        if off is None:
+        on_off, why = drift_units.profile_units(base, name)
+        if on_off is None:
             say(f'  {name}: declared timers not enabled: {why}')
             continue
+        on, off = on_off
         for u in sorted(u for u in timers if u in excepted):
             say(f'  {name}: left {u} as it is: a drift exception covers unit:{u}')
         held = dict(held_moves or {})
         for u in sorted(u for u in timers if u in held and u not in excepted):
             say(f'  {name}: left {u} disabled: its move from {held[u]} did not finish')
-        skip = {u for u in units if u not in timers or u in excepted or u in off
-                or u in held}
         try:
             msgs = apply_deploy_toml_links(repo, dry_run=not apply)
             if apply and any(m.strip().startswith('linked ') for m in msgs):
                 subprocess.run(['systemctl', 'daemon-reload'], capture_output=True,
                                text=True, check=False, timeout=60)
+            new_services = _align_new_profile_services(
+                units, on, excepted | set(held), linked_now=[
+                    m.strip()[len('(dry-run) would link '):] for m in msgs
+                    if m.strip().startswith('(dry-run) would link ')])
+            if not apply:
+                for u in new_services:
+                    say(f'  would enable and start {u} ({name}): its profile runs it')
+                    count += 1
+            skip = {u for u in units if (u not in timers and u not in new_services)
+                    or u in excepted or u in off or u in held
+                    or (not apply and u in new_services)}
             msgs += apply_systemd_enables(repo, dry_run=not apply,
                                           start_timers=False, skip=skip)
         except Exception as exc:                               # noqa: BLE001
@@ -10750,7 +10801,8 @@ def _align_start_timers(*, rc: int, no_restart: bool,
 
 def _align_start_declared_timers(timers, *, start: bool, no_restart: bool,
                                  run) -> None:
-    """Start the component timers bring-up enabled, or name them held."""
+    """Start the component timers (and new profile services) bring-up
+    enabled, or name them held."""
     timers = list(dict.fromkeys(timers or ()))
     if not timers:
         return

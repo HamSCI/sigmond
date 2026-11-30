@@ -130,9 +130,18 @@ def profile_left_off(base: Path, name: str, *, run=None) -> tuple:
     row per service with "enabled" and "unit".  Another component leaves
     nothing off.  A caller that gets None fails closed (align enables
     nothing for hf-timestd) or keeps its old behaviour (the drift report)."""
+    on_off, why = profile_units(base, name, run=run)
+    return (None, why) if on_off is None else (on_off[1], None)
+
+
+def profile_units(base: Path, name: str, *, run=None) -> tuple:
+    """((the units the component's service profile runs, the units it
+    leaves off), None), or (None, why) when the profile cannot be read.
+    As `profile_left_off`, from one `profile show --json`; a component
+    without a profile runs and leaves off nothing by name."""
     import json
     if name != HF_TIMESTD:
-        return frozenset(), None
+        return (frozenset(), frozenset()), None
     run = run or subprocess.run
     binary = Path(base) / name / "venv" / "bin" / "hf-timestd"
     if not binary.is_file():
@@ -148,15 +157,15 @@ def profile_left_off(base: Path, name: str, *, run=None) -> tuple:
                       + (f": {why}" if why else ""))
     try:
         rows = json.loads(r.stdout or "")["services"]
-        off = set()
+        on, off = set(), set()
         for row in rows.values():
             if not isinstance(row["enabled"], bool) or not isinstance(row["unit"], str):
                 raise TypeError("a service row lacks enabled/unit")
-            if not row["enabled"] and row["unit"]:
-                off.add(row["unit"])
+            if row["unit"]:
+                (on if row["enabled"] else off).add(row["unit"])
     except (ValueError, KeyError, TypeError, AttributeError) as exc:
         return None, f"hf-timestd profile show --json unreadable ({exc})"
-    return off, None
+    return (on, off), None
 
 
 def _exists(unit_dir: Path, unit: str) -> bool:
