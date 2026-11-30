@@ -46,7 +46,8 @@ what has run on real hardware.  A release that no station has yet installed says
   talks to radiod.
 - **The storage trim keeps three days of the HFDL probe rows.**  The three `sigmondb`
   tables `hfdl_frame`, `hfdl_heard` and `hfdl_listen` take about 300,000 rows a day on
-  a station, and the trim now bounds them at 3 days (`HFDL_PROBE_RETENTION_MIN` sets it).
+  a station, and the trim now bounds them at 3 days (`HFDL_PROBE_RETENTION_MIN` sets it).  The trim keys on queue time, so a pipeline
+  that has not shipped its rows within three days loses them.
 
 ### Disk space the guest frees goes back to the host
 
