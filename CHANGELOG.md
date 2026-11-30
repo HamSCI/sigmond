@@ -91,7 +91,37 @@ systemctl disable --now sigmond-recorder-watchdog.timer sigmond-storage-expire.t
 
 ---
 
-## sigmond v3.95.3 — a point release of v3.95
+## sigmond v3.95.4 — a point release of v3.95
+
+Follows v3.95.3: its pins stay, and two more move.  No new image; a station
+takes it with `smd align`.
+
+### MSK144 slots that stalled after a stream break
+
+- **meteor-scatter b8c718f → 77d84f7.**  A backward jump in the RTP clock left
+  the slot clock's high mark ahead of the new stream, so meteor-scatter
+  harvested nothing until the new stream caught up.  The slot clock now
+  re-anchors on the first delivery of the new stream, the same fix v3.95.3
+  gave psk-recorder.  It reads the break from ka9q-python 3.31's stream epoch
+  or from 3.30's stream-interruption gap.
+
+### A warning when HFDL timing stops
+
+- **hfdl-recorder 42c1a24 → f2c2ba4.**  When live ground stations go 10
+  minutes without a saved squitter window, the window keeper logs one warning
+  with its counters, and a second line when saving resumes.  AC0G-B2 lost 15
+  hours of HFDL timing on 11-28 with nothing in the log to say so.
+
+### How it was proven
+
+meteor-scatter's suite passed (745), with new tests that fail on the old
+code; its one failure, msqp_cli, fails on origin/main too.  hfdl-recorder's
+passed (423), with two new tests.  The canary line on the Release page
+records the stations.
+
+---
+
+## sigmond v3.95.3 — blessed 2026-11-30, a point release of v3.95
 
 Follows v3.95.2: its pins stay, and two more move.  No new image; a station
 takes it with `smd align`.
