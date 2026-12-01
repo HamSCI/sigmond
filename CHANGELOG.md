@@ -95,6 +95,47 @@ systemctl disable --now sigmond-recorder-watchdog.timer sigmond-storage-expire.t
 
 ---
 
+## sigmond v3.95.6 — a point release of v3.95
+
+Follows v3.95.5: its pins stay, and one more moves.  No new image; a station
+takes it with `smd align`.
+
+### A radiod restart no longer silences HFDL
+
+- **ka9q-python 591700e (3.30.0) → eeac662 (3.31.1).**  Every client that
+  receives through ka9q-python's `MultiStream` (hfdl-recorder does) could stop
+  receiving for good when its radiod restarted.  On 2026-12-01 radiod@ac0g-b1-a
+  restarted.  Its channels began their RTP sequence again at 0.  At that moment
+  two threads in hfdl-recorder disagreed about which resequencer held the
+  stream: the health monitor had swapped in a fresh one while the receive
+  thread still worked on the old.  The receive thread read a label the fresh
+  one did not have yet, raised `TypeError` and died.  From then on nothing read
+  the socket.  The monitor saw silence and "restored" each of the seven HFDL
+  bands every 2.5 seconds, while radiod sent packets nobody read, until the
+  client restarted.
+- In 3.31 the monitor only posts a restore, and the receive thread applies it
+  between packets, so one thread owns the resequencer.  One bad packet also no
+  longer ends the receive thread: it logs the error and goes on.
+- 3.31 also brings the stream-break contract the clients already read since
+  v3.95.3 and v3.95.4: a delivery that does not continue the last one says so
+  (`epoch_start`), and a restore that keeps radiod's clock keeps the line.
+  wspr-recorder, psk-recorder and meteor-scatter at their pinned commits work
+  on 3.30 and 3.31 alike.
+- radiod does not move: 3.30.0 and 3.31.1 both pin ka9q-radio aa52698c.
+
+### How it was proven
+
+ka9q-python's suite passed (806, with 52 skipped) at eeac662 plus a test that
+replays this restart and fails with the old monitor-thread swap put back.
+Against 3.31.1, at their pinned commits: hfdl-recorder passed (464),
+codar-sounder passed (364), and chirp-recorder failed the same two tests it
+fails on 3.30.0 (`test_version_json` and one gap-batch test), no more.
+hf-timestd passed in full (5,221, with 20 skipped).
+No station has run this candidate yet.  The canary line on the Release page
+will record the stations.
+
+---
+
 ## sigmond v3.95.5 — a point release of v3.95
 
 Follows v3.95.4: its pins stay, and two more move.  No new image; a station
