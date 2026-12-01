@@ -95,6 +95,43 @@ systemctl disable --now sigmond-recorder-watchdog.timer sigmond-storage-expire.t
 
 ---
 
+## sigmond v3.95.5 — a point release of v3.95
+
+Follows v3.95.4: its pins stay, and two more move.  No new image; a station
+takes it with `smd align`.
+
+### HFDL aircraft as propagation probes
+
+- **hfdl-recorder f2c2ba4 → 25b16ce.**  hfdl-recorder can now record every
+  HFDL frame it decodes as a propagation path: aircraft to station, ground
+  station to aircraft, ground station to station, with the aircraft's
+  reported position, the band, the frequency and the SNR.  It also records
+  which bands it listened to each hour, so a band heard empty counts too.
+  The rows go to sigmondb as `hfdl_frame`, `hfdl_heard` and `hfdl_listen`.
+  The probe is **off by default**.  A station turns it on with
+  `[propagation_probe] enabled = true` in
+  `/etc/hfdl-recorder/hfdl-recorder-config.toml`, then a restart of
+  hfdl-recorder.
+- The same move brings two window-keeper fixes.  The keeper judges the
+  timing anchor per ground station, so one ground station off UTC (Santa
+  Cruz, 7 frames ahead) no longer counts against the rest, and it ties
+  station agreement to the current anchor and fresh squitters.
+- **hs-uploader 95addc4 → 4f9c23e.**  The uploader ships the three probe
+  tables and advertises the `sigmondb-hfdl-probe` feature.  A station with
+  the probe off sends nothing new.
+- The probe's local files are trimmed only from v3.96 on.  Until then a
+  station with the probe on keeps them; they stay small.
+
+### How it was proven
+
+hfdl-recorder's suite passed (464) and hs-uploader's (1305), at the pinned
+commits.  AC0G/S (SIGMA) ran the probe code and this uploader from
+2026-11-30 19:40Z, and this candidate from 2026-12-01 01:10Z: its rows reach
+sigmondb on wd30 and its sink stayed small.  The canary line on the Release
+page records the stations.
+
+---
+
 ## sigmond v3.95.4 — a point release of v3.95
 
 Follows v3.95.3: its pins stay, and two more move.  No new image; a station
