@@ -1,6 +1,6 @@
 # sigmond release list -- written by `smd admin release-list --write`, reviewed, committed.
 # The tag vN on HamSCI/sigmond names sigmond's own commit; sigmond has no row here.
-version = "v3.95.4"
+version = "v3.95.5"
 
 [components]
 callhash = "5e0d2436163e2f10006f5abd2be982bf9cda3584"
@@ -13,8 +13,8 @@ hamsci-dsp = "eb9d93d48ec764fc4d9289359208dc499692da67"
 hamsci-physics = "e56423cd077917f8d5042a90f1db8d40b631e891"
 hf-tec = "dc3b4932ca249f0b0974950b1419525bd99930f9"
 hf-timestd = "2716b839a91e5d07e765523f4c0616acb171a637"
-hfdl-recorder = "f2c2ba42038cfeef3b91913b810d47c59dc84009"
-hs-uploader = "95addc4e64ed5c87499423291e683f3848af31ee"
+hfdl-recorder = "25b16cec8d5f5b765451ebd6f206acfd92bbfefd"
+hs-uploader = "4f9c23e644a8c6333f081a209084aa798399dc80"
 igmp-querier = "9cbe6bc4226c2db14369f6ab905bfc0a0beafad6"
 ka9q-python = "591700e6b125a38381298550d062951d8af92c93"
 ka9q-radio = "aa52698cd1a8718f6adae4da4e4f96ca74eb4147"
