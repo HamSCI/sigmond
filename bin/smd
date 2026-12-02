@@ -26120,7 +26120,30 @@ def _watch_preflight(target_label: str, unit_pattern: str,
     if hint:
         msg += f'  {hint}'
     _err(msg)
+    # A named receiver that is not running: say which ones are (every watcher
+    # shares this; psk had its own listing first, 07e2e70e).
+    if '@' in unit_pattern and not unit_pattern.endswith('@*'):
+        here = _watch_receivers_here(unit_pattern.split('@', 1)[0])
+        if here:
+            _info(f'   receivers on this host: {", ".join(here)} '
+                  f'(choose with --receiver)')
     return 1
+
+
+def _watch_receivers_here(client: str) -> list:
+    """Display names of this host's ``<client>@*`` service instances, any
+    state, sorted (AC0G=B4 shown as AC0G/B4).  [] when systemctl is absent."""
+    try:
+        r = subprocess.run(
+            ['systemctl', 'list-units', '--no-legend', '--plain', '--no-pager',
+             '--all', '--type=service', f'{client}@*'],
+            capture_output=True, text=True, check=False)
+    except FileNotFoundError:
+        return []
+    return sorted({
+        _display_rid(ln.split()[0].split('@', 1)[1].rsplit('.service', 1)[0])
+        for ln in r.stdout.splitlines()
+        if ln.split() and '@' in ln.split()[0]})
 
 
 def _radiod_status_from_per_instance_config(client: str, instance: str) -> Optional[str]:
@@ -29845,10 +29868,6 @@ def cmd_psk_watch(args) -> int:
             'psk-watch', unit_pattern,
             hint='Start a recorder with `smd start psk-recorder` '
                  'or pass --receiver <reporter-id> to scope.') != 0:
-        _here = _psk_instances_here()
-        if instance and _here:
-            _info(f'   receivers on this host: {", ".join(_here)} '
-                  f'(choose with --receiver)')
         return 1
     log_dir = Path('/var/log/psk-recorder')
     # psk-recorder's per-mode spot logs are `<radiod_id>-ft8.log` and

@@ -68,3 +68,26 @@ def test_wspr_band_counts_filter():
     counts = {"20": 5, "17": 2, "40": 9}
     assert smd._wspr_filter_counts(counts, {"17", "20"}) == {"20": 5, "17": 2}
     assert smd._wspr_filter_counts(counts, set()) == counts
+
+
+def test_preflight_for_a_named_receiver_lists_this_hosts_receivers(monkeypatch, capsys):
+    import subprocess as sp
+    listing = ("wspr-recorder@KFS-OMNI.service loaded active running x\n"
+               "wspr-recorder@KFS-SW.service loaded active running x\n")
+
+    def run(argv, **k):
+        out = "" if "--state=active" in argv else listing
+        return sp.CompletedProcess(argv, 0, out, "")
+    monkeypatch.setattr(smd.subprocess, "run", run)
+    assert smd._watch_preflight("wspr-watch", "wspr-recorder@KFS-XX.service") == 1
+    out = capsys.readouterr()
+    assert "KFS-OMNI, KFS-SW" in out.out + out.err
+    assert "--receiver" in out.out + out.err
+
+
+def test_preflight_for_all_receivers_does_not_list(monkeypatch, capsys):
+    import subprocess as sp
+    monkeypatch.setattr(smd.subprocess, "run",
+                        lambda argv, **k: sp.CompletedProcess(argv, 0, "", ""))
+    assert smd._watch_preflight("wspr-watch", "wspr-recorder@*") == 1
+    assert "receivers on this host" not in "".join(capsys.readouterr())
