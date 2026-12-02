@@ -91,7 +91,7 @@ def test_carveout_flagged_above_512_mb():
     a = pmm.assess(memtotal=11879, vram=4096, vm_mem=9831)
     assert a.carveout
     assert any("UMA" in line and "64 MB" in line for line in a.lines)
-    assert not a.resize                      # 11879 - 2048 = 9831: nothing to gain yet
+    assert not a.resize                      # 11879 - 3840 = 8039: nothing to gain
 
 
 def test_small_carveout_not_flagged():
@@ -99,11 +99,17 @@ def test_small_carveout_not_flagged():
     assert not a.carveout
 
 
-def test_resize_target_is_memtotal_less_the_install_reserve():
+def test_the_reserve_leaves_the_host_what_ac1sn_measured():
+    # AC1SN 2026-11-25: with the VM resident, the host used ~2 GB beyond it;
+    # 2048 left no margin.  3840 = that ~2 GB plus ~1.8 GB of margin.
+    assert pmm.HOST_RESERVE_MB == 3840
+
+
+def test_resize_target_is_memtotal_less_the_reserve():
     # N8UR after its BIOS change, before the qm set
     a = pmm.assess(memtotal=15848, vram=64, vm_mem=9832)
-    assert a.target_mb == 15848 - pmm.HOST_RESERVE_MB == 13800
-    assert a.resize and a.gain_mb == 13800 - 9832
+    assert a.target_mb == 15848 - pmm.HOST_RESERVE_MB == 12008
+    assert a.resize and a.gain_mb == 12008 - 9832
 
 
 def test_no_resize_for_a_small_gain():
@@ -129,7 +135,7 @@ def test_dry_run_reports_and_changes_nothing(tmp_path, capsys):
     rc = pmm.main([], root=tmp_path, run=qm, euid=0)
     out = capsys.readouterr().out
     assert rc == 1
-    assert "13800" in out and "--apply" in out
+    assert "12008" in out and "--apply" in out
     assert qm.sets() == []
 
 
@@ -139,7 +145,7 @@ def test_apply_queues_the_resize_and_never_restarts(tmp_path, capsys):
     rc = pmm.main(["--apply"], root=tmp_path, run=qm, euid=0)
     out = capsys.readouterr().out
     assert rc == 0
-    assert qm.sets() == [["qm", "set", "101", "--memory", "13800"]]
+    assert qm.sets() == [["qm", "set", "101", "--memory", "12008"]]
     assert not any(c[:2] in (["qm", "reboot"], ["qm", "stop"], ["qm", "shutdown"])
                    for c in qm.calls)
     assert "next restart" in out
@@ -147,7 +153,7 @@ def test_apply_queues_the_resize_and_never_restarts(tmp_path, capsys):
 
 def test_apply_with_nothing_to_gain_sets_nothing(tmp_path):
     _host(tmp_path, memtotal_mb=11879, vram_mb=4096, vmid=100)
-    qm = FakeQm(9831)
+    qm = FakeQm(8039)
     rc = pmm.main(["--apply"], root=tmp_path, run=qm, euid=0)
     assert qm.sets() == []
     assert rc == 1                           # the carve-out still wants a person
@@ -162,7 +168,7 @@ def test_apply_refuses_without_root(tmp_path):
 
 def test_clean_host_exits_zero(tmp_path):
     _host(tmp_path, memtotal_mb=15848, vram_mb=64, vmid=100)
-    assert pmm.main([], root=tmp_path, run=FakeQm(13800), euid=0) == 0
+    assert pmm.main([], root=tmp_path, run=FakeQm(12008), euid=0) == 0
 
 
 def test_brief_prints_one_line(tmp_path, capsys):
@@ -170,3 +176,68 @@ def test_brief_prints_one_line(tmp_path, capsys):
     pmm.main(["--brief"], root=tmp_path, run=FakeQm(9831), euid=0)
     out = capsys.readouterr().out.strip().splitlines()
     assert len(out) == 1 and out[0].startswith("memory:")
+
+
+# ---- --boot: the host sizes its VM at every boot, before Proxmox starts it ----
+#
+# A host's memory changes only across a power-off (a BIOS visit, a DIMM swap),
+# so pm-memory-boot.service runs `pm-memory --boot` once per host boot, ordered
+# before pve-guests.service.  The VM then starts at its new size, with no extra
+# restart.  It grows the VM, and shrinks it only when the VM would no longer
+# fit (more than MemTotal - 2048, the old install rule).
+
+def test_boot_grows_the_vm_after_the_bios_change(tmp_path, capsys):
+    _host(tmp_path, memtotal_mb=15848, vram_mb=64, vmid=100)    # N8UR after the BIOS change
+    qm = FakeQm(9832)
+    assert pmm.main(["--boot"], root=tmp_path, run=qm, euid=0) == 0
+    assert qm.sets() == [["qm", "set", "100", "--memory", "12008"]]
+    assert "9832 -> 12008" in capsys.readouterr().out
+
+
+def test_boot_leaves_a_vm_sized_by_the_old_rule(tmp_path):
+    # Installed as MemTotal - 2048: above the new target, but it fits.
+    # Shrinking it would take 1.8 GB from every station at its next host boot.
+    _host(tmp_path, memtotal_mb=15848, vram_mb=64, vmid=100)
+    qm = FakeQm(13800)
+    assert pmm.main(["--boot"], root=tmp_path, run=qm, euid=0) == 0
+    assert qm.sets() == []
+
+
+def test_boot_leaves_a_small_gain_alone(tmp_path):
+    _host(tmp_path, memtotal_mb=15848, vram_mb=64, vmid=100)
+    qm = FakeQm(11800)                                # 208 MB below target
+    assert pmm.main(["--boot"], root=tmp_path, run=qm, euid=0) == 0
+    assert qm.sets() == []
+
+
+def test_boot_shrinks_a_vm_that_no_longer_fits(tmp_path, capsys):
+    # Someone loaded BIOS defaults: the 4 GB carve-out is back, and a VM sized
+    # for 15.5 GB would pin more memory than the host leaves free.
+    _host(tmp_path, memtotal_mb=11879, vram_mb=4096, vmid=100)
+    qm = FakeQm(12008)
+    assert pmm.main(["--boot"], root=tmp_path, run=qm, euid=0) == 0
+    assert qm.sets() == [["qm", "set", "100", "--memory", "8039"]]
+    out = capsys.readouterr().out
+    assert "SHRUNK" in out and "UMA" in out
+
+
+def test_boot_never_blocks_the_vm_on_an_error(tmp_path, capsys):
+    _host(tmp_path, memtotal_mb=15848, vram_mb=64, vmid=100)
+    assert pmm.main(["--boot"], root=tmp_path, run=FakeQm(None), euid=0) == 0
+    assert "could not be read" in capsys.readouterr().out
+
+
+def test_boot_needs_root(tmp_path):
+    _host(tmp_path, memtotal_mb=15848, vram_mb=64, vmid=100)
+    qm = FakeQm(9832)
+    assert pmm.main(["--boot"], root=tmp_path, run=qm, euid=1000) == 2
+    assert qm.sets() == []
+
+
+def test_boot_unit_runs_before_proxmox_starts_the_guests():
+    unit = (REPO / "scripts" / "proxmox" / "pm-memory-boot.service").read_text()
+    assert "ExecStart=/usr/local/sbin/pm-memory --boot" in unit
+    assert "Before=pve-guests.service" in unit
+    assert "After=pve-cluster.service" in unit           # qm needs /etc/pve
+    assert "Type=oneshot" in unit
+    assert "WantedBy=multi-user.target" in unit

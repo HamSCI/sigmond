@@ -78,17 +78,20 @@ RAW = "https://raw.githubusercontent.com/HamSCI"
 PROXMOX_FILES = ("pm-heartbeat.py", "pm-heartbeat.service", "pm-heartbeat.timer",
                  "pm-heartbeat-setup.sh", "pm-align.py",
                  "pm-storage.py", "pm-storage.service", "pm-storage.timer",
-                 "pm-memory.py", "pm-firmware.py")
+                 "pm-memory.py", "pm-memory-boot.service", "pm-firmware.py")
 # Files a release may predate: a 404 leaves them absent.  pm-storage arrived
 # with the storage ledger (v3.86); pm-heartbeat-setup.sh installs it from
 # its own directory whenever the release carries it.
 OPTIONAL_PROXMOX_FILES = ("pm-align.py", "pm-storage.py", "pm-storage.service",
-                          "pm-storage.timer", "pm-memory.py", "pm-firmware.py")
+                          "pm-storage.timer", "pm-memory.py", "pm-memory-boot.service",
+                          "pm-firmware.py")
 # pm-memory (v3.93) reports the BIOS graphics carve-out and the VM's memory
 # against the install rule.  pm-align installs it and prints its one-line
-# finding; the resize stays the operator's act (`pm-memory --apply`), because
-# pm-align never changes the VM's configuration.
+# finding.  pm-align never changes the VM's configuration itself; from v3.96
+# it installs pm-memory-boot.service, which sizes the VM at each host boot
+# (enabled, never run on the spot: a host's memory changes only across a boot).
 PM_MEMORY = "/usr/local/sbin/pm-memory"
+PM_MEMORY_BOOT = "/etc/systemd/system/pm-memory-boot.service"
 # pm-firmware (v3.96) reads what Linux can see of the BIOS settings in
 # docs/station-firmware.md (virtualization, IOMMU, SMT, the TSC clock).  It
 # only reads; pm-align prints its one line beside pm-memory's.
@@ -663,6 +666,9 @@ def desired_files(src: Sources, vmid: int, notes: Optional[list] = None) -> list
     if "pm-memory.py" in src.proxmox:
         out.append(HostFile(PM_MEMORY, src.proxmox["pm-memory.py"], 0o755,
                             "scripts/proxmox/pm-memory.py"))
+        if "pm-memory-boot.service" in src.proxmox:
+            out.append(HostFile(PM_MEMORY_BOOT, src.proxmox["pm-memory-boot.service"], 0o644,
+                                "scripts/proxmox/pm-memory-boot.service"))
     if "pm-firmware.py" in src.proxmox:
         out.append(HostFile(PM_FIRMWARE, src.proxmox["pm-firmware.py"], 0o755,
                             "scripts/proxmox/pm-firmware.py"))
@@ -1147,9 +1153,11 @@ def apply_files(changes: list, root: Path, backup_dir: Path) -> list:
 
 def enable_new_relays(changes: list, *, run) -> list:
     """daemon-reload once any unit changed; then enable --now each relay
-    socket, and pm-storage's timer, that did not exist before.  A unit that
-    already existed keeps its state — --rac-off may have stopped a socket on
-    purpose, and an operator may have stopped pm-storage."""
+    socket, and pm-storage's timer, that did not exist before, and enable
+    (not --now) pm-memory-boot: run on the spot it would queue a resize on a
+    running VM.  A unit that already existed keeps its state — --rac-off may
+    have stopped a socket on purpose, and an operator may have stopped
+    pm-storage."""
     units = [c for c in changes if c.state != "current"
              and c.file.path.startswith("/etc/systemd/system/")]
     if not units:
@@ -1158,6 +1166,13 @@ def enable_new_relays(changes: list, *, run) -> list:
     enabled = []
     for c in units:
         name = Path(c.file.path).name
+        if c.state == "missing" and name == "pm-memory-boot.service":
+            r = run(["systemctl", "enable", name], capture_output=True, text=True, timeout=60)
+            if r.returncode == 0:
+                enabled.append(name)
+            else:
+                _say(f"  WARN: systemctl enable {name} failed: {(r.stderr or '').strip()}")
+            continue
         if c.state == "missing" and (name == "pm-storage.timer" or name in LINK_TIMERS or (
                 name.startswith("sigmond-vm-") and name.endswith("-relay.socket"))):
             r = run(["systemctl", "enable", "--now", name], capture_output=True, text=True, timeout=60)

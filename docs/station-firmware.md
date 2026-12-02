@@ -103,12 +103,19 @@ Take this to the station with a monitor and a USB keyboard.
 A station already installed needs only steps 1-4 and 6.  Shut it down
 first with one short press of the power button; it powers off cleanly.
 
-On a Proxmox appliance the host then sees the freed memory, but the station
-keeps its old size until someone raises it.  Tell your fleet admin, who
-raises it remotely and restarts the station (a minute or two without
-recording).  `pm-memory` reports what the host sees and what the station
-holds.  Don't use `pm-memory --apply` for now: it leaves the host 2 GB,
-and the host needs about 3.8 GB (measured on AC1SN, 2026-11-25).
+On a Proxmox appliance the host gives the station the freed memory as it
+boots, before it starts the station: `pm-memory-boot.service` (from v3.96)
+sizes the station as the host's memory less 3840 MB.  The host keeps about
+2 GB for itself and a 1.8 GB margin (measured on AC1SN, 2026-11-25).  So
+saving the BIOS setting is the whole job; no second restart.  It only ever
+grows the station, except when the station would no longer fit, say after
+someone loads BIOS defaults and the graphics reservation comes back.  Then
+it shrinks the station so it can still start, and says so in the host's
+journal (`journalctl -t pm-memory`).
+
+On a host older than v3.96, tell your fleet admin, who raises the station's
+memory remotely.  `pm-memory` reports what the host sees and what the station
+holds on any release.
 
 A station that runs Linux directly gets the memory at its next boot.
 

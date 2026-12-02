@@ -11,8 +11,8 @@ Every Beelink PM in the fleet shipped with 3-4 GB of its RAM reserved for the
 integrated GPU (the BIOS "UMA frame buffer"): a 5825U host showed 11.6 of
 16 GB, a 5560U or 5800H host 12.6.  A headless host with a text console needs
 about 8 MB of it.  John Ackermann set N8UR-PM's to 64 MB on 2026-11-17 and the
-host then saw 15.5 GB.  The decoder VM still held 9832 MB: firstboot sizes the
-VM once, at install, as MemTotal - 2048 MB, and nothing grows it afterwards.
+host then saw 15.5 GB.  The decoder VM still held 9832 MB: firstboot sized the
+VM once, at install, and nothing grew it afterwards.
 
 What it does
 ------------
@@ -20,15 +20,28 @@ Dry run (the default): reads the carve-out (the amdgpu driver's
 mem_info_vram_total), the host's MemTotal and the VM's memory, and says what
 a person should do.  Exit 0 nothing to do, 1 something to do.
 
-``--apply`` (root): when the VM sits at least 512 MB below MemTotal - 2048,
-``qm set <vmid> --memory <target>``.  Proxmox holds the change as pending
-until the VM next starts.  pm-memory never restarts the VM (that restarts
-radiod), never lowers its memory, and never touches the BIOS, which only a
-person at the console can change.
+``--apply`` (root): when the VM sits at least 512 MB below the target,
+MemTotal - HOST_RESERVE_MB, ``qm set <vmid> --memory <target>``.  Proxmox
+holds the change as pending until the VM next starts.  It never restarts the
+VM (that restarts radiod) and never lowers its memory.
+
+``--boot`` (root; pm-memory-boot.service, once per host boot, before
+pve-guests.service starts the VM): the same grow, plus one shrink.  A host's
+memory changes only across a power-off -- a BIOS visit, a DIMM swap -- so
+this one check at boot catches every change, and the VM starts at its new size
+with no extra restart.  It shrinks the VM only when the VM no longer fits:
+more than MemTotal - HOST_FLOOR_MB, the old install rule.  The case: someone
+loads BIOS defaults, the 4 GB carve-out returns, and a VM sized for 15.5 GB
+would pin more memory than the host has.  A VM installed under the old rule
+still fits, and stays as it is.  --boot always exits 0 unless run without
+root, so a failure here never stops the VM from starting.
+
+Neither mode touches the BIOS, which only a person at the console can change.
 
 The VM's USB controllers are passed through, so Proxmox pins all of the VM's
-memory; QEMU takes about 0.4 GB more on top.  The 2048 MB reserve matches
-firstboot's install rule, which the fleet has run on since v3.
+memory.  The reserve: AC1SN, 2026-11-25, VM at 15872 MB, the host used about
+2 GB beyond it (QEMU about 0.4 GB, Proxmox and its daemons the rest) and kept
+1.8 GB free.  3840 MB keeps that margin.  The old 2048 MB left none.
 """
 from __future__ import annotations
 
@@ -41,7 +54,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Optional
 
-HOST_RESERVE_MB = 2048       # firstboot-v3.sh: VMMEM = MemTotal - 2048
+HOST_RESERVE_MB = 3840       # the host's ~2 GB plus ~1.8 GB margin (AC1SN 2026-11-25)
+HOST_FLOOR_MB = 2048         # the old install rule; a VM above MemTotal - this no longer fits
 CARVEOUT_WARN_MB = 512       # above this, the BIOS reservation is worth a visit
 RESIZE_MIN_GAIN_MB = 512     # smaller gains are not worth a pending change
 VM_FLOOR_MB = 4096           # firstboot's floor
@@ -115,7 +129,7 @@ def assess(*, memtotal: int, vram: Optional[int], vm_mem: Optional[int]) -> Asse
         lines.append(f"the BIOS reserves {vram} MB for the integrated GPU; a headless host "
                      f"needs 64 MB.  At the console: BIOS > Advanced > AMD CBS > NBIO > GFX "
                      f"Configuration > UMA Frame buffer Size = 64 MB (menu names vary).  "
-                     f"Then run pm-memory --apply.")
+                     f"The host gives the VM the memory at its next boot.")
     if vm_mem is None:
         lines.append("the VM's memory could not be read (qm config)")
     elif resize:
@@ -142,6 +156,8 @@ def main(argv=None, *, root: Path = Path("/"), run: Callable = subprocess.run,
     ap = argparse.ArgumentParser(prog="pm-memory", description=__doc__.splitlines()[0])
     ap.add_argument("--apply", action="store_true",
                     help="queue the VM's resize for its next restart (root; never restarts it)")
+    ap.add_argument("--boot", action="store_true",
+                    help="size the VM before Proxmox starts it (root; pm-memory-boot.service)")
     ap.add_argument("--brief", action="store_true", help="one line, for pm-align")
     ap.add_argument("--vmid", type=int, default=None, help="the decoder VM (default: this host's)")
     args = ap.parse_args(argv)
@@ -156,6 +172,9 @@ def main(argv=None, *, root: Path = Path("/"), run: Callable = subprocess.run,
     vram = vram_mb(root)
     vm_mem = vm_memory_mb(vmid, run=run)
     a = assess(memtotal=memtotal, vram=vram, vm_mem=vm_mem)
+
+    if args.boot:
+        return _boot(a, vmid, memtotal, vram, vm_mem, run=run, euid=euid)
 
     if args.brief:
         print(_brief(a, vram, memtotal, vm_mem))
@@ -182,6 +201,38 @@ def main(argv=None, *, root: Path = Path("/"), run: Callable = subprocess.run,
         print(f"  queued: VM {vmid} memory {vm_mem} -> {a.target_mb} MB.  It takes effect at the "
               f"VM's next restart; `qm reboot {vmid}` does it now and restarts radiod.")
     return 1 if a.carveout else 0
+
+
+def _boot(a: Assessment, vmid: int, memtotal: int, vram: Optional[int],
+          vm_mem: Optional[int], *, run: Callable, euid: int) -> int:
+    """Size the VM at host boot.  Exit 0 whatever happens (bar no root): the
+    VM must start even when this cannot do its job."""
+    if euid != 0:
+        print("pm-memory --boot: run as root")
+        return 2
+    print(f"pm-memory --boot: host {memtotal} MB, VM {vmid} "
+          f"{vm_mem if vm_mem is not None else '?'} MB, iGPU {vram if vram is not None else 'none'} MB")
+    if vm_mem is None:
+        print("  the VM's memory could not be read (qm config); left as it is")
+        return 0
+    shrink = vm_mem > memtotal - HOST_FLOOR_MB
+    if not (a.resize or shrink):
+        print(f"  ok: the VM fits (target {a.target_mb} MB)")
+        if a.carveout:
+            print(f"  {a.lines[0]}")
+        return 0
+    r = run(["qm", "set", str(vmid), "--memory", str(a.target_mb)], capture_output=True, text=True)
+    if r.returncode != 0:
+        print(f"  qm set failed, VM left at {vm_mem} MB: {(r.stderr or r.stdout or '').strip()}")
+        return 0
+    if shrink:
+        print(f"  SHRUNK: VM {vmid} memory {vm_mem} -> {a.target_mb} MB.  The host now sees only "
+              f"{memtotal} MB, and the VM would not fit.  Has the BIOS lost its UMA Frame Buffer "
+              f"setting (64 MB)?")
+    else:
+        print(f"  grown: VM {vmid} memory {vm_mem} -> {a.target_mb} MB "
+              f"(MemTotal {memtotal} - {HOST_RESERVE_MB} reserve)")
+    return 0
 
 
 if __name__ == "__main__":

@@ -3390,6 +3390,24 @@ def test_desired_files_omit_pm_memory_when_the_release_predates_it():
     assert "/usr/local/sbin/pm-memory" not in {f.path for f in pm_align.desired_files(_src(), 100)}
 
 
+def test_desired_files_install_the_boot_unit():
+    src = pm_align.Sources(FB_FULL, pm_align.render_wizard(WIZ, 100),
+                           {"pm-memory.py": b"#\n", "pm-memory-boot.service": b"#\n"})
+    paths = {f.path: f.mode for f in pm_align.desired_files(src, 100)}
+    assert paths["/etc/systemd/system/pm-memory-boot.service"] == 0o644
+
+
+def test_a_new_boot_unit_is_enabled_but_not_run_now():
+    # Run now, it would queue a resize on a running VM; at the next host boot it
+    # sizes the VM before Proxmox starts it.
+    calls = []
+    ch = [pm_align.Change(pm_align.HostFile(
+        "/etc/systemd/system/pm-memory-boot.service", b"", 0o644, "t"), "missing")]
+    assert pm_align.enable_new_relays(ch, run=_fake_run(calls)) == ["pm-memory-boot.service"]
+    assert ["systemctl", "enable", "pm-memory-boot.service"] in calls
+    assert not any("--now" in c for c in calls)
+
+
 def test_memory_note_reads_pm_memory_brief(tmp_path):
     p = tmp_path / "usr/local/sbin/pm-memory"
     p.parent.mkdir(parents=True)

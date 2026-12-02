@@ -1,0 +1,24 @@
+# /etc/systemd/system/pm-memory-boot.service
+[Unit]
+Description=Size the decoder VM's memory to this host before Proxmox starts it
+Documentation=https://github.com/HamSCI/sigmond/blob/main/docs/station-firmware.md
+# A host's memory changes only across a power-off (a BIOS visit, a DIMM
+# swap), so one check per boot catches every change.  qm needs /etc/pve
+# (pve-cluster); the VM starts from pve-guests, so the new size applies at
+# this boot with no extra restart.  Ordering only: if this fails or is
+# missing, the VM still starts at its old size.
+After=pve-cluster.service
+Before=pve-guests.service
+ConditionPathExists=/usr/local/sbin/pm-memory
+
+[Service]
+Type=oneshot
+User=root
+ExecStart=/usr/local/sbin/pm-memory --boot
+TimeoutStartSec=120
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=pm-memory
+
+[Install]
+WantedBy=multi-user.target
