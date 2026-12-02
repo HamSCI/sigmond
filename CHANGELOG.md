@@ -131,8 +131,14 @@ Against 3.31.1, at their pinned commits: hfdl-recorder passed (464),
 codar-sounder passed (364), and chirp-recorder failed the same two tests it
 fails on 3.30.0 (`test_version_json` and one gap-batch test), no more.
 hf-timestd passed in full (5,221, with 20 skipped).
-No station has run this candidate yet.  The canary line on the Release page
-will record the stations.
+The canary ran from 2026-12-01 22:19 UTC to 02:26 UTC on 12-02.  AC0G/S (SIGMA)
+and AC0G-B2 took this candidate by `smd align`; AC0G-B4, which runs a v3.96
+trial, moved ka9q-python alone.  In those four hours no client's receive thread
+died and no `MultiStream` channel dropped, and PSK Reporter spots kept flowing
+(161,000 at SIGMA, 207,000 at B2, 183,000 at B4).  Two tracebacks came from
+services stopping during a restart, not from this release: B4's metrology
+service wrote a minute after its database closed (fixed in hf-timestd 85553a81,
+for v3.96), and a wspr-recorder on B2 sent a command after its socket closed.
 
 ---
 
