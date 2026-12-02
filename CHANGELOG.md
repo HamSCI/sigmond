@@ -111,6 +111,43 @@ systemctl disable --now sigmond-recorder-watchdog.timer sigmond-storage-expire.t
 
 ---
 
+## sigmond v3.95.7 — a point release of v3.95
+
+Follows v3.95.6: its pins stay, and meteor-scatter moves.  No new image; a
+station takes it with `smd align`.
+
+### The meteor-scatter package tells clipping from an ADC overload
+
+- **meteor-scatter 77d84f7 → 4fd9469.**  `msqp package` used to call a slot
+  "clipped or overloaded" whenever radiod's `ad_over` counter rose by one.  That
+  counter counts RX888 samples at the converter's rail anywhere from 0 to
+  64.8 MHz, for every channel at once.  On AC0G-ND about half the 6 m slots
+  carried the label, yet flagged and clean slots matched to 0.2 dB.
+- Now the package reports the count, and the fraction of A/D samples it
+  represents, as a front-end event.  Clipping in the channel's own WAV
+  (`clipped_samples`) stays a separate, per-channel fact.
+- A status reading more than five seconds older than the slot no longer opens
+  the count, so a slot no longer inherits clips from before it began.
+- **`exclude_calls`** in an instance's `[msqp]` block leaves named callsigns
+  out of a package.  A recording that holds only those calls drops out, and
+  ALL.TXT and classification.csv omit their decodes.  `exclude_reason` says why
+  in the description.  AC0G-ND will use it for KE0OP, a neighbour in its own
+  grid square whose ground wave filled 902 of its 919 recordings.
+- A malformed `exclude_calls` makes the daemon refuse its `[msqp]` block, as any
+  bad key there does.  Run `meteor-scatter validate --config ...` before a restart.
+
+### How it was proven
+
+meteor-scatter at 4fd9469: 765 passed, 1 failed.  The failure,
+`test_per_instance_env_file_overrides_coordination_env`, fails the same way at
+77d84f7: the test writes `env/AC0G=B4.env`, and the code has read
+`env/AC0G-B4.env` since fa96137.  Each new test failed under a mutation of the
+code it covers (20 mutations).  sigmond's own commit does not change.
+No station has run this candidate yet.  The canary line on the Release page
+will record the stations.
+
+---
+
 ## sigmond v3.95.6 — a point release of v3.95
 
 Follows v3.95.5: its pins stay, and one more moves.  No new image; a station
