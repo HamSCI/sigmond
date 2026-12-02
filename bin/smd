@@ -22639,6 +22639,28 @@ _smd_complete() {
         return
     fi
 
+    if [[ "$prev" == "--instance" ]]; then
+        # `smd watch <client> --instance`: this host's active instances of
+        # that client (psk-recorder@KFS-SW -> KFS-SW; \x3d shown as =).
+        local _ipat
+        case "${words[2]}" in
+            wspr) _ipat='wspr-recorder@*' ;;
+            psk) _ipat='psk-recorder@*' ;;
+            meteor) _ipat='meteor-scatter@*' ;;
+            hfdl) _ipat='hfdl-recorder@*' ;;
+            codar|chirp) _ipat='codar-sounder@*' ;;
+            *) _ipat='*@*' ;;
+        esac
+        local _inst="$(systemctl list-units --plain --no-legend "$_ipat" 2>/dev/null | awk '{print $1}' | sed -E 's/^[^@]+@(.*)\.service$/\1/; s/\\x3d/=/g' | sort -u)"
+        COMPREPLY=($(compgen -W "$_inst" -- "$cur"))
+        return
+    fi
+
+    if [[ "$prev" == "--band" ]]; then
+        COMPREPLY=($(compgen -W "160m 80m 60m 40m 30m 20m 17m 15m 12m 10m 6m" -- "$cur"))
+        return
+    fi
+
     if [[ "$prev" == "--host" ]]; then
         # `smd watch radiod --host`: localhost + recorder-instance ssh aliases
         local _rhosts="localhost $(systemctl list-units --plain --no-legend 'wspr-recorder@*' 'psk-recorder@*' 2>/dev/null | sed -E 's/^(wspr|psk)-recorder@(.+)\.service.*/\2/' | grep -Ev '\\x[0-9a-fA-F]{2}|^[A-Z0-9][A-Z0-9=-]*[A-Z0-9]$' | sort -u)"
@@ -22691,7 +22713,10 @@ _smd_complete() {
                         wspr)
                             COMPREPLY=($(compgen -W "-v --verbose --instance --backlog --rejected -r" -- "$cur"))
                             ;;
-                        psk|hfdl|codar|superdarn|meteor|hf-tec)
+                        psk)
+                            COMPREPLY=($(compgen -W "-v --verbose --instance --band" -- "$cur"))
+                            ;;
+                        hfdl|codar|superdarn|meteor|hf-tec)
                             COMPREPLY=($(compgen -W "-v --verbose --instance" -- "$cur"))
                             ;;
                         mag)
@@ -26236,10 +26261,71 @@ def _wspr_band_label(band: str) -> str:
     return band if band.endswith('eu') else f'{band}m'
 
 
+# Ham-band labels for psk/meteor spot lines, by upper bound in MHz.  Upper
+# bounds match the spread covered by each band's FT8/FT4 channel -- generous
+# enough that audio-offset wander (a few kHz around the channel) stays in the
+# right bucket.  Shared by the per-cycle view and `smd watch psk --band`.
+_PSK_BAND_RANGES = [
+    (2.0, '160m'), (4.0, '80m'), (5.5, '60m'), (10.0, '40m'),
+    (14.0, '30m'), (18.0, '20m'), (21.0, '17m'),
+    (24.5, '15m'), (28.0, '12m'), (50.0, '10m'), (54.0, '6m'),
+]
+_PSK_BANDS = [label for _hi, label in _PSK_BAND_RANGES]
+
+
+def _psk_line_band(line: str) -> str:
+    """The band label of one psk/meteor spot line, or '??' if it does not parse."""
+    f = _psk_spot_fields(line)
+    if f is None:
+        return '??'
+    mhz = f[1] / 1e6
+    for hi, label in _PSK_BAND_RANGES:
+        if mhz < hi:
+            return label
+    return f'{mhz:.0f}MHz'
+
+
+def _parse_band_filter(values) -> set:
+    """`--band` values (repeatable, comma lists, '17' or '17m', any case) ->
+    the set of band labels.  Raises ValueError naming an unknown band."""
+    out: set = set()
+    for v in values or ():
+        for part in str(v).split(','):
+            b = part.strip().lower()
+            if not b:
+                continue
+            if not b.endswith('m'):
+                b += 'm'
+            if b not in _PSK_BANDS:
+                raise ValueError(f'unknown band {part.strip()!r}; known: '
+                                 + ', '.join(_PSK_BANDS))
+            out.add(b)
+    return out
+
+
+def _psk_filter_bands(lines: list, bands: set) -> list:
+    """Only the spot lines on ``bands`` (all of them when ``bands`` is empty)."""
+    if not bands:
+        return lines
+    return [ln for ln in lines if _psk_line_band(ln) in bands]
+
+
+def _psk_watch_cap(*, recent: int, verbose: bool, bands: set):
+    """Per-mode spot cap for the cycle view: None = all, 0 = counts only.
+    With --band and neither N nor -v, every spot on the chosen band(s) is
+    shown -- otherwise the filtered view would be counts only."""
+    if verbose:
+        return None
+    if recent > 0:
+        return recent
+    return None if bands else 0
+
+
 def _psk_watch_cycle_loop(
     receivers: list,
     *, max_lines_per_mode: Optional[int],
     reporter_label: str = '',
+    bands: Optional[set] = None,
 ) -> int:
     """Per-FT8-cycle psk-watch loop — default, N, and -v all share this.
 
@@ -26277,8 +26363,14 @@ def _psk_watch_cycle_loop(
     # reporter= is the upload identity (slash form, matches wspr-watch);
     # rx= names the radiod source(s).  Same split as the WSPR cycle view.
     _rep_part = f'reporter={reporter_label}  ' if reporter_label else ''
+    bands = set(bands or ())
+    _band_list = ','.join(sorted(bands, key=_PSK_BANDS.index))
+    _band_part = f'  band={_band_list}' if bands else ''
     _heading(f'PSK Reporter per-cycle activity '
-             f'({_rep_part}{len(receivers)} rx: {_rx_labels})')
+             f'({_rep_part}{len(receivers)} rx: {_rx_labels}){_band_part}')
+    if bands:
+        _info(f'   --band {_band_list}: spots, counts and band columns '
+              f'show only those band(s)')
     _info('   stage: decoder (decode_ft8) → per-mode log (pre-SQLite, pre-upload)')
     if any(_msk_log_for(_f8).exists() for _lbl, _f8, _f4 in receivers):
         _info('   + msk= column: meteor-scatter MSK144 decodes '
@@ -26366,23 +26458,8 @@ def _psk_watch_cycle_loop(
     # the spread covered by each band's FT8/FT4 channel — generous
     # enough that audio-offset wander (a few kHz around the channel
     # center) stays in the right bucket.
-    _BAND_RANGES = [
-        (2.0, '160m'), (4.0, '80m'), (5.5, '60m'), (10.0, '40m'),
-        (14.0, '30m'), (18.0, '20m'), (21.0, '17m'),
-        (24.5, '15m'), (28.0, '12m'), (50.0, '10m'), (54.0, '6m'),
-    ]
-    _BAND_ORDER = {label: idx
-                   for idx, (_hi, label) in enumerate(_BAND_RANGES)}
-
-    def _band(line: str) -> str:
-        f = _psk_spot_fields(line)
-        if f is None:
-            return '??'
-        mhz = f[1] / 1e6
-        for hi, label in _BAND_RANGES:
-            if mhz < hi:
-                return label
-        return f'{mhz:.0f}MHz'
+    _BAND_ORDER = {label: idx for idx, label in enumerate(_PSK_BANDS)}
+    _band = _psk_line_band
 
     def _bands_summary(lines: list) -> str:
         """Compact 'band:N band:N' string in canonical band order."""
@@ -26519,6 +26596,11 @@ def _psk_watch_cycle_loop(
                 # window all FT8 timestamps are equal, so the sort is
                 # effectively by frequency.  FT4 has two timestamps (the
                 # two 7.5 s cycles), so the sort groups them naturally.
+                # --band filters BEFORE the per-mode cap, so `--band 17m 10`
+                # is up to 10 17 m spots per mode.
+                ft8_lines = _psk_filter_bands(ft8_lines, bands)
+                ft4_lines = _psk_filter_bands(ft4_lines, bands)
+                msk_lines = _psk_filter_bands(msk_lines, bands)
                 ft8_lines.sort(key=_key)
                 ft4_lines.sort(key=_key)
 
@@ -29658,10 +29740,28 @@ def cmd_psk_watch(args) -> int:
     fact 192 = sum of the last ~3 polls (each ~60 spots).
     """
     try:
+        bands = _parse_band_filter(getattr(args, 'band', None))
+    except ValueError as exc:
+        _err(f'psk-watch: --band: {exc}')
+        return 1
+
+    def _psk_instances_here() -> list:
+        r = _run(['systemctl', 'list-units', '--no-legend', '--plain',
+                  '--no-pager', '--all', 'psk-recorder@*'])
+        return sorted({
+            _display_rid(ln.split()[0].split('@', 1)[1]
+                         .rsplit('.service', 1)[0])
+            for ln in r.stdout.splitlines()
+            if ln.split() and '@' in ln.split()[0]})
+
+    try:
         instance, unit = _watch_instance(getattr(args, 'instance', None),
                                          'psk-recorder')
     except ValueError as exc:
         _err(f'psk-watch: --instance: {exc}')
+        _here = _psk_instances_here()
+        if _here:
+            _info(f'   receivers on this host: {", ".join(_here)}')
         return 1
     unit_pattern = unit or 'psk-recorder@*'
     if _watch_preflight(
@@ -29704,6 +29804,10 @@ def cmd_psk_watch(args) -> int:
             _err(f'no per-mode log for instance={_display_rid(instance)} '
                  f'(radiod_id={radiod_id!r}) in {log_dir}.  '
                  f'Looked for {ft8_log.name}, {ft4_log.name}.')
+            _here = _psk_instances_here()
+            if _here:
+                _info(f'   receivers on this host: {", ".join(_here)} '
+                      f'(choose with --instance)')
             return 1
         receivers = [(_short_rx(radiod_id), ft8_log, ft4_log)]
     else:
@@ -29735,8 +29839,17 @@ def cmd_psk_watch(args) -> int:
                 return p.stat().st_mtime
             except OSError:
                 return 0
-        active = [p for p in ft8_candidates if (_now - _mtime(p)) <= _FRESH_SEC] \
-            or ft8_candidates[:1]
+        active = [p for p in ft8_candidates if (_now - _mtime(p)) <= _FRESH_SEC]
+        if not active:
+            # Nothing written in the last _FRESH_SEC: show the freshest log,
+            # and say which others exist rather than pick one silently.
+            active = ft8_candidates[:1]
+            if len(ft8_candidates) > 1:
+                _others = ', '.join(_short_rx(p.stem[: -len('-ft8')])
+                                    for p in ft8_candidates)
+                _warn(f'no receiver log written in the last {_FRESH_SEC} s; '
+                      f'showing {_short_rx(active[0].stem[: -len("-ft8")])} of '
+                      f'{_others}.  Choose with --instance.')
         receivers = []
         for f8 in active:
             # Strip the `-ft8` suffix to get the radiod_id stem; the FT4
@@ -29752,10 +29865,11 @@ def cmd_psk_watch(args) -> int:
     # All three modes share the per-FT8-cycle loop.  `-v` shows
     # every spot (cap=None); N shows up to N per mode; no args
     # shows summary only (cap=0).
-    if verbose:
-        cap: Optional[int] = None
-    else:
-        cap = n_recent if n_recent > 0 else 0
+    # All three modes share the per-FT8-cycle loop.  `-v` shows every spot
+    # (cap=None); N shows up to N per mode; no args shows summary only
+    # (cap=0) -- or every spot on the chosen band(s) with --band.
+    cap: Optional[int] = _psk_watch_cap(recent=n_recent, verbose=verbose,
+                                        bands=bands)
     # Reporter identity for the heading: the operator's --instance IS a
     # reporter id; otherwise collect from the active psk-recorder@ units.
     # Same systemd-escape → '/' display transform as the WSPR cycle view.
@@ -29772,6 +29886,7 @@ def cmd_psk_watch(args) -> int:
         rep_label = ', '.join(_ids)
     return _psk_watch_cycle_loop(
         receivers, max_lines_per_mode=cap, reporter_label=rep_label,
+        bands=bands,
     )
 
     # NOTE: the legacy `psk-uploader-ch:` pump-event tail mode used to
@@ -32583,8 +32698,21 @@ def _add_psk_watch_args(p) -> None:
                    help='per-cycle mode showing ALL spots — same '
                         'cadence as N, no per-mode cap')
     p.add_argument('--instance', metavar='RADIOD_ID', default=None,
-                   help='specific radiod instance (default: most recently '
-                        'modified /var/log/psk-recorder/<id>.log)')
+                   help='one receiver (psk-recorder@ instance, e.g. KFS-SW); '
+                        'default: every receiver whose log is live')
+    p.add_argument('--band', action='append', default=None, metavar='BAND',
+                   help='only these band(s), FT8 and FT4: 17m or 17, '
+                        'repeatable or comma-separated (--band 17m,20m). '
+                        'Filters before N, so `--band 17m 10` is up to 10 '
+                        '17 m spots per mode; with neither N nor -v every '
+                        'spot on the band(s) is shown. Bands: '
+                        + ', '.join(_PSK_BANDS))
+    p.epilog = ('examples:\n'
+                '  smd watch psk                               every receiver, counts per cycle\n'
+                '  smd watch psk --instance KFS-SW             one receiver\n'
+                '  smd watch psk --instance KFS-SW --band 17m  every 17 m spot on KFS-SW\n'
+                '  smd watch psk --band 17m,20m 10             up to 10 spots per mode on 17/20 m')
+    p.formatter_class = argparse.RawDescriptionHelpFormatter
 
 
 def _add_meteor_watch_args(p) -> None:

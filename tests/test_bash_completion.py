@@ -169,3 +169,15 @@ def test_admin_offers_receiver_and_its_subverbs():
     assert {"list", "apply", "help"} in lists
     assert {"list", "apply"} <= _help_verbs("admin", "receiver")
     assert {"--dry-run", "--clients"} <= _help_flags("admin", "receiver", "apply")
+
+
+def test_instance_and_band_values_are_completed():
+    """`smd watch psk --instance <TAB>` lists this host's receivers and
+    `--band <TAB>` the band labels (Rob, KFS-OMNI-SW, 2026-12-02)."""
+    script = _completion_script()
+    assert '"$prev" == "--instance"' in script
+    assert "psk) _ipat='psk-recorder@*'" in script
+    band_arm = script[script.index('"$prev" == "--band"'):]
+    band_arm = band_arm[:band_arm.index("return")]
+    for b in ("160m", "80m", "40m", "20m", "17m", "10m", "6m"):
+        assert b in band_arm
