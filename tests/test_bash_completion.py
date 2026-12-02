@@ -175,7 +175,7 @@ def test_instance_and_band_values_are_completed():
     """`smd watch psk --instance <TAB>` lists this host's receivers and
     `--band <TAB>` the band labels (Rob, KFS-OMNI-SW, 2026-12-02)."""
     script = _completion_script()
-    assert '"$prev" == "--instance"' in script
+    assert '"$prev" == "--receiver"' in script
     assert "psk) _ipat='psk-recorder@*'" in script
     band_arm = script[script.index('"$prev" == "--band"'):]
     band_arm = band_arm[:band_arm.index("return")]

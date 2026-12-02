@@ -22639,8 +22639,8 @@ _smd_complete() {
         return
     fi
 
-    if [[ "$prev" == "--instance" ]]; then
-        # `smd watch <client> --instance`: this host's active instances of
+    if [[ "$prev" == "--receiver" || "$prev" == "--instance" ]]; then
+        # `smd watch <client> --receiver`: this host's active instances of
         # that client (psk-recorder@KFS-SW -> KFS-SW; \x3d shown as =).
         local _ipat
         case "${words[2]}" in
@@ -22657,7 +22657,11 @@ _smd_complete() {
     fi
 
     if [[ "$prev" == "--band" ]]; then
-        COMPREPLY=($(compgen -W "160m 80m 60m 40m 30m 20m 17m 15m 12m 10m 6m" -- "$cur"))
+        if [[ "${words[2]}" == "wspr" ]]; then
+            COMPREPLY=($(compgen -W "2200m 630m 160m 80m 80eu 60m 60eu 40m 30m 22m 20m 17m 15m 12m 10m 8m 6m" -- "$cur"))
+        else
+            COMPREPLY=($(compgen -W "160m 80m 60m 40m 30m 20m 17m 15m 12m 10m 6m" -- "$cur"))
+        fi
         return
     fi
 
@@ -22711,13 +22715,13 @@ _smd_complete() {
                 watch)
                     case "${words[2]}" in
                         wspr)
-                            COMPREPLY=($(compgen -W "-v --verbose --instance --backlog --rejected -r" -- "$cur"))
+                            COMPREPLY=($(compgen -W "-v --verbose --receiver --band --backlog --rejected -r" -- "$cur"))
                             ;;
                         psk)
-                            COMPREPLY=($(compgen -W "-v --verbose --instance --band" -- "$cur"))
+                            COMPREPLY=($(compgen -W "-v --verbose --receiver --band" -- "$cur"))
                             ;;
                         hfdl|codar|superdarn|meteor|hf-tec)
-                            COMPREPLY=($(compgen -W "-v --verbose --instance" -- "$cur"))
+                            COMPREPLY=($(compgen -W "-v --verbose --receiver" -- "$cur"))
                             ;;
                         mag)
                             COMPREPLY=($(compgen -W "-v --verbose --backlog" -- "$cur"))
@@ -22738,7 +22742,7 @@ _smd_complete() {
                             COMPREPLY=($(compgen -W "--backlog" -- "$cur"))
                             ;;
                         verifier)
-                            COMPREPLY=($(compgen -W "--backlog --instance" -- "$cur"))
+                            COMPREPLY=($(compgen -W "--backlog --receiver" -- "$cur"))
                             ;;
                     esac
                     ;;
@@ -26255,6 +26259,37 @@ def _wsprnet_post_is_clean(server: str) -> bool:
     return bool(m) and m.group(1) == m.group(2)
 
 
+# wsprdaemon band names in display order (the WSPR watch's own band set).
+_WSPR_BANDS = ['2200', '630', '160', '80', '80eu', '60', '60eu',
+               '40', '30', '22', '20', '17', '15', '12', '10', '8', '6']
+
+
+def _parse_wspr_band_filter(values) -> set:
+    """`smd watch wspr --band` values ('20m', '20', '80eu', comma lists,
+    repeatable, any case) -> the set of wsprdaemon band names ('20', '80eu').
+    Raises ValueError naming an unknown band."""
+    out: set = set()
+    for v in values or ():
+        for part in str(v).split(','):
+            b = part.strip().lower()
+            if not b:
+                continue
+            if b.endswith('m') and not b.endswith('eu'):
+                b = b[:-1]
+            if b not in _WSPR_BANDS:
+                raise ValueError(f'unknown band {part.strip()!r}; known: '
+                                 + ', '.join(_wspr_band_label(x) for x in _WSPR_BANDS))
+            out.add(b)
+    return out
+
+
+def _wspr_filter_counts(counts: dict, bands: set) -> dict:
+    """Per-band counts restricted to ``bands`` (unchanged when empty)."""
+    if not bands:
+        return counts
+    return {b: c for b, c in counts.items() if b in bands}
+
+
 def _wspr_band_label(band: str) -> str:
     """wsprdaemon band name -> display label: '20' -> '20m', but the
     EU channels '80eu' / '60eu' are names, not metres ('60eum' was wrong)."""
@@ -26919,7 +26954,7 @@ def cmd_meteor_watch(args) -> int:
     if _watch_preflight(
             'meteor-watch', unit_pattern,
             hint='Start it with `smd start meteor-scatter` '
-                 'or pass --instance <reporter-id> to scope.') != 0:
+                 'or pass --receiver <reporter-id> to scope.') != 0:
         return 1
     log_dir = Path('/var/log/meteor-scatter')
 
@@ -27491,6 +27526,11 @@ def cmd_wspr_watch(args) -> int:
     decode cycle has fully landed.
     """
     try:
+        bands = _parse_wspr_band_filter(getattr(args, 'band', None))
+    except ValueError as exc:
+        _err(f'wspr-watch: --band: {exc}')
+        return 1
+    try:
         instance, unit = _watch_instance(getattr(args, 'instance', None),
                                          'wspr-recorder')
     except ValueError as exc:
@@ -27501,7 +27541,7 @@ def cmd_wspr_watch(args) -> int:
     if _watch_preflight(
             'wspr-watch', unit_pattern,
             hint='Start a recorder with `smd start wspr-recorder` '
-                 'or pass --instance <reporter-id> to scope.') != 0:
+                 'or pass --receiver <reporter-id> to scope.') != 0:
         return 1
 
     # Resolve the reporter_id for the display.  When --instance is
@@ -27531,8 +27571,11 @@ def cmd_wspr_watch(args) -> int:
     verbose = bool(getattr(args, 'verbose', False))
     if verbose:
         cap: Optional[int] = None
+    elif n_recent > 0:
+        cap = n_recent
     else:
-        cap = n_recent if n_recent > 0 else 0
+        # --band with neither N nor -v: every spot on the chosen band(s).
+        cap = None if bands else 0
     show_spots = cap != 0
     backlog_min = max(0, int(getattr(args, 'backlog', 10) or 0))
     show_rejected = bool(getattr(args, 'rejected', False))
@@ -27618,6 +27661,10 @@ def cmd_wspr_watch(args) -> int:
     else:
         _info('   ▸ wsprnet upload rows hidden while every spot is added '
               '(-u shows them; rejections always shown)')
+    if bands:
+        _info('   --band ' + ','.join(_wspr_band_label(b) for b in _WSPR_BANDS
+                                      if b in bands)
+              + ': spots, counts and band columns show only those band(s)')
     if cap is None:
         _info('   + ALL spots per band')
     elif cap > 0:
@@ -28320,6 +28367,10 @@ def cmd_wspr_watch(args) -> int:
                         counts[band] = int(count_s)
                     except ValueError:
                         continue
+                if bands:
+                    counts = _wspr_filter_counts(counts, bands)
+                    spots_n = sum(counts.values())
+                    bands_n = len(counts)
                 if counts:
                     counts_part = '  [' + _format_band_counts(counts) + ']'
                 # For -v / N verbose mode the operator wants per-spot
@@ -28330,12 +28381,18 @@ def cmd_wspr_watch(args) -> int:
                 # remains authoritative.
                 if show_spots:
                     rows = _query_cycle(cycle_iso, rx or '') or []
+                    if bands:
+                        rows = [r for r in rows if (r[0] or '') in bands]
             else:
                 # Older wspr-recorder log format (no inline breakdown)
                 # — fall back to querying pending_uploads.  Filter by
                 # the raw ``rx`` capture so the histogram only counts
                 # spots THIS rx contributed.
                 rows = _query_cycle(cycle_iso, rx or '') or []
+                if bands:
+                    rows = [r for r in rows if (r[0] or '') in bands]
+                    spots_n = len(rows)
+                    bands_n = len({r[0] for r in rows})
                 if rows:
                     # Show whatever we have.  We used to require an
                     # exact ``len(rows) == spots_n`` match but that
@@ -29787,11 +29844,11 @@ def cmd_psk_watch(args) -> int:
     if _watch_preflight(
             'psk-watch', unit_pattern,
             hint='Start a recorder with `smd start psk-recorder` '
-                 'or pass --instance <reporter-id> to scope.') != 0:
+                 'or pass --receiver <reporter-id> to scope.') != 0:
         _here = _psk_instances_here()
         if instance and _here:
             _info(f'   receivers on this host: {", ".join(_here)} '
-                  f'(choose with --instance)')
+                  f'(choose with --receiver)')
         return 1
     log_dir = Path('/var/log/psk-recorder')
     # psk-recorder's per-mode spot logs are `<radiod_id>-ft8.log` and
@@ -29831,7 +29888,7 @@ def cmd_psk_watch(args) -> int:
             _here = _psk_instances_here()
             if _here:
                 _info(f'   receivers on this host: {", ".join(_here)} '
-                      f'(choose with --instance)')
+                      f'(choose with --receiver)')
             return 1
         receivers = [(_short_rx(radiod_id), ft8_log, ft4_log)]
     else:
@@ -29873,7 +29930,7 @@ def cmd_psk_watch(args) -> int:
                                     for p in ft8_candidates)
                 _warn(f'no receiver log written in the last {_FRESH_SEC} s; '
                       f'showing {_short_rx(active[0].stem[: -len("-ft8")])} of '
-                      f'{_others}.  Choose with --instance.')
+                      f'{_others}.  Choose with --receiver.')
         receivers = []
         for f8 in active:
             # Strip the `-ft8` suffix to get the radiod_id stem; the FT4
@@ -32671,7 +32728,9 @@ def _add_uploads_watch_args(p) -> None:
 
 def _add_verifier_watch_args(p) -> None:
     """Argument spec for `smd watch verifier`."""
-    p.add_argument('--instance', metavar='RADIOD_ID', default=None,
+    p.add_argument('--instance', dest='instance', default=None,
+                   help=argparse.SUPPRESS)   # old name, kept for scripts and the TUI
+    p.add_argument('--receiver', dest='instance', metavar='RECEIVER', default=None,
                    help='specific wspr-recorder@<id> instance '
                         '(default: all wspr-recorder@* journal events)')
     p.add_argument('--backlog', metavar='MIN', type=int, default=60,
@@ -32689,9 +32748,18 @@ def _add_wspr_watch_args(p) -> None:
     p.add_argument('-v', '--verbose', action='store_true',
                    help='per-cycle mode showing ALL spots — same '
                         'cadence as N, no per-band cap')
-    p.add_argument('--instance', metavar='RADIOD_ID', default=None,
+    p.add_argument('--instance', dest='instance', default=None,
+                   help=argparse.SUPPRESS)   # old name, kept for scripts and the TUI
+    p.add_argument('--receiver', dest='instance', metavar='RECEIVER', default=None,
                    help='specific wspr-recorder@<id> instance '
                         '(default: all wspr-recorder@* journal events)')
+    p.add_argument('--band', action='append', default=None, metavar='BAND',
+                   help='only these band(s): 20m or 20, 80eu, 2200m; '
+                        'repeatable or comma-separated (--band 20m,17m). '
+                        'Counts and spots show only those bands; with '
+                        'neither N nor -v every spot on the band(s) is '
+                        'shown. Bands: ' + ', '.join(
+                            _wspr_band_label(b) for b in _WSPR_BANDS))
     p.add_argument('--backlog', metavar='MIN', type=int, default=10,
                    help='start by replaying this many minutes of journal '
                         'history (default 10; rows for those cycles have '
@@ -32721,7 +32789,9 @@ def _add_psk_watch_args(p) -> None:
     p.add_argument('-v', '--verbose', action='store_true',
                    help='per-cycle mode showing ALL spots — same '
                         'cadence as N, no per-mode cap')
-    p.add_argument('--instance', metavar='RADIOD_ID', default=None,
+    p.add_argument('--instance', dest='instance', default=None,
+                   help=argparse.SUPPRESS)   # old name, kept for scripts and the TUI
+    p.add_argument('--receiver', dest='instance', metavar='RECEIVER', default=None,
                    help='one receiver (psk-recorder@ instance, e.g. KFS-SW); '
                         'default: every receiver whose log is live')
     p.add_argument('--band', action='append', default=None, metavar='BAND',
@@ -32733,8 +32803,8 @@ def _add_psk_watch_args(p) -> None:
                         + ', '.join(_PSK_BANDS))
     p.epilog = ('examples:\n'
                 '  smd watch psk                               every receiver, counts per cycle\n'
-                '  smd watch psk --instance KFS-SW             one receiver\n'
-                '  smd watch psk --instance KFS-SW --band 17m  every 17 m spot on KFS-SW\n'
+                '  smd watch psk --receiver KFS-SW             one receiver\n'
+                '  smd watch psk --receiver KFS-SW --band 17m  every 17 m spot on KFS-SW\n'
                 '  smd watch psk --band 17m,20m 10             up to 10 spots per mode on 17/20 m')
     p.formatter_class = argparse.RawDescriptionHelpFormatter
 
@@ -32749,7 +32819,9 @@ def _add_meteor_watch_args(p) -> None:
     p.add_argument('-v', '--verbose', action='store_true',
                    help='per-cycle mode showing ALL decodes — same '
                         'cadence as N, no per-band cap')
-    p.add_argument('--instance', metavar='REPORTER_ID', default=None,
+    p.add_argument('--instance', dest='instance', default=None,
+                   help=argparse.SUPPRESS)   # old name, kept for scripts and the TUI
+    p.add_argument('--receiver', dest='instance', metavar='RECEIVER', default=None,
                    help='specific meteor-scatter@<instance> (default: all '
                         'active meteor-scatter@* receivers)')
 
@@ -32763,7 +32835,9 @@ def _add_hfdl_watch_args(p) -> None:
     p.add_argument('-v', '--verbose', action='store_true',
                    help='per-window mode showing ALL frames — same '
                         'cadence as N, no per-band cap')
-    p.add_argument('--instance', metavar='RADIOD_ID', default=None,
+    p.add_argument('--instance', dest='instance', default=None,
+                   help=argparse.SUPPRESS)   # old name, kept for scripts and the TUI
+    p.add_argument('--receiver', dest='instance', metavar='RECEIVER', default=None,
                    help='specific radiod instance, e.g. my-rx888 '
                         '(default: first active hfdl-recorder@*)')
 
@@ -32777,7 +32851,9 @@ def _add_codar_watch_args(p) -> None:
     p.add_argument('-v', '--verbose', action='store_true',
                    help='per-window mode showing ALL records — same '
                         'cadence as N, no per-station cap')
-    p.add_argument('--instance', metavar='RADIOD_ID', default=None,
+    p.add_argument('--instance', dest='instance', default=None,
+                   help=argparse.SUPPRESS)   # old name, kept for scripts and the TUI
+    p.add_argument('--receiver', dest='instance', metavar='RECEIVER', default=None,
                    help='specific radiod instance, e.g. ac0g-bee1-rx888 '
                         '(default: first active codar-sounder@*, or '
                         'most-recently-modified data dir if no service)')
@@ -32790,7 +32866,9 @@ def _add_superdarn_watch_args(p) -> None:
                         'the summary (default 0 = counts only; -v = all)')
     p.add_argument('-v', '--verbose', action='store_true',
                    help='per-window mode showing ALL records, one per line')
-    p.add_argument('--instance', metavar='RADIOD_ID', default=None,
+    p.add_argument('--instance', dest='instance', default=None,
+                   help=argparse.SUPPRESS)   # old name, kept for scripts and the TUI
+    p.add_argument('--receiver', dest='instance', metavar='RECEIVER', default=None,
                    help='specific radiod instance (default: first active '
                         'superdarn-sounder@*, or most-recently-modified '
                         'data dir if no service)')
@@ -32800,7 +32878,9 @@ def _add_hf_tec_watch_args(p) -> None:
     """Argument spec for `smd watch hf-tec`."""
     p.add_argument('-v', '--verbose', action='store_true',
                    help='dump the full record JSON under each formatted line')
-    p.add_argument('--instance', metavar='REPORTER_ID', default=None,
+    p.add_argument('--instance', dest='instance', default=None,
+                   help=argparse.SUPPRESS)   # old name, kept for scripts and the TUI
+    p.add_argument('--receiver', dest='instance', metavar='RECEIVER', default=None,
                    help='reporter ID (= systemd @<instance> suffix, e.g. '
                         'AC0G-B1).  Default: first active hf-tec@*, '
                         'or most-recently-modified data dir if no service.')
