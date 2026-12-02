@@ -26321,6 +26321,23 @@ def _psk_watch_cap(*, recent: int, verbose: bool, bands: set):
     return None if bands else 0
 
 
+def _psk_slot_label(ft8_lines: list, ft4_lines: list, fallback: str) -> str:
+    """The UTC slot(s) a batch of spot lines decoded, from the lines' own
+    slot stamps: distinct FT8 slot times, joined with ',' (a late decode can
+    put two slots in one batch).  With no FT8 line, the 15 s slot of the
+    first FT4 line; with no line at all, ``fallback`` (the wall-clock slot).
+    Labelling by wall clock put spots one or two slots late (KFS-SW,
+    2026-12-02: 3D2USU in slot 06:00:00 shown under 06:00:30)."""
+    slots = sorted({f[0] for f in map(_psk_spot_fields, ft8_lines) if f})
+    if slots:
+        return ','.join(slots)
+    for f in map(_psk_spot_fields, ft4_lines):
+        if f:
+            h, m, sec = (int(x) for x in f[0].split(':'))
+            return f'{h:02d}:{m:02d}:{sec - sec % 15:02d}'
+    return fallback
+
+
 def _psk_watch_cycle_loop(
     receivers: list,
     *, max_lines_per_mode: Optional[int],
@@ -26638,7 +26655,8 @@ def _psk_watch_cycle_loop(
                 if show_spots:
                     # Detail path (cap=N or no-cap with -v): per-spot dump
                     # bracketed by a slot heading, summary at the end.
-                    print(f'─── slot UTC {wall}  {_rep}rx={label} ─────────────',
+                    _slot = _psk_slot_label(ft8_lines, ft4_lines, wall)
+                    print(f'─── slot UTC {_slot}  {_rep}rx={label} ─────────────',
                           flush=True)
                     for line in ft8_show:
                         print(f'  ft8: {_psk_format_spot(line, _ft8_dt_cal, _band(line))}',
@@ -26677,7 +26695,9 @@ def _psk_watch_cycle_loop(
                 else:
                     # Summary path (no args, cap=0): one line per rx/cycle.
                     print(
-                        f'[{now_str}] slot  UTC {wall} {_rep}rx={label:<16} '
+                        f'[{now_str}] slot  UTC '
+                        f'{_psk_slot_label(ft8_lines, ft4_lines, wall)} '
+                        f'{_rep}rx={label:<16} '
                         f'ft8={len(ft8_lines):>3}{ft8_dt_part}{ft8_bands_part}  '
                         f'ft4={len(ft4_lines):>3}{ft4_dt_part}{ft4_bands_part}'
                         f'{msk_part}',
@@ -29768,6 +29788,10 @@ def cmd_psk_watch(args) -> int:
             'psk-watch', unit_pattern,
             hint='Start a recorder with `smd start psk-recorder` '
                  'or pass --instance <reporter-id> to scope.') != 0:
+        _here = _psk_instances_here()
+        if instance and _here:
+            _info(f'   receivers on this host: {", ".join(_here)} '
+                  f'(choose with --instance)')
         return 1
     log_dir = Path('/var/log/psk-recorder')
     # psk-recorder's per-mode spot logs are `<radiod_id>-ft8.log` and

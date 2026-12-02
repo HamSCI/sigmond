@@ -70,3 +70,26 @@ def test_watch_psk_accepts_band_option():
     smd._add_psk_watch_args(p)
     a = p.parse_args(["--instance", "KFS-SW", "--band", "17m", "--band", "20", "10"])
     assert a.band == ["17m", "20"] and a.recent == 10
+
+
+# ── slot labels come from the spot lines, not the wall clock ────────────────
+
+S0 = "261202 060000 18100000 0 12 0.1 1587 ~ CQ 3D2USU RH91 FT8"
+S15 = "261202 060015 18100000 0 -17 0.2 900 ~ CQ VK4FH QG62 FT8"
+F4 = "261202 060022 18104000 0 -3 0.1 1200 ~ CQ K1ABC FN42 FT4"
+
+
+def test_slot_label_is_the_lines_own_slot():
+    assert smd._psk_slot_label([S0], [], "06:00:30") == "06:00:00"
+
+
+def test_two_slots_in_one_batch_are_both_named():
+    assert smd._psk_slot_label([S15, S0], [], "06:00:45") == "06:00:00,06:00:15"
+
+
+def test_ft4_only_batch_uses_the_ft4_slot():
+    assert smd._psk_slot_label([], [F4], "06:00:45") == "06:00:15"
+
+
+def test_empty_batch_falls_back_to_the_wall_slot():
+    assert smd._psk_slot_label([], [], "06:00:45") == "06:00:45"
