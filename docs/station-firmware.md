@@ -32,6 +32,7 @@ unless this page says otherwise.
 | 3 | IOMMU (AMD-Vi, VT-d) | **Enabled** | must, on a Proxmox appliance | Proxmox hands the USB controllers, and so the receiver, straight to the station. | yes: `pm-firmware` |
 | 4 | Restore on AC Power Loss (also "State After G3", "AC Back", "Power On After Power Failure") | **Power On** | must | A station runs unattended.  After a power cut it has to start by itself. | no: test it (below) |
 | 5 | Fast Boot | **Disabled** while you install | must, for the install | With Fast Boot on, many machines ignore the USB stick. | no |
+| 5a | Fan curve (Beelink "Smart Fan Function") | start **40** °C, full speed **60** °C, slope **8 PWM**, for both CPU and system fan | should, on a Beelink | The factory curve waits until 92 °C for full speed.  A receiver keeps the CPU busy all day, and a hot CPU slows itself, so the station falls behind.  The fan runs louder. | partly: `sensors` shows the temperature, not the curve |
 | 6 | SMT (hyper-threading) | **Enabled** (factory default) | leave | The CPU plan pins radiod and the station to thread pairs. | yes: `pm-firmware` |
 | 7 | HPET | **Enabled** if offered (factory default) | leave | The kernel's fallback clock if it ever stops trusting the CPU clock. | yes: `pm-firmware` |
 | 8 | Secure Boot, memory speed (XMP/EXPO), boot order | as shipped | leave | Nothing here needs them changed. | no |
@@ -71,6 +72,12 @@ vary by release; Del, F7, F11 and F12 cover the ones seen so far.
 - SVM, IOMMU: on from the factory on every Beelink surveyed.
 - Restore on AC Power Loss: not yet recorded.  Look under **Chipset** or
   **Advanced > Power**.
+- Fan curve: **Advanced > Smart Fan Function**.  Under both **Smart CPU_Fan
+  Mode** and **Smart Sys_Fan Mode**: Fan start temperature limit **40**
+  (factory 45), Fan Full Speed temperature limit **60** (factory 92 for the
+  CPU fan, 70 for the system fan), PWM SLOPE SETTING **8 PWM** (factory 2).
+  (Frank O'Donnell's settings, from the wsprdaemon Beelink notes.)
+- Save and exit with **F4** on the releases seen so far.
 
 **Lenovo ThinkCentre (Intel).**  No graphics reservation to reclaim
 (2026-11-17 survey).  Menu paths not yet recorded.
@@ -86,19 +93,24 @@ Take this to the station with a monitor and a USB keyboard.
 
 1. Power on and enter BIOS setup.
 2. Write down the BIOS version shown on the first page.
-3. Set items 1 to 5 from the table above.
-4. Save and exit (usually F10).
+3. Set items 1 to 5 from the table above, and 5a on a Beelink.
+4. Save and exit (F4 on a Beelink, F10 on most others).
 5. Install as the install guide says.
 6. Once the station runs, **pull the power cord for ten seconds and plug it
    back in.**  The station must start without anyone pressing the button.
    That proves item 4; Linux has no way to read it.
 
-A station already installed needs only steps 1-4 and 6, then on the
-Proxmox host:
+A station already installed needs only steps 1-4 and 6.  Shut it down
+first with one short press of the power button; it powers off cleanly.
 
-    pm-memory            # what the host now sees, what the station holds
-    pm-memory --apply    # gives the station the freed RAM at its next restart
-    qm reboot 100        # restarts the station now (a minute or two without recording)
+On a Proxmox appliance the host then sees the freed memory, but the station
+keeps its old size until someone raises it.  Tell your fleet admin, who
+raises it remotely and restarts the station (a minute or two without
+recording).  `pm-memory` reports what the host sees and what the station
+holds.  Don't use `pm-memory --apply` for now: it leaves the host 2 GB,
+and the host needs about 3.8 GB (measured on AC1SN, 2026-11-25).
+
+A station that runs Linux directly gets the memory at its next boot.
 
 ## Check it from Linux
 
