@@ -12,6 +12,8 @@
 * sigmond's own systemd/sigmond-*.{service,timer,path} must match the
   installed copies byte for byte.  Whether they are enabled stays out of
   scope: several install on purpose without enabling.
+* an enabled sigmond unit (or the service an enabled timer starts) whose
+  ExecStart program is missing faults (``missing_program_items``).
 * a unit enabled for a component that topology disables is drift.
 * a stopped component whose local device reads absent (``dormant``)
   raises nothing here: align switched it off, or the device collector
@@ -194,7 +196,8 @@ def unit_items(base: Path, enabled: Mapping[str, bool], *,
                service_active: Callable[[str], bool],
                template_instances: Callable[[str], int],
                dormant=frozenset(),
-               left_off: Callable[[str], "set | None"] = lambda name: None) -> list:
+               left_off: Callable[[str], "set | None"] = lambda name: None,
+               retired=None) -> list:
     """``left_off(name)``: the units the component's own service profile
     leaves off (`profile_left_off`), or None when unknown.  An installed
     timer it names raises no "not enabled" fault.
@@ -202,7 +205,11 @@ def unit_items(base: Path, enabled: Mapping[str, bool], *,
     ``dormant``: components whose local device reads absent (v3.94
     Task 8).  A stopped one raises no "not running" drift: `smd start`
     refuses it, and `smd check` reads it "dormant" (or the device
-    collector faults it, when it recorded from the device before)."""
+    collector faults it, when it recorded from the device before).
+
+    ``retired``: sigmond's retired units (default
+    ``unit_moves.RETIRED_OWN``), which `missing_program_items` leaves to
+    the retire fault."""
     out = []
     unit_dir = Path(unit_dir)
     for name in sorted(enabled):
@@ -250,6 +257,113 @@ def unit_items(base: Path, enabled: Mapping[str, bool], *,
             out.append(Item("unit", "fault", src.name,
                             f"installed {src.name} differs from sigmond's "
                             "copy", _APPLY))
+    out += missing_program_items(base, sigmond_repo=sigmond_repo, unit_dir=unit_dir,
+                                 is_enabled=is_enabled, retired=retired)
+    return out
+
+
+# ExecStart= prefixes systemd reads before the path (systemd.service(5)).
+_EXEC_PREFIXES = "-@:+!"
+
+
+def _unit_values(path: Path, key: str) -> list:
+    """Every ``key=`` value in a unit file, in order; [] when unreadable."""
+    try:
+        text = Path(path).read_text(errors="replace")
+    except OSError:
+        return []
+    out = []
+    for line in text.splitlines():
+        line = line.strip()
+        if line.startswith(key + "="):
+            out.append(line[len(key) + 1:].strip())
+    return out
+
+
+def exec_programs(service_file: Path) -> list:
+    """The absolute program path of each ExecStart= in ``service_file``.
+    A relative name (systemd searches its own PATH) yields none."""
+    out = []
+    for value in _unit_values(service_file, "ExecStart"):
+        prog = value.split()[0].lstrip(_EXEC_PREFIXES) if value.split() else ""
+        if prog.startswith("/"):
+            out.append(prog)
+    return out
+
+
+def _runs(unit: str, unit_dir: Path) -> str:
+    """The service a unit runs: itself, or the one a timer names (Unit=,
+    else the timer's own stem)."""
+    if unit.endswith(".service"):
+        return unit
+    named = _unit_values(Path(unit_dir) / unit, "Unit")
+    return named[-1] if named else unit[:-len(".timer")] + ".service"
+
+
+def _program_fix(prog: str, sigmond_repo: Path) -> str:
+    """Re-make the link install.sh makes: ``<prog>`` -> the checkout's
+    bin/<name> or scripts/<name>[.py], when one exists; else install.sh."""
+    name = Path(prog).name
+    for rel in (f"bin/{name}", f"scripts/{name}", f"scripts/{name}.py"):
+        src = Path(sigmond_repo) / rel
+        if src.is_file():
+            return f"ln -sf {src} {prog}"
+    return f"bash {Path(sigmond_repo) / 'install.sh'}"
+
+
+def missing_program_items(base: Path, *, sigmond_repo: Path, unit_dir: Path,
+                          is_enabled: Callable[[str], bool], retired=None) -> list:
+    """A fault for each enabled sigmond unit whose ExecStart program is
+    missing (absent, or a link that dangles): systemd fails it with
+    203/EXEC at every run.  AC0G-B2, 2026-12-01: align copied
+    sigmond-t6-stuck-watchdog's units and enabled its timer, but only
+    install.sh links the program into /usr/local/sbin.
+
+    It reads the installed sigmond-*.{service,timer} (the copies systemd
+    runs) and, for a timer, the service it starts.  It leaves alone a unit
+    sigmond retired (``retired``, default ``unit_moves.RETIRED_OWN``: the
+    retire fault covers it, fixed by align) and one another component's
+    deploy.toml lists (its own install governs it).  The fix it names: the
+    link install.sh makes, or install.sh itself; ``systemctl disable --now``
+    for a unit this sigmond no longer ships."""
+    from sigmond import unit_moves
+    unit_dir = Path(unit_dir)
+    if retired is None:
+        retired = unit_moves.RETIRED_OWN
+    gone = {u for r in retired for u in r.units}
+    shipped = {p.name for p in own_unit_files(sigmond_repo)}
+    try:
+        checkouts = sorted(p.name for p in Path(base).iterdir()
+                           if (p / "deploy.toml").is_file())
+    except OSError:
+        checkouts = []
+    others = {u for u, owners in unit_moves.unit_shippers(base, checkouts).items()
+              if set(owners) - {"sigmond"}}
+    installed = sorted({p.name for pat in ("sigmond-*.service", "sigmond-*.timer")
+                        for p in unit_dir.glob(pat)
+                        if "@" not in p.name})
+    out = []
+    for unit in installed:
+        if unit in gone or unit in others or not is_enabled(unit):
+            continue
+        service = _runs(unit, unit_dir)
+        if service in gone or service in others:
+            continue
+        for prog in exec_programs(unit_dir / service):
+            if os.path.exists(prog):
+                continue
+            via = "" if service == unit else f" (via {service})"
+            if unit in shipped:
+                out.append(Item("unit", "fault", unit,
+                                f"{unit} is enabled but its program {prog}{via} "
+                                "is missing; systemd fails it with 203/EXEC",
+                                _program_fix(prog, sigmond_repo)))
+            else:
+                out.append(Item("unit", "fault", unit,
+                                f"{unit} is enabled but its program {prog}{via} "
+                                "is missing, and this sigmond no longer ships "
+                                f"{unit}", f"systemctl disable --now {unit}"))
+            break
     return out
 
 

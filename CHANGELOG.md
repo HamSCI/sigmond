@@ -44,6 +44,19 @@ what has run on real hardware.  A release that no station has yet installed says
   before a LAN that carries multicast and record nothing while it looked healthy.
   The add, with or without `--variant`, now writes the drop-in for a client that
   talks to radiod.
+- **`smd align` retires a sigmond unit the release no longer ships.**  v3.96 replaced
+  `sigmond-t6-stuck-watchdog` with `sigmond-recorder-watchdog`.  Align stops and
+  disables the old timer and service, moves both unit files to
+  `/var/lib/sigmond/unit-moves/`, removes the `/usr/local/sbin` link and reloads
+  systemd.  The dry run names it: `would retire sigmond-t6-stuck-watchdog.timer,
+  sigmond-t6-stuck-watchdog.service (sigmond)`.  A test now fails when a commit
+  deletes a unit from `systemd/` without adding it to the retire list.
+- **The drift report faults an enabled sigmond unit whose program is missing.**  On
+  AC0G-B2, v3.95's align copied `sigmond-t6-stuck-watchdog`'s units back and enabled
+  the timer, but only install.sh links the program.  The service then failed every
+  five minutes (203/EXEC), and the report said nothing.  The fault now names the fix:
+  the `ln -sf` install.sh would run, `bash install.sh` when the checkout has no such
+  program, or `systemctl disable --now <unit>` for a unit this sigmond no longer ships.
 - **The storage trim keeps three days of the HFDL probe rows.**  The three `sigmondb`
   tables `hfdl_frame`, `hfdl_heard` and `hfdl_listen` take about 300,000 rows a day on
   a station, and the trim now bounds them at 3 days (`HFDL_PROBE_RETENTION_MIN` sets it).  The trim keys on queue time, so a pipeline
@@ -73,10 +86,13 @@ Neither restarts or deletes anything.  After the align, switch both off on the s
 systemctl disable --now sigmond-recorder-watchdog.timer sigmond-storage-expire.timer
 ```
 
-- v3.96 retired `timestd-prune` and `sigmond-t6-stuck-watchdog`.  The rollback does not
-  undo that by itself.  `sigmond-t6-stuck-watchdog.timer` comes back only where v3.95's
-  install.sh runs again and enables it.  v3.95's `smd align` re-enables the timers its
-  deploy.toml declares, so it re-enables `timestd-prune.timer`.  After the align, run
+- v3.96 retired `timestd-prune` and `sigmond-t6-stuck-watchdog`.  v3.95's `smd align`
+  copies the two `sigmond-t6-stuck-watchdog` unit files back and enables the timer, but
+  only v3.95's install.sh links the program.  Without the link the service fails every
+  five minutes (AC0G-B2, 2026-12-01).  After the align, restore the link:
+  `ln -sf /opt/git/sigmond/sigmond/bin/sigmond-t6-stuck-watchdog /usr/local/sbin/`.
+  v3.95's `smd align` also re-enables the timers its deploy.toml declares, so it
+  re-enables `timestd-prune.timer`.  After the align, run
   `systemctl is-enabled timestd-prune.timer`, and enable it if it says otherwise
   (`systemctl enable --now timestd-prune.timer`).  Under v3.95 nothing else trims old
   rows from `timestd.db`.
