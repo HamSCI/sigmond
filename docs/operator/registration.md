@@ -155,7 +155,7 @@ Ctrl-C, and the command has not failed:
 It means exactly what it says: none of the units that could be shipping spots
 are running on this station, so there is nothing for the watcher to watch. On a
 station like DASI002 that is **correct and deliberate** — no HF antenna, so the
-spot recorders are not [enabled](glossary.md) and its site sink switch holds
+spot recorders are not [enabled](glossary.md) and its station sink switch holds
 uploads back (§6). Confirm which it is — `[VM]`:
 
 ```bash
@@ -366,7 +366,7 @@ banner never ask.
 > `/etc/hs-uploader/keys/id_ed25519_host`, serves every PSWS product, and
 > `smd psws enroll` / `smd psws verify` are the whole flow.  Follow this page.
 
-While the site sink switch reads `upload`, waiting costs nothing. The recorders
+While the station sink switch reads `upload`, waiting costs nothing. The recorders
 keep recording and the day's files queue up locally; they upload once the key is
 accepted. Files built while the switch read `off` stay on the station and never
 ship ([§6](#6-confirming-everything-flows) explains the switch).
@@ -449,7 +449,7 @@ admin and quote this paragraph; it is a known failure shape, not a mystery.
 Registration is done when all of these show data. The waits are typical, not
 guarantees — propagation may simply be poor, and a band with nothing on it
 produces no spots no matter how healthy your station is. Each wait starts when
-the site sink switch reads `upload`: a new station sends no data until someone
+the station sink switch reads `upload`: a new station sends no data until someone
 runs `smd sink upload`, and the end of this section explains the switch.
 
 | Product | Where to look | Typically appears |
@@ -491,13 +491,13 @@ broken". If you *do* have an RM3100 and only one row appears, that is worth
 reporting — start at
 [troubleshooting.md → *Magnetometer flat line, or mag-recorder says failed*](troubleshooting.md#magnetometer-flat-line-or-mag-recorder-says-failed).
 
-Once its site sink switch reads `upload`, a station finished on Tuesday
+Once its station sink switch reads `upload`, a station finished on Tuesday
 afternoon shows spots the same afternoon and its first PSWS products on
 Wednesday. A new station starts at `off` until someone runs `smd sink upload`. A station
 installed from the repositories rather than the USB image holds every upload the
 same way. Don't judge PSWS on day one.
 
-> **One switch that stops every upload at once.** The site sink switch decides what
+> **One switch that stops every upload at once.** The station sink switch (older pages call it the site sink switch, and `smd sink status` still prints `site sink`) decides what
 > leaves the station, and someone may have set it to send no data on purpose. Check it
 > with `smd sink status` — `[VM]`:
 >
@@ -508,7 +508,7 @@ same way. Don't judge PSWS on day one.
 > | It says | Meaning |
 > |---|---|
 > | `✓ site sink: upload (store and send)` | normal |
-> | `⚠ site sink: off — no data ships and no backlog builds` | no data leaves; only the heartbeat goes out, on a station that still sends one. A new station starts here, with the reason `new station: …`, until someone checks it and runs `smd sink upload`; a bench machine being provisioned sits here too. `smd sink upload` sends the GRAPE and magnetometer packages for today and yesterday (UTC), even if the station built them while off. Older packages stay on the station, and nothing else recorded before it ships. Some stations built before v3.69 run senders of their own, and the site sink switch does not stop them: psk-recorder or meteor-scatter set to `direct`, B4's wspr-uploader, hfdl-recorder's airframes.io feed, if someone turned it on. Ask your fleet admin |
+> | `⚠ site sink: off — no data ships and no backlog builds` | no data leaves; only the heartbeat goes out, on a station that still sends one. A new station starts here, with the reason `new station: …`, until someone checks it and runs `smd sink upload`; a bench machine being provisioned sits here too. `smd sink upload` sends the GRAPE and magnetometer packages for today and yesterday (UTC), even if the station built them while off. Older packages stay on the station, and nothing else recorded before it ships. Some stations built before v3.69 run senders of their own, and the station sink switch does not stop them: psk-recorder or meteor-scatter set to `direct`, B4's wspr-uploader, hfdl-recorder's airframes.io feed, if someone turned it on. Ask your fleet admin |
 > | `⚠ site sink: hold (legacy) — stores for a while and sends no data; …` | an older pause, set with `smd upload hold`. The station keeps FT8 spots for one hour and WSPR spots for 24 hours, then drops them. `smd sink upload` sends what remains; `smd sink off` drops it. DASI002 reads `no HF antenna; no PSWS station/instrument ids` |
 >
 > A station whose software carries the sink switch files (sink control step 2b
@@ -519,7 +519,7 @@ same way. Don't judge PSWS on day one.
 > | `✓ site sink: upload (store and send); set <time> by <who> — <reason>` | normal |
 > | `⚠ site sink: fill (store and send nothing); set … by … — <reason>` | a pause: the station stores and sends no data. Until v3.79, the station keeps FT8 spots for one hour and WSPR spots for 24 hours, sent or not. `smd sink upload` sends what remains, oldest first |
 > | `⚠ site sink: off (nothing ships and nothing new is stored for upload); set … by … — <reason>` | no data leaves and nothing new is stored for upload; data stored before `off` waits and ships when the switch rises. A new station starts here, with the reason `new station: …` |
-> | `<client>: its file reads fill; effective fill, set by its own switch` | that one client sends nothing, even while the site switch reads `upload`. Only your fleet admin raises it |
+> | `<client>: its file reads fill; effective fill, set by its own switch` | that one client sends nothing, even while the station sink switch reads `upload`. Only your fleet admin raises it |
 > | `✗ UNMANAGED: …`, `✗ cannot check: …`, `✗ mirror mismatch: …` | a fault: a sender that still runs outside the switch, one sigmond could not read, or `[uploads]` disagreeing with the switch. Ask your fleet admin |
 >
 > When the switch leaves `off`, `smd sink upload` moves every GRAPE package and
@@ -575,7 +575,7 @@ sigmond-setup --reconfigure
 Type the new grid square. The wizard asks for your reporter ID and PSWS ids
 afresh, and pressing Enter at the PSWS station ID skips PSWS, so have them at
 hand. It keeps your remote-access number, your PSWS key registration and the
-site sink switch. The wizard restarts the recorders itself, so you restart
+station sink switch. The wizard restarts the recorders itself, so you restart
 nothing. Then check the identity in the `[VM]` with
 `grep -E 'reporter_id|callsign|grid' /etc/sigmond/site-profile.toml`. If
 `smd sink status` says `site sink: off` with the reason `new station: …`, run
@@ -595,7 +595,7 @@ yourself; the full diagnosis for each lives in
 |---|---|---|
 | **No spots on wsprnet** after 30 minutes | `smd watch uploads` — three answers to tell apart. If it **returns at once** with `✗ uploads-watch: no active uploader on this host`, this station's recorders are switched off and zero spots is expected ([above](#when-it-says-no-active-uploader)). If it sits there printing **nothing at all**, the problem is decoding, not registration. If it prints cycle lines with a `wsprdaemon` count above 0, the station is shipping, and a `wsprnet` count of 0 is normal (§2). Check that you are searching the right identity with `smd admin instance list` (its REPORTER ID column, e.g. `AC0G/B4`) or in `/etc/sigmond/site-profile.toml` under `[reporters] reporter_id`; if the identity is right, wsprdaemon.org's forwarding is the next suspect, and only your fleet admin can check it | [troubleshooting.md → *No spots on wsprnet*](troubleshooting.md#no-spots-on-wsprnet) |
 | **Nothing on pskreporter** | Search your callsign **as receiver**, not sender (§3) — that is the answer more often than not | [troubleshooting.md → *Nothing on pskreporter*](troubleshooting.md#nothing-on-pskreporter) |
-| **Uploads pending, and the number keeps growing** | `smd sink status` first (§6); the site sink switch may hold uploads back | [troubleshooting.md → *Uploads pending and growing*](troubleshooting.md#uploads-pending-and-growing) |
+| **Uploads pending, and the number keeps growing** | `smd sink status` first (§6); the station sink switch may hold uploads back | [troubleshooting.md → *Uploads pending and growing*](troubleshooting.md#uploads-pending-and-growing) |
 | **PSWS not verified** | `smd psws verify` and read which of the two failures it reports (§5c) | [troubleshooting.md → *PSWS not verified*](troubleshooting.md#psws-not-verified) |
 | **PSWS has GRAPE data but no magnetometer data** | Nothing to fix locally — tell your fleet admin, and quote §5d | [troubleshooting.md → *PSWS not verified*](troubleshooting.md#psws-not-verified) |
 
@@ -641,7 +641,7 @@ Turn it on only if you want to share.
 - airframes.io accepts the connection even when the station name does not match a registered
   station, then throws the messages away.  An empty station page after an hour, with traffic on
   the bands, almost always means a mismatched name.
-- This feed runs outside the site sink switch (§6, and the
+- This feed runs outside the station sink switch (§6, and the
   [glossary](glossary.md)): `smd sink` does not stop it.  To stop it, set `airframes_io = false`
   and restart hfdl-recorder.
 - To turn it off, reverse step 3.  Nothing else on the station depends on it.

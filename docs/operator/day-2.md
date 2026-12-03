@@ -201,7 +201,7 @@ line:
 | `✗ hamsci-physics-vtec.service: inactive` | **Normal without a dual-frequency GNSS receiver** | [vTEC](glossary.md) is the ionospheric total-electron-content product. Computing it needs an optional dual-frequency GNSS receiver (a u-blox ZED-F9P or similar) that most stations do not have. The unit starts only where `/etc/hamsci-physics/gnss-vtec.toml` exists. Where that file is absent, systemd reports the unit `inactive` because its condition is not met. That is the normal state. (Before v3.96 the same job ran as `timestd-vtec.service` in hf-timestd; `smd align` moves it and adopts the old settings.) Report `inactive` only if you know your station has a GNSS receiver. |
 | A client-summary line with **no glyph at all** — e.g. `mag-recorder  v0.1.0  (8551d27)  contract=0.8` where `hf-timestd` above it reads `✓  hf-timestd …` | **Not an error — it means "this client reported something", and the something is printed underneath** | The ✓ on those summary lines means *validated clean*: `bin/smd` sets it only when the client returned an empty issue list (`clean_tag = '✓ ' if not issues else ''`), specifically so an operator can tell "checked, clean" from "not checked". No glyph therefore means the client returned one or more issues — and every one of them is printed immediately below that line as its own ⚠ or ✗. So read the lines under a glyph-less client, not the missing glyph itself. |
 | `⚠ station.callsign is unset` on a station whose `site-profile.toml` **does** have a callsign | **Normal — different file** | Same origin as the row above: it is one of **mag-recorder's** config issues (`mag_recorder/contract.py`, `_collect_issues()` — `[station] callsign` in `[VM]` `/etc/mag-recorder/mag-recorder-config.toml`), printed under mag-recorder's glyph-less summary line. It says nothing about your station identity. `/etc/sigmond/site-profile.toml` remains the one place your identity lives ([registration.md §1](registration.md#1-what-the-wizard-already-did)), and `smd admin instance list` is what proves what your recorders actually report under. That the two look like the same key is a genuine trap — tracked as [docs-gap ledger row 24](../contributor/docs-gap-ledger.md). |
-| `⚠ uploader.ssh_key_file does not exist: /etc/hs-uploader/keys/id_ed25519 (shared with hf-timestd Grape uploader; ssh-keygen + register key on PSWS portal first)` | **Normal on a station that has not enrolled in PSWS — but the path it names is the wrong one** | Another of mag-recorder's own checks (`mag_recorder/contract.py`, `_collect_issues()`), printed under its glyph-less summary line. Two things to know. (1) On a station with no PSWS enrolment there is no upload key yet, so a missing key is the expected state — the recorder still records locally, and files built while the site sink switch reads `upload` wait for the key, but files built while it reads `off` stay on the station and never ship. (2) **The file name is stale.** `id_ed25519` is the *legacy shared* hs-uploader key name; today's station key is `id_ed25519_host` in the same directory, which is what `smd psws enroll` creates and what the uploader actually uses ([registration.md §1](registration.md#1-what-the-wizard-already-did)). mag-recorder still defaults to the old name (`mag_recorder/config.py:191`), so it reports the old path missing even on an enrolled station. Live 2026-08-23: dasi002 has only `id_ed25519_host` and prints this ⚠; b4 has both files and does not. ⛔ **Do not run the `ssh-keygen` the message suggests** — key creation is `smd psws enroll`'s job ([registration.md §5b](registration.md#5b-register-the-key)). Tracked as [docs-gap ledger row 30](../contributor/docs-gap-ledger.md). |
+| `⚠ uploader.ssh_key_file does not exist: /etc/hs-uploader/keys/id_ed25519 (shared with hf-timestd Grape uploader; ssh-keygen + register key on PSWS portal first)` | **Normal on a station that has not enrolled in PSWS — but the path it names is the wrong one** | Another of mag-recorder's own checks (`mag_recorder/contract.py`, `_collect_issues()`), printed under its glyph-less summary line. Two things to know. (1) On a station with no PSWS enrolment there is no upload key yet, so a missing key is the expected state — the recorder still records locally, and files built while the station sink switch reads `upload` wait for the key, but files built while it reads `off` stay on the station and never ship. (2) **The file name is stale.** `id_ed25519` is the *legacy shared* hs-uploader key name; today's station key is `id_ed25519_host` in the same directory, which is what `smd psws enroll` creates and what the uploader actually uses ([registration.md §1](registration.md#1-what-the-wizard-already-did)). mag-recorder still defaults to the old name (`mag_recorder/config.py:191`), so it reports the old path missing even on an enrolled station. Live 2026-08-23: dasi002 has only `id_ed25519_host` and prints this ⚠; b4 has both files and does not. ⛔ **Do not run the `ssh-keygen` the message suggests** — key creation is `smd psws enroll`'s job ([registration.md §5b](registration.md#5b-register-the-key)). Tracked as [docs-gap ledger row 30](../contributor/docs-gap-ledger.md). |
 | `sudo: a password is required` (twice, before the banner) | **Normal — ignore** | A read-only command reaching for `sudo` it does not have and carrying on regardless. It is noise on stderr, not a failure, and it appears on b4 but not dasi002. Known and tracked — [docs-gap ledger row 6](../contributor/docs-gap-ledger.md). |
 | `✗ radiod@AC0G-B4-patched.service: inactive` | **Normal** | A *second, deliberately disabled* `radiod` unit. B4 keeps two `radiod` configs in `/etc/radio/` — the live one and a spare "patched" variant. `systemctl is-enabled` reads `enabled` for `radiod@AC0G-B4` and `disabled` for `-patched` (checked live, 2026-08-23). Only one radiod can own the RX888, so the other one being down is the correct state. Most stations have only one and never see this line. |
 | `✓ meteor-scatter@my-rx888.service: active [orphaned]` | **Normal-ish — mention it** | `[orphaned]` means a unit is running that the current config no longer declares. Harmless, but worth naming to your fleet admin so it gets tidied. |
@@ -346,7 +346,7 @@ one-line answer, and it is tracked as
 #### "Ready" and "disabled" in the same weekly check
 
 `smd component list` finishes with a block like this — and it will look like it
-contradicts the site sink switch:
+contradicts the station sink switch:
 
 ```text
   upload readiness — missing items block ONLY uploading; the recorder still records locally:
@@ -363,11 +363,11 @@ while `smd sink status` on the very same station says
 | Line | The question it answers |
 |---|---|
 | `✓ ready: wsprnet.org, …` in `smd component list` | *"Does this path have the credentials and identity it would need?"* — `lib/sigmond/upload_creds.py`, whose `ready` field is documented as "are the required credentials/identity present?". wsprnet, wsprdaemon and PSKReporter need no registration at all ([registration.md §2–§4](registration.md#2-wsprnetorg--nothing-to-register)), so they are *always* "ready" on every station. The line still names all three, although wsprdaemon.org now forwards your spots to the other two. |
-| `⚠ site sink: off`, `⚠ site sink: fill` or `⚠ site sink: hold (legacy)` in `smd sink status` | *"May this station send data right now?"* The site sink switch answers that for the whole station. |
+| `⚠ site sink: off`, `⚠ site sink: fill` or `⚠ site sink: hold (legacy)` in `smd sink status` | *"May this station send data right now?"* The station sink switch answers that for the whole station. |
 
 So read the readiness block as **"nothing missing would stop these paths once
-the site sink switch lets them send"**, and `smd sink status` as **whether it
-lets them**. A station whose site sink switch reads `off` stands fully equipped
+the station sink switch lets them send"**, and `smd sink status` as **whether it
+lets them**. A station whose station sink switch reads `off` stands fully equipped
 and deliberately silent. The readiness block knows nothing about the site sink
 switch, a gap that
 [docs-gap ledger row 29](../contributor/docs-gap-ledger.md) records.
@@ -394,7 +394,7 @@ Propagation dies, bands go empty, and a quiet afternoon produces nothing from a
 flawless station. A week with *zero* spots is a fault. An hour with none is
 weather.
 
-**Except on a station whose site sink switch holds uploads back.** Then a
+**Except on a station whose station sink switch holds uploads back.** Then a
 week with zero spots means nothing went wrong. A new station starts that way,
 and a testbed with no antenna, or a station still under construction, stays
 out of the public databases on purpose. Check once, and you never have to
@@ -823,7 +823,7 @@ for a documented procedure, not a reinstall: log into the `[host]`, run
 `sigmond-setup --reconfigure`, and type the new grid square. The wizard asks
 for your reporter ID and PSWS ids afresh, and pressing Enter at the PSWS
 station ID skips PSWS, so have them at hand. It keeps your remote-access
-number, the remote-access switch and the site sink switch as they were. The wizard carries the new
+number, the remote-access switch and the station sink switch as they were. The wizard carries the new
 location to the recorders, the timing station and the magnetometer, and
 restarts the recorders itself. Full steps:
 [INSTALL.md §12](https://github.com/HamSCI/sigmond-proxmox/blob/main/INSTALL.md#12-moving-a-station-staged-in-one-place-deployed-in-another).
@@ -851,7 +851,7 @@ Three things worth knowing:
   goes silent past three intervals turns red on the board no matter how healthy
   its last message claimed to be. Silence *is* the signal — that is the whole
   design.
-- **The site sink switch never stops it.** A station that sends no data
+- **The station sink switch never stops it.** A station that sends no data
   (dasi002, deliberately, and every new station until `smd sink upload`)
   still heartbeats, so it still appears on the board.
 - **Nothing pages anybody.** The board is the entire interface. No emails, no

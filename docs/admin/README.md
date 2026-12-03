@@ -139,7 +139,7 @@ what the station says about itself.
 | PSWS products | Daily timing products (and magnetometer products, where fitted) appear under the station's PSWS station ID. |
 | `smd check` | One line per item and a verdict: PASS, WAIT or FAIL.  It runs read-only and needs no root, so an operator can run it and paste the answer. |
 | `smd status` | Which services run, which wait for hardware, and which hardware sits detected but not yet adopted. |
-| `smd sink status` | Whether the site sink switch lets data out.  It explains most "why no spots" questions before anything else needs checking. |
+| `smd sink status` | Whether the station sink switch lets data out.  It explains most "why no spots" questions before anything else needs checking. |
 | `smd watch uploads` | A live view of upload activity on one station. |
 | `smd storage status` | Each store's fill and each client's share (section 4). |
 | `smd version` | Whether a station's components match the release it claims. |
@@ -384,7 +384,7 @@ administrator keeps that routing uniform across the fleet.
 
 | Command | What it sets |
 |---|---|
-| `smd sink status\|off\|fill\|upload` | The site sink switch.  `off` sends nothing and stores nothing new; `fill` stores but sends nothing; `upload` stores and sends.  A new station starts held back, and nothing leaves until someone runs `smd sink upload`.  `off` and `fill` take a reason, which explains the choice to anyone who looks later. |
+| `smd sink status\|off\|fill\|upload` | The station sink switch.  `off` sends nothing and stores nothing new; `fill` stores but sends nothing; `upload` stores and sends.  A new station starts held back, and nothing leaves until someone runs `smd sink upload`.  `off` and `fill` take a reason, which explains the choice to anyone who looks later. |
 | `smd config reporters --uploader-call <NAME>` | The name this machine uploads under.  Each receiver's spots keep their own reporter ID; this sets the name of the uploading machine. |
 | `smd config psws --station <ID> --instrument <recorder>=<ID>` | The PSWS station ID and one instrument ID per product, written to the site profile and rendered into each recorder. |
 | `smd psws status\|enroll\|verify` | Enrollment state, the key to register at the PSWS portal, and a live login test. |

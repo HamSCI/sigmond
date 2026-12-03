@@ -166,13 +166,13 @@ for about three minutes.
 **Likely causes, most common first**
 
 1. **Not enough time, or the wrong search.** Rows appear about fifteen minutes
-   after the station is up and its site sink switch reads `upload`, and you
+   after the station is up and its station sink switch reads `upload`, and you
    must search the **Reporter** field with your
    [reporter ID](glossary.md) (`AC0G/B4`), not your bare callsign
    ([registration.md §6](registration.md#6-confirming-everything-flows)).
 2. **You are searching the wrong identity.** The reporter ID is whatever the
    wizard recorded, which may not be what you remember typing.
-3. **The site sink switch holds uploads back.** A new station starts at `off`
+3. **The station sink switch holds uploads back.** A new station starts at `off`
    until someone runs `smd sink upload`. A station with no antenna, or one still
    under construction, stays out of the public databases on purpose.
 4. **wsprdaemon.org has not forwarded them.** Your station does not post to
@@ -226,7 +226,7 @@ The **REPORTER ID** column is the answer (b4 prints `AC0G/B4` for
 `wspr-recorder`, `psk-recorder` and `meteor-scatter`, live 2026-08-23). The same
 value is in `/etc/sigmond/site-profile.toml` under `[reporters] reporter_id`.
 
-Then check the site sink switch — `[VM]`:
+Then check the station sink switch — `[VM]`:
 
 ```bash
 smd sink status
@@ -243,7 +243,7 @@ answers read `⚠ site sink: fill (store and send nothing); set … by … — <
 and `⚠ site sink: off (nothing ships and nothing new is stored for upload); set …
 by … — new station: …`. A line such as `psk-recorder: its file reads fill;
 effective fill, set by its own switch` means that one client sends nothing, even
-while the site switch reads `upload`.
+while the station sink switch reads `upload`.
 
 **What to do**
 
@@ -387,7 +387,7 @@ mechanism and the station usually repairs it without you.
 2. **The band died.** Propagation, not you.
 3. **`radiod` itself stopped** — then nothing works, not just spots.
 4. **The antenna or its coax.**
-5. **The site sink switch holds uploads back** — see [No spots on wsprnet](#no-spots-on-wsprnet).
+5. **The station sink switch holds uploads back** — see [No spots on wsprnet](#no-spots-on-wsprnet).
 6. **A recorder runs, but topology leaves it off.** `smd doctor` then prints a
    `client-outside-topology` warning. See the note under *What to do* below.
 
@@ -510,7 +510,7 @@ gap is row 8 of the [docs-gap ledger](../contributor/docs-gap-ledger.md).)
 **Likely causes, most common first**
 
 1. **Nothing** — the shape above.
-2. **The site sink switch holds uploads back** (`fill` or `hold (legacy)` on a testbed or a station with no antenna).
+2. **The station sink switch holds uploads back** (`fill` or `hold (legacy)` on a testbed or a station with no antenna).
 3. **A real network outage.** Then *every* counter stops, not one queue.
 
 **What to check**
