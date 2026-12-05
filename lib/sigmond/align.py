@@ -541,6 +541,31 @@ def commit_distance(slug: str, base: str, head: str, urlopen: Optional[Callable]
             "files": files}
 
 
+RELEASE_LIST_PATH = "release/components.toml"
+
+
+def live_only_files(slug: str, target: str, live: str, urlopen: Optional[Callable] = None,
+                    timeout: float = 20.0) -> Optional[set]:
+    """The files the station's own commits past the pin changed: GitHub's
+    compare of ``target...live`` diffs live against the merge base.  None when
+    GitHub fails or lists no files.  The dry run's view of what
+    align_apply.list_only_past reads from local git for the apply."""
+    url = f"https://api.github.com/repos/{slug}/compare/{target}...{live}?per_page=1"
+    try:
+        doc = json.loads(_get(url, urlopen or _default_urlopen, timeout))
+    except (LookupError_, ValueError):
+        return None
+    if not isinstance(doc.get("files"), list):
+        return None
+    return {f.get("filename") for f in doc["files"] if f.get("filename")}
+
+
+def folds_point_release(files: Optional[set]) -> bool:
+    """True when the station's commits past the pin change the release list
+    and nothing else: point releases on release/vN.M, which align folds in."""
+    return files == {RELEASE_LIST_PATH}
+
+
 def _read_local(path: str) -> Optional[bytes]:
     try:
         with open(path, "rb") as f:

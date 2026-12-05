@@ -201,6 +201,51 @@ class AlignCliTests(unittest.TestCase):
                           origins={"sigmond": "https://github.com/HamSCI/sigmond"})
         self.assertIn("behind by 39, 51 files", out)
 
+    # --- A point release past the pin reads forward in the dry run --------
+
+    def _diverged_sigmond(self, live_files, component="sigmond"):
+        live = {"sigmond": "daba1f6", "hf-timestd": "5c8196d", "ka9q-radio": "401992c"}
+        live[component] = "55287e4"
+        catalog = {component: types.SimpleNamespace(repo=f"https://github.com/HamSCI/{component}")}
+        plans, empty = [], _empty_drift
+        def recording(rel, plan, files, base):
+            plans.append(plan)
+            return empty(rel, plan, files, base)
+        with mock.patch("sigmond.catalog.load_catalog", return_value=catalog), \
+             mock.patch("sigmond.align.commit_distance",
+                        return_value={"ahead": 9, "behind": 1, "files": 6}), \
+             mock.patch("sigmond.align.live_only_files", return_value=live_files) as lof, \
+             mock.patch(f"{__name__}._empty_drift", side_effect=recording):
+            rc, out = run(live, no_cost=False)
+        status = {it.component: it.status for it in plans[0]}
+        return out, status, lof
+
+    def test_dry_run_reads_a_list_only_divergence_as_forward(self):
+        out, status, lof = self._diverged_sigmond({"release/components.toml"})
+        self.assertNotIn("diverged", out)
+        self.assertIn("behind by 9, 6 files", out)
+        self.assertIn(align.POINT_FOLD_NOTE, out)
+        self.assertEqual(status["sigmond"], "forward")
+        lof.assert_called_once_with("HamSCI/sigmond", "daba1f6", "55287e4")
+
+    def test_dry_run_keeps_diverged_when_the_station_changed_more(self):
+        out, status, _ = self._diverged_sigmond({"release/components.toml", "bin/smd"})
+        self.assertIn("diverged (9/1)", out)
+        self.assertEqual(status["sigmond"], "diverged")
+
+    def test_dry_run_keeps_diverged_when_github_cannot_list_the_files(self):
+        out, status, _ = self._diverged_sigmond(None)
+        self.assertIn("diverged (9/1)", out)
+        self.assertEqual(status["sigmond"], "diverged")
+
+    def test_dry_run_folds_sigmond_alone(self):
+        # The apply folds only sigmond (align.classify); the dry run says the same.
+        out, status, lof = self._diverged_sigmond({"release/components.toml"},
+                                                  component="hf-timestd")
+        self.assertIn("diverged (9/1)", out)
+        self.assertEqual(status["hf-timestd"], "diverged")
+        lof.assert_not_called()
+
     def test_commit_distance_singular_grammar(self):
         catalog = {"sigmond": types.SimpleNamespace(repo="https://github.com/HamSCI/sigmond")}
         with mock.patch("sigmond.catalog.load_catalog", return_value=catalog), \

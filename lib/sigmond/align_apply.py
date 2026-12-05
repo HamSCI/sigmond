@@ -265,7 +265,7 @@ def is_ancestor(repo, a, b, *, run: Callable = subprocess.run) -> Optional[bool]
     return None
 
 
-RELEASE_LIST_PATH = "release/components.toml"
+from sigmond.align import RELEASE_LIST_PATH  # noqa: E402  (one name for the apply and the dry run)
 
 
 def list_only_past(repo, live, target, *, run: Callable = subprocess.run) -> Optional[bool]:

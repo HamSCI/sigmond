@@ -11635,6 +11635,16 @@ def cmd_align(args) -> int:
                     else:
                         if ahead > 0 and behind == 0:
                             phrase = f'behind by {ahead}'
+                        elif (ahead > 0 and behind > 0 and it.component == 'sigmond'
+                              and align.folds_point_release(
+                                  align.live_only_files(slug, it.target, it.live))):
+                            # What the apply folds (align.classify): the
+                            # station's commits past the pin change only the
+                            # release list.  Forward, not diverged.
+                            phrase = f'behind by {ahead}'
+                            import dataclasses
+                            it = dataclasses.replace(it, note='; '.join(
+                                n for n in (align.POINT_FOLD_NOTE, it.note) if n))
                         elif ahead > 0 and behind > 0:
                             phrase = f'diverged ({ahead}/{behind})'
                             diverged_components.add(it.component)

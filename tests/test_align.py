@@ -402,6 +402,36 @@ class ProbeTests(unittest.TestCase):
         got = align.commit_distance("HamSCI/x", "a", "b", urlopen=FakeUrlopen({}))
         self.assertIn("error", got)
 
+    # --- The dry run folds a point release, as the apply does -------------
+
+    def test_live_only_files_names_what_the_station_carries_past_the_pin(self):
+        # compare/<target>...<live>: GitHub lists the files changed from the merge
+        # base to live, so exactly the station's own commits past the pin.
+        url = "https://api.github.com/repos/HamSCI/sigmond/compare/ab7beeb...55287e4?per_page=1"
+        body = json.dumps({"ahead_by": 1, "behind_by": 9,
+                           "files": [{"filename": "release/components.toml"}]}).encode()
+        fake = FakeUrlopen({url: body})
+        got = align.live_only_files("HamSCI/sigmond", "ab7beeb", "55287e4", urlopen=fake)
+        self.assertEqual(got, {"release/components.toml"})
+        self.assertEqual(fake.seen, [url])
+
+    def test_live_only_files_unknown_when_github_lists_no_files(self):
+        url = "https://api.github.com/repos/HamSCI/sigmond/compare/a...b?per_page=1"
+        body = json.dumps({"ahead_by": 1, "behind_by": 1}).encode()
+        self.assertIsNone(align.live_only_files("HamSCI/sigmond", "a", "b",
+                                                urlopen=FakeUrlopen({url: body})))
+
+    def test_live_only_files_unknown_when_github_fails(self):
+        self.assertIsNone(align.live_only_files("HamSCI/sigmond", "a", "b",
+                                                urlopen=FakeUrlopen({})))
+
+    def test_folds_point_release_only_for_the_release_list_alone(self):
+        self.assertTrue(align.folds_point_release({"release/components.toml"}))
+        self.assertFalse(align.folds_point_release({"release/components.toml", "bin/smd"}))
+        self.assertFalse(align.folds_point_release({"bin/smd"}))
+        self.assertFalse(align.folds_point_release(set()))
+        self.assertFalse(align.folds_point_release(None))
+
     def test_image_file_drift(self):
         good, stale = b"#!/bin/bash\nnew\n", b"#!/bin/bash\nold\n"
         routes = {f"{align.RAW_BASE}/v3.53/sigmond-location-check": good}

@@ -10,6 +10,20 @@ what has run on real hardware.  A release that no station has yet installed says
 
 ---
 
+## sigmond v3.97 (draft)
+
+### Stations on a point release
+
+- **The `smd align` dry run says what the apply will do with a point release.**  v3.96's
+  apply moves a station forward when the sigmond commits it carries past the pin change
+  `release/components.toml` alone, but the dry run still printed `diverged (a/b)` from
+  GitHub's commit counts.  The dry run now asks GitHub which files those commits changed.
+  When the release list stands alone, it prints `behind by <n>` with the note that the
+  move folds in the point release, and the drift report counts the move as forward.
+  Any other change, or no answer from GitHub, still reads `diverged`.
+
+---
+
 ## sigmond v3.96 — blessed 2026-12-06
 
 ### Units that change owners
