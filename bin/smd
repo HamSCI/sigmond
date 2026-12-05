@@ -1466,6 +1466,11 @@ _WSJTX_SRC    = Path('/opt/git/sigmond/wsjtx')      # sibling checkout, like /op
 # fork of madpsy/jt9-decode), vendored in the psk-recorder checkout.  Built as a
 # cheap add-on to the WSJT-X toolchain (needs jt9 at runtime, Qt5Core at build).
 _JT9_DECODE_SRC = Path('/opt/git/sigmond/psk-recorder/vendor/jt9-decode')
+_JT9_DECODE_BIN = Path('/usr/local/bin/jt9_decode')
+_JT9_DECODE_MARKER = Path('/usr/local/bin/.jt9_decode.provenance')
+# Its name as a native builder (`smd admin native-build jt9-decode`) and as
+# the library psk-recorder consumes in align's staleness read.
+_JT9_DECODE_BUILDER = 'jt9-decode'
 
 # UberSDR's wsprd and jt9 (madpsy/ubersdr_wsprd) — WSJT-X's two decoders
 # rewritten in C++, a drop-in replacement for the pair built above: the same
@@ -1813,6 +1818,16 @@ def _native_rebuilds_due(base: Path) -> list:
         built = _native_built_from(name)
         if built and not built.startswith(pin):
             due.append((name, builder, built, pin))
+    # The jt9_decode wrapper is vendored in psk-recorder, so it has no pin:
+    # it falls due when its marker names another source hash than the
+    # checkout holds (sigmond.jt9_decode).  Only the WSJT-X build used to
+    # build it, and seven stations kept a pre-11-16 wrapper (2026-12-05).
+    # `from` and `pin` are source hashes here, not commits.
+    from sigmond import jt9_decode as _jt9_lib
+    jd = _jt9_lib.due(Path(base) / 'psk-recorder' / 'vendor' / 'jt9-decode',
+                      _JT9_DECODE_BIN, _JT9_DECODE_MARKER)
+    if jd is not None:
+        due.append((_JT9_DECODE_BUILDER, _JT9_DECODE_BUILDER, jd[0], jd[1]))
     return due
 
 
@@ -2030,6 +2045,8 @@ def _run_native_builder(builder: str, base: Path) -> bool:
         return _build_wsjtx_decoders()
     if builder == 'ka9q-web':
         return _build_ka9q_web_with_onion(Path(base) / 'ka9q-web', force=True)
+    if builder == _JT9_DECODE_BUILDER:
+        return _build_jt9_decode()
     _err(f'native-build: no builder named {builder!r}')
     return False
 
@@ -2090,7 +2107,8 @@ def cmd_admin_native_build(args) -> int:
     if apply_ and not only:
         # An unscoped run speaks for every builder: one not due is fine.
         due_builders = {d[1] for d in due_all}
-        for b in sorted(set(_NATIVE_BUILD_OF.values()) - due_builders):
+        for b in sorted((set(_NATIVE_BUILD_OF.values()) | {_JT9_DECODE_BUILDER})
+                        - due_builders):
             _clear_native_build_failed(b)
     if not due:
         _ok("native-build: every native source sits at sigmond's pin")
@@ -3142,24 +3160,18 @@ def _build_jt9_decode() -> bool:
     no use for it.  Built out-of-tree (in a tempdir) so the psk-recorder checkout
     stays clean.  Idempotent via a marker keyed on the source hash.
     """
-    import hashlib
     import tempfile
+    from sigmond import jt9_decode as _jt9_lib
 
     src = _JT9_DECODE_SRC
-    binpath = Path('/usr/local/bin/jt9_decode')
+    binpath = _JT9_DECODE_BIN
     if not (src / 'jt9_decode.cpp').exists():
         _info('jt9_decode: vendored source absent — skipping '
               '(only needed for psk-recorder jt9 decoding)')
         return True
 
-    marker = Path('/usr/local/bin/.jt9_decode.provenance')
-    try:
-        h = hashlib.sha256()
-        for p in ('jt9_decode.cpp', 'Makefile', 'wsjtx/commons.h'):
-            h.update((src / p).read_bytes())
-        srchash = h.hexdigest()[:16]
-    except OSError:
-        srchash = ''
+    marker = _JT9_DECODE_MARKER
+    srchash = _jt9_lib.source_hash(src)
     if binpath.exists() and srchash:
         try:
             if srchash in marker.read_text():
@@ -7090,7 +7102,9 @@ _PRELOAD_MODULES = {
                # lifecycle's shim lookup (fallback_shim_path)
                'sigmond.component_state',
                # site_profile's locally_managed name check
-               'sigmond.installer', 'sigmond.lan_order'),
+               'sigmond.installer', 'sigmond.lan_order',
+               # _native_rebuilds_due and _rebuild_component's wrapper build
+               'sigmond.jt9_decode'),
     'align': ('sigmond.radiod_confs', 'sigmond.align', 'sigmond.service_events',
               # _align_units_started_at's systemd 249 fallback
               'sigmond.systemd_ts', 'sigmond.align_apply', 'sigmond.align_live',
@@ -7139,7 +7153,9 @@ _PRELOAD_MODULES = {
               'sigmond.sdr_map', 'sigmond.station_role',
               'sigmond.topology_drift',
               # _align_gmag_webui_unit renders the unit
-              'sigmond.gmag_webui'),
+              'sigmond.gmag_webui',
+              # the jt9_decode wrapper: due list, build, staleness
+              'sigmond.jt9_decode'),
 }
 
 
@@ -8577,6 +8593,20 @@ def _align_staleness(base, services: dict, catalog=None, *, run=subprocess.run,
                 and (checkout is None or checkout <= start)):
             built = None      # only the binary moved: a same-bytes rebuild
         moved_at[RADIOD] = built
+    # psk-recorder's resident decoders run the jt9_decode they started with,
+    # so a wrapper installed after psk-recorder started leaves it stale.  The
+    # build rewrites the file only when its source hash changed, so the
+    # binary's mtime marks new bytes.  Stateless, like radiod's rule: a run
+    # finds a rebuild an earlier run (or install.sh) left un-restarted.
+    if 'psk-recorder' in services:
+        try:
+            jt9_at = _JT9_DECODE_BIN.stat().st_mtime
+        except OSError:
+            jt9_at = None
+        if jt9_at is not None:
+            moved_at[_JT9_DECODE_BUILDER] = jt9_at
+            consumes['psk-recorder'] = sorted(
+                set(consumes.get('psk-recorder', ())) | {_JT9_DECODE_BUILDER})
     if 'ka9q-web' in rebuilt and 'ka9q-web' in services:
         try:
             web_at = _KA9Q_WEB_BIN.stat().st_mtime
@@ -9307,12 +9337,12 @@ def _align_native_decoders(apply: bool, base, covered=(), ran_out=None,
         seen.add(builder)
         if not apply:
             print(f'  native rebuild due: {builder} '
-                  f'(built {head[:7]}, pin {pin[:7]})')
+                  f'(built {head[:7] or "none"}, pin {pin[:7]})')
             failed += 1
             if ran_out is not None:
                 ran_out.append(builder)
             continue
-        print(f'  native rebuild: {builder} (built {head[:7]}, pin {pin[:7]}) ...')
+        print(f'  native rebuild: {builder} (built {head[:7] or "none"}, pin {pin[:7]}) ...')
         if _run_native_builder(builder, base):
             _record_native_build(builder, head, pin)
             _clear_native_build_failed(builder)
@@ -22029,8 +22059,13 @@ def _rebuild_component(name: str, entry, repo_dir, catalog):
             _heading(f'reinstall {name} (install.sh / uv sync — current checkout)')
             # pull=False: build from what's on disk; catalog=… so any newly-added
             # source-only sibling dep (hamsci-dsp, callhash) gets cloned + synced.
-            return bool(_do_install_client(entry, yes=True, pull=False,
-                                           catalog=catalog))
+            ok = bool(_do_install_client(entry, yes=True, pull=False,
+                                         catalog=catalog))
+            if ok and name == 'psk-recorder':
+                # The wrapper is vendored here; nothing else rebuilds it
+                # when psk-recorder moves (2026-12-05).  Idempotent.
+                ok = bool(_build_jt9_decode())
+            return ok
         return None
     except Exception as exc:                       # noqa: BLE001
         _err(f'{name}: rebuild failed: {exc}')

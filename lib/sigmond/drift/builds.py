@@ -10,6 +10,9 @@ Three checks, all reusing what sigmond already records:
   given; a checkout may sit ahead of the pin on purpose), and
   ``--msk144`` in its jt9 while meteor-scatter runs.
 * the live decoder: wsjtx while a parity-verified ubersdr build exists.
+* the jt9_decode wrapper: its marker against psk-recorder's vendored source
+  (`sigmond.jt9_decode`).  Seven stations ran a pre-11-16 wrapper unreported
+  until 2026-12-05.
 
 An operator override of the decoder choice suppresses the live-decoder and
 MSK144 items; the override kind reports it.
@@ -22,7 +25,7 @@ import subprocess
 from pathlib import Path
 from typing import Iterable, Mapping, Optional
 
-from sigmond import build_stamp, decoder_choice
+from sigmond import build_stamp, decoder_choice, jt9_decode
 from sigmond.drift.model import Item
 
 _APPLY = "smd align --apply"
@@ -121,6 +124,18 @@ def _live_item(decoder_dir: Path) -> Optional[Item]:
                 "wspr-recorder psk-recorder meteor-scatter")
 
 
+def _jt9_decode_item() -> Optional[Item]:
+    d = jt9_decode.due(jt9_decode.SRC, jt9_decode.BIN, jt9_decode.MARKER)
+    if d is None:
+        return None
+    built, want = d
+    detail = (f"jt9_decode wrapper built from {_short(built)}, psk-recorder "
+              f"source at {_short(want)}" if built else
+              f"jt9_decode wrapper has no build record; psk-recorder source "
+              f"at {_short(want)}")
+    return Item("build", "fault", "jt9-decode", detail, _APPLY)
+
+
 def build_items(base: Path, components: Iterable[str], *,
                 enabled: Mapping[str, bool],
                 decoder_dir: Path = decoder_choice.DECODER_DIR,
@@ -137,5 +152,6 @@ def build_items(base: Path, components: Iterable[str], *,
         if enabled.get("meteor-scatter"):
             candidates.append(_msk144_item(decoder_dir, run))
         candidates.append(_live_item(decoder_dir))
+    candidates.append(_jt9_decode_item())
     items.extend(i for i in candidates if i is not None)
     return items

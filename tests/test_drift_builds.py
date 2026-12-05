@@ -2,7 +2,7 @@ import subprocess
 
 import pytest
 
-from sigmond import build_stamp, decoder_choice
+from sigmond import build_stamp, decoder_choice, jt9_decode
 from sigmond.drift import builds
 
 SHA_A = "a" * 40
@@ -15,6 +15,8 @@ def _isolate(tmp_path, monkeypatch):
                         tmp_path / "none.toml")
     monkeypatch.setattr(decoder_choice, "BIN_DIR", tmp_path / "bin")
     (tmp_path / "bin").mkdir()
+    # no psk-recorder source here: the jt9_decode check stays quiet
+    monkeypatch.setattr(jt9_decode, "SRC", tmp_path / "no-psk-source")
 
 
 def _repo(base, name, build=False):
