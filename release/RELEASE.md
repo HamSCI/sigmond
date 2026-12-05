@@ -31,6 +31,17 @@ Run the steps in this order.  Each step on B4 or the rig goes on the claude-bus 
    ka9q-python's `ka9q_radio_compat`, ft8_lib from psk-recorder's `FT8LIB_PIN`.  It writes
    `release/components.toml` and commits nothing.
 
+   If the release before this one had point releases, fold their branch into main first:
+
+   ```bash
+   git fetch origin && git merge -s ours --no-ff origin/release/vN.M
+   ```
+
+   The merge changes no file.  It makes each point commit an ancestor of the new release, so a
+   station on vN.M.P sees a forward move.  Without it, the station's own smd calls sigmond
+   "diverged from the pin" and refuses the whole align (v3.96 canary on SIGMA, 2026-12-05).
+   Check first that the new list holds each point pin or a descendant of it.
+
 2. **Review, commit, push.**  Read every row against what the canaries run today.  Commit the
    list.  Post the file list on the bus, then push.  The golden VM clones from GitHub, so the list
    and every commit it names must reach GitHub before the build.
@@ -145,7 +156,8 @@ branch `release/vN.M`, past the vN.M tag, and changes `release/components.toml` 
    with `point_of: vN.M`, the new sigmond commit and the moved rows, and without the image lines.
 
 4. **Stations align.**  `smd align --apply` moves sigmond to the branch head and the moved
-   components to their new pins.  Do not align a station that runs ahead of vN.M on purpose,
+   components to their new pins.  The next full release merges the branch into main (step 1
+   above), or those stations refuse it.  Do not align a station that runs ahead of vN.M on purpose,
    such as B4 during a trial: align would take it back to vN.M.  Move only the fixed component
    there.
 

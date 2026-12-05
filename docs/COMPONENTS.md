@@ -40,7 +40,7 @@ test fails when the two disagree, so it lists exactly what sigmond installs.
 | **onion** | native build, upstream | HTTP library that ka9q-web links (built natively by sigmond) | [davidmoreno/onion](https://github.com/davidmoreno/onion) | [README](https://github.com/davidmoreno/onion#readme) | `124c28c8` |
 | **ubersdr_wsprd** | native build, upstream | UberSDR's `wsprd` and `jt9`: the station's WSPR, FT8/FT4 and MSK144 decoders (built natively, checked against WSJT-X) | [rrobinett/ubersdr_wsprd](https://github.com/rrobinett/ubersdr_wsprd) | [README](https://github.com/rrobinett/ubersdr_wsprd#readme) | `668cfd21` |
 | **wsjtx** | native build, upstream | WSJT-X's `wsprd` and `jt9`: the fallback decoders and the parity reference (built natively) | [WSJTX/wsjtx](https://github.com/WSJTX/wsjtx) | [README](https://github.com/WSJTX/wsjtx#readme) | `ccdfaf3c` |
-| **sigmond-proxmox** | image | Build pipeline for the Proxmox USB image: a Proxmox host with the station in a VM | [HamSCI/sigmond-proxmox](https://github.com/HamSCI/sigmond-proxmox) | [INDEX](https://github.com/HamSCI/sigmond-proxmox/blob/main/docs/INDEX.md) | `c5be70d7` |
+| **sigmond-proxmox** | image | Build pipeline for the Proxmox USB image: a Proxmox host with the station in a VM | [HamSCI/sigmond-proxmox](https://github.com/HamSCI/sigmond-proxmox) | [INDEX](https://github.com/HamSCI/sigmond-proxmox/blob/main/docs/INDEX.md) | `47b1d2df` |
 | **chirp-recorder** | other | CODAR chirp sounder: raw-IQ dechirp, sigmondb arrivals, ionospheric records | [HamSCI/chirp-recorder](https://github.com/HamSCI/chirp-recorder) | [INDEX](https://github.com/HamSCI/chirp-recorder/blob/main/docs/INDEX.md) | `b2780c00` |
 
 <!-- END components -->

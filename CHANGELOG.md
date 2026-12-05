@@ -82,6 +82,31 @@ what has run on real hardware.  A release that no station has yet installed says
   behind each time.  The recorder now tells its groups at the signal that it is
   stopping.
 
+### Stations on a v3.95 point release
+
+- **A station on v3.95.1 through v3.95.7 moves to v3.96.**  A point release puts
+  sigmond on the branch `release/v3.95`, off main.  The station's own smd judged the
+  move to v3.96 "diverged from the pin" and refused the whole align, so it restarted
+  nothing.  The v3.96 canary on AC0G-SIGMA, then at v3.95.7, met this on 12-05.
+  v3.96 merges `release/v3.95` into its history without changing a file, and an old
+  smd now sees a forward move.  SIGMA's v3.95.7 smd then moved sigmond, re-ran
+  itself on the new code, and moved the rest: units stable, authority fresh.
+- **`smd align` from v3.96 on folds a point release by itself.**  When the commits a
+  station carries past the pin change `release/components.toml` and nothing else,
+  align treats the move as forward.  The dry run still prints `diverged (a/b)` for
+  such a move, from GitHub's commit counts; the apply moves it.
+- RELEASE.md now has the merge as part of step 1 for any full release that follows
+  point releases.
+
+### Proxmox hosts: run pm-align twice
+
+`pm-align --apply` replaces itself, then finishes the run with the old code.  On
+AC0G-B4 the first apply wrote the new `pm-align`, but missed the `vm-carrier` relay
+socket and its tunnel channel, which only the new code knows.  It still marked the
+host as v3.96.  A second `pm-align --apply` added both.  After the first apply, run
+the dry run (`pm-align --manifest ... --release-tag v3.96`, or `pm-align` for the
+blessed release).  When it lists anything other than `current`, apply again.
+
 ### Disk space the guest frees goes back to the host
 
 - **New stations attach the VM disk with `discard=on,ssd=1`.**  Before, QEMU
