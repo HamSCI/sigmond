@@ -10,7 +10,7 @@ what has run on real hardware.  A release that no station has yet installed says
 
 ---
 
-## sigmond v3.96 (draft)
+## sigmond v3.96 — blessed 2026-12-06
 
 ### Units that change owners
 
@@ -160,6 +160,43 @@ systemctl disable --now sigmond-recorder-watchdog.timer sigmond-storage-expire.t
   `systemctl disable timestd-authority-manager.service`, and only then run the align.
   If the align already ran, run the same two commands, then remove the dangling link
   in `/etc/systemd/system/`.
+
+### How it was proven
+
+Most of v3.96 ran on AC0G-B4 before any image existed.  B4 took each piece in its own
+window from 11-26 on, and AC0G-ND joined as a second test station for the hf-timestd
+work.  The authority manager ran 24 hours on each with no gap longer than 90 seconds.
+Its memory peaked at 102 MB against a 150 MB limit.  The TS-1 pilot change relocked
+T6 on B4 at both sample rates.
+
+The rig then built six candidates on 2026-12-05, and the ladder caught four faults on
+the way:
+
+- Candidate 1 (sigmond 915d02b) passed the golden VM and the image build, but the
+  nested test stopped on a stale count: the image now declares seven remote-access
+  channels, and the test still expected six.  The test now counts seven and checks
+  the `vm-carrier` relay.
+- The candidate 1 canary on AC0G-SIGMA, then on v3.95.7, refused sigmond as
+  "diverged".  Candidates 3 and 4 carry the fix described under "Stations on a v3.95
+  point release".  SIGMA's own v3.95.7 smd then moved forward and refused nothing.
+- Candidate 4 (sigmond 38fed5c) passed the nested test.  The update test then failed
+  at its starting point: an image from v3.95 declares six channels, and the nested
+  test demanded seven of every image.  The test now takes the count from the image's
+  own setup wizard.
+- On B4's host, the move to candidate 1 took two pm-align applies.  Candidate 6
+  carries the handoff described under "Proxmox hosts".
+
+Candidate 6 (`sigmond-v3.96-20261205-release.img`, sigmond ab7beeb, image repo
+47b1d2d) passed the whole ladder.  It passed the golden VM and the nested image test.
+The update test then took a station installed from v3.95 forward to ab7beeb (15
+components moved, none refused), back to the blessed v3.95, and forward again.  The
+bare-metal install test passed last, at 12:10Z.  The sigmond suite passed 9,646 tests.
+One failure stayed: `test_docs_links`, which already failed on main from two missing
+INDEX.md files in other repos and one dead anchor.
+
+B4 and SIGMA aligned to candidate 6 at 10:55Z and 10:57Z; both aligns exited 0.  B4's
+host needed one pm-align apply this time, since pm-align was the only file that
+changed.
 
 ---
 
