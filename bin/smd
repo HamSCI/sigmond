@@ -10528,7 +10528,12 @@ def _align_apply(args) -> int:
         skipped_budget: set = set()
         max_bytes = getattr(args, 'max_bytes', None)
         is_ancestor = _align_ancestry(base, prefetched, max_bytes, print, skipped_budget)
-        items = align.classify(items, is_ancestor)
+        # A station on a point release (sigmond on release/vN.M) folds into the next
+        # full release: its commits past the pin change the release list alone.
+        def folds_in(component, live, target):
+            return align_apply.list_only_past(Path(base) / component, live, target,
+                                              run=subprocess.run)
+        items = align.classify(items, is_ancestor, folds_in)
         # A component with no checkout here installs only when topology
         # enables it or --install-missing asks (sigmond-rac never
         # implicitly) — KJ6MKI, 2026-11-11.  The rest are left, which

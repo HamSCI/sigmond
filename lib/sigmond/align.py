@@ -470,8 +470,21 @@ AHEAD_NOTE = "ahead of the pin — left; --allow-rollback moves it back"
 DIVERGED_NOTE = "diverged from the pin — resolve by hand"
 
 
-def classify(items: list, is_ancestor: Callable) -> list:
-    """Turn each 'move' into forward / ahead / diverged. Pure; ancestry is injected."""
+# A point release vN.M.P puts sigmond on the branch release/vN.M, past the vN.M tag, in commits
+# that change release/components.toml alone (bless-point.sh refuses anything else).  The next
+# full release comes from main, so the station's sigmond is no ancestor of it: plain ancestry
+# reads "diverged", and every station that took a point release would refuse the next full
+# release (v3.96 canary on SIGMA, at v3.95.7, 2026-12-05).  Moving such a station drops only
+# the point list, which the full release's own list carries forward (RELEASE.md, Point releases).
+POINT_FOLD_NOTE = "folds in the point release(s) past the pin (release list changes only)"
+
+
+def classify(items: list, is_ancestor: Callable, folds_in: Optional[Callable] = None) -> list:
+    """Turn each 'move' into forward / ahead / diverged. Pure; ancestry is injected.
+
+    ``folds_in(component, live, target)`` answers, for sigmond alone, whether every
+    commit live has past target changes the release list alone (True), not (False),
+    or git could not tell (None).  Only True turns a diverged sigmond forward."""
     out = []
     for it in items:
         if it.status != "move":
@@ -485,6 +498,10 @@ def classify(items: list, is_ancestor: Callable) -> list:
             out.append(Item(it.component, "forward", it.live, it.target, it.note))
         elif back:
             out.append(Item(it.component, "ahead", it.live, it.target, AHEAD_NOTE))
+        elif (it.component == "sigmond" and folds_in is not None
+              and folds_in(it.component, it.live, it.target) is True):
+            note = "; ".join(n for n in (POINT_FOLD_NOTE, it.note) if n)
+            out.append(Item(it.component, "forward", it.live, it.target, note))
         else:
             out.append(Item(it.component, "diverged", it.live, it.target, DIVERGED_NOTE))
     return out

@@ -463,6 +463,36 @@ class ClassifyTests(unittest.TestCase):
         out = align.classify([mv("x", "a1", "b2")], self.anc({}))
         self.assertEqual(out[0].status, "diverged")
 
+    # A point release (vN.M.P) sits on release/vN.M, off main: the next full release's sigmond
+    # is not its descendant.  When every commit the station has past the target changes the
+    # release list alone, the move drops nothing but the list, and the full release carries it.
+    def test_sigmond_point_release_folds_into_the_full_release(self):
+        out = align.classify([mv("sigmond", "p7", "m96")], self.anc({}),
+                             folds_in=lambda name, live, target: True)
+        self.assertEqual(out[0].status, "forward")
+        self.assertIn("point release", out[0].note)
+
+    def test_sigmond_divergence_beyond_the_list_stays_diverged(self):
+        out = align.classify([mv("sigmond", "p7", "m96")], self.anc({}),
+                             folds_in=lambda name, live, target: False)
+        self.assertEqual(out[0].status, "diverged")
+
+    def test_sigmond_fold_check_unknown_stays_diverged(self):
+        out = align.classify([mv("sigmond", "p7", "m96")], self.anc({}),
+                             folds_in=lambda name, live, target: None)
+        self.assertEqual(out[0].status, "diverged")
+
+    def test_fold_applies_to_sigmond_alone(self):
+        out = align.classify([mv("hf-tec", "a1", "b2")], self.anc({}),
+                             folds_in=lambda name, live, target: True)
+        self.assertEqual(out[0].status, "diverged")
+
+    def test_fold_asked_with_live_then_target(self):
+        seen = []
+        align.classify([mv("sigmond", "p7", "m96")], self.anc({}),
+                       folds_in=lambda name, live, target: seen.append((name, live, target)) or True)
+        self.assertEqual(seen, [("sigmond", "p7", "m96")])
+
     def test_unknown_ancestry_refuses(self):
         out = align.classify([mv("x", "a1", "b2")], lambda *a: None)
         self.assertEqual(out[0].status, "refuse")

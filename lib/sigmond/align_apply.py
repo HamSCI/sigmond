@@ -265,6 +265,26 @@ def is_ancestor(repo, a, b, *, run: Callable = subprocess.run) -> Optional[bool]
     return None
 
 
+RELEASE_LIST_PATH = "release/components.toml"
+
+
+def list_only_past(repo, live, target, *, run: Callable = subprocess.run) -> Optional[bool]:
+    """True when what ``live`` changed since it parted from ``target`` (the diff
+    from their merge base to live) touches release/components.toml and nothing
+    else: the shape of point releases on release/vN.M.  False otherwise, and
+    False when live adds nothing past target (a plain forward move, not a fold).
+    None when git could not tell.  Reads local objects only (the ancestry step
+    has already fetched)."""
+    try:
+        r = _run(run, git(repo, "diff", "--name-only", f"{target}...{live}"), repo, "diff", 30)
+    except ApplyError:
+        return None
+    if r.returncode != 0:
+        return None
+    paths = {p for p in (r.stdout or "").splitlines() if p.strip()}
+    return paths == {RELEASE_LIST_PATH}
+
+
 def dirty_files(repo, *, run: Callable = subprocess.run) -> list:
     """Tracked paths with changes, from `git status --porcelain`.
 

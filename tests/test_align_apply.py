@@ -188,6 +188,58 @@ class IsAncestorTests(unittest.TestCase):
         self.assertIsNone(align_apply.is_ancestor("/repo", "a1", "b2", run=fake))
 
 
+class ListOnlyPastTests(unittest.TestCase):
+    """align_apply.list_only_past(repo, live, target): True when every commit
+    live has that target lacks changes release/components.toml alone."""
+
+    def setUp(self):
+        import subprocess
+        self._tmp = tempfile.TemporaryDirectory()
+        self.repo = Path(self._tmp.name)
+        def g(*a):
+            return subprocess.run(["git", "-C", str(self.repo), *a], check=True,
+                                  capture_output=True, text=True).stdout.strip()
+        self.g = g
+        g("init", "-q", "-b", "main"); g("config", "user.email", "t@t"); g("config", "user.name", "t")
+        (self.repo / "release").mkdir()
+        self.write("release/components.toml", 'version = "v1.0"\n')
+        self.write("code.py", "x = 1\n")
+        g("add", "-A"); g("commit", "-qm", "v1.0"); g("tag", "v1.0")
+        g("switch", "-qc", "release/v1.0")
+        self.write("release/components.toml", 'version = "v1.0.1"\n'); self.commit("v1.0.1")
+        self.write("release/components.toml", 'version = "v1.0.2"\n'); self.commit("v1.0.2")
+        self.point = g("rev-parse", "HEAD")
+        g("switch", "-q", "main")
+        self.write("code.py", "x = 2\n"); self.commit("work")
+        self.write("release/components.toml", 'version = "v1.1"\n'); self.commit("v1.1")
+        self.full = g("rev-parse", "HEAD")
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def write(self, rel, text):
+        (self.repo / rel).write_text(text)
+
+    def commit(self, msg):
+        self.g("commit", "-qam", msg)
+
+    def test_point_releases_past_the_full_release_are_list_only(self):
+        self.assertIs(align_apply.list_only_past(self.repo, self.point, self.full), True)
+
+    def test_a_code_commit_on_the_branch_is_not_list_only(self):
+        self.g("switch", "-q", "release/v1.0")
+        self.write("code.py", "x = 3\n"); self.commit("hotfix")
+        hot = self.g("rev-parse", "HEAD")
+        self.assertIs(align_apply.list_only_past(self.repo, hot, self.full), False)
+
+    def test_nothing_past_the_target_is_not_a_fold(self):
+        # live already inside target: that is a forward move, not a fold
+        self.assertIs(align_apply.list_only_past(self.repo, self.full, self.full), False)
+
+    def test_an_unknown_commit_is_none(self):
+        self.assertIsNone(align_apply.list_only_past(self.repo, "0" * 40, self.full))
+
+
 class InOriginHistoryTests(unittest.TestCase):
     def test_present_is_true(self):
         fake = _FakeGit({"for-each-ref": (0, "refs/remotes/origin/main\n", "")})
