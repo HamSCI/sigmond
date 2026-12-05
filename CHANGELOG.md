@@ -62,6 +62,26 @@ what has run on real hardware.  A release that no station has yet installed says
   a station, and the trim now bounds them at 3 days (`HFDL_PROBE_RETENTION_MIN` sets it).  The trim keys on queue time, so a pipeline
   that has not shipped its rows within three days loses them.
 
+### Timing and decoders
+
+- **hf-timestd tunes the TS-1 pilot from radiod's own sample rate.**  Before, it read a
+  stored `frequency_hz`, so a radiod moved from 129.6 to 64.8 Msps listened on the wrong
+  alias and T6 never locked.  The recorder now derives the pilot's alias from radiod's
+  `INPUT_SAMPRATE`, logs the frequency it chose, and sets aside a chain-delay record
+  learned at another rate.  On AC0G-B4 it relocked at 64.8 Msps on 12-02 and again at
+  129.6 Msps on 12-04, and relearned the chain delay each time.
+- **`smd align` rebuilds a stale `jt9_decode` wrapper.**  sigmond built the wrapper only
+  inside the WSJT-X decoder build, which a station on the UberSDR decoders rarely runs,
+  so seven psk stations kept a wrapper from before 11-16 and no report noticed.  Align
+  now compares the installed wrapper's source hash with psk-recorder's vendored source,
+  rebuilds it when they differ, and restarts psk-recorder once.  The drift report names
+  the fault and the fix, `smd align --apply`.
+- **psk-recorder no longer respawns its decoders while it stops.**  systemd's stop signal
+  reaches the decoders and the recorder together; each decoder group took its dead
+  decoder for a crash and started another, which left a 48 MB shared-memory segment
+  behind each time.  The recorder now tells its groups at the signal that it is
+  stopping.
+
 ### Disk space the guest frees goes back to the host
 
 - **New stations attach the VM disk with `discard=on,ssd=1`.**  Before, QEMU
