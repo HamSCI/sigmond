@@ -421,6 +421,8 @@ def test_main_apply_refuses_when_not_root(tmp_path, monkeypatch):
 
 
 def test_main_apply_writes_files_and_record(tmp_path, monkeypatch):
+    # The second pass: the handoff marker stands, so this run does the work itself.
+    monkeypatch.setenv(pm_align.HANDOFF_ENV, "1")
     monkeypatch.setattr(pm_align, "_geteuid", lambda: 0)
     monkeypatch.setattr(pm_align, "fetch_release", lambda tag=None, urlopen=None:
                         pm_align.Release("v3.53", "a" * 40, "d" * 40, "f" * 64, ""))
@@ -430,6 +432,99 @@ def test_main_apply_writes_files_and_record(tmp_path, monkeypatch):
     assert rc == 0
     assert (tmp_path / "usr/local/sbin/sigmond-setup").exists()
     assert json.loads((tmp_path / "etc/sigmond-appliance/host-aligned.json").read_text())["release"] == "v3.53"
+
+
+def _apply_env(monkeypatch):
+    monkeypatch.delenv(pm_align.HANDOFF_ENV, raising=False)
+    monkeypatch.setattr(pm_align, "_geteuid", lambda: 0)
+    monkeypatch.setattr(pm_align, "fetch_release", lambda tag=None, urlopen=None:
+                        pm_align.Release("v3.53", "a" * 40, "d" * 40, "f" * 64, ""))
+    monkeypatch.setattr(pm_align, "fetch_sources", lambda rel, vmid, urlopen=None: _src_with_pm_align())
+
+
+def _recording_run(calls, child_rc=0):
+    """_fake_run, plus the env each call carried; the handoff call answers child_rc."""
+    def run(argv, **kw):
+        calls.append((list(argv), kw.get("env")))
+        if argv[:2] == ["systemctl", "is-active"]:
+            return subprocess.CompletedProcess(argv, 0, "active\n", "")
+        if len(argv) > 1 and str(argv[1]).endswith("/usr/local/sbin/pm-align"):
+            return subprocess.CompletedProcess(argv, child_rc, "", "")
+        return subprocess.CompletedProcess(argv, 0, "", "")
+    return run
+
+
+# B4, 2026-12-05: the first --apply ran the old pm-align, which wrote the new one but
+# missed the vm-carrier relay only the new code knows, and still recorded the host as
+# v3.96.  pm-align now writes itself alone, then lets the new code do the rest.
+def test_apply_that_replaces_pm_align_hands_off_to_the_new_code(tmp_path, monkeypatch):
+    _apply_env(monkeypatch)
+    calls = []
+    rc = pm_align.main(["--apply"], root=tmp_path, run=_recording_run(calls))
+    me = tmp_path / "usr/local/sbin/pm-align"
+    assert me.read_bytes() == b"#!/usr/bin/env python3\n"
+    handoffs = [(a, e) for a, e in calls if len(a) > 1 and a[1] == str(me)]
+    assert len(handoffs) == 1
+    argv, env = handoffs[0]
+    assert argv == [sys.executable, str(me), "--apply"]
+    assert env is not None and env.get(pm_align.HANDOFF_ENV) == "1"
+    assert rc == 0
+
+
+def test_handoff_writes_nothing_but_pm_align(tmp_path, monkeypatch):
+    _apply_env(monkeypatch)
+    pm_align.main(["--apply"], root=tmp_path, run=_recording_run([]))
+    assert not (tmp_path / "usr/local/sbin/sigmond-setup").exists()
+    assert not (tmp_path / "etc/sigmond-appliance/host-aligned.json").exists()
+
+
+def test_handoff_returns_the_new_codes_exit(tmp_path, monkeypatch):
+    _apply_env(monkeypatch)
+    assert pm_align.main(["--apply"], root=tmp_path, run=_recording_run([], child_rc=1)) == 1
+
+
+def test_handoff_passes_every_argument_on(tmp_path, monkeypatch):
+    _apply_env(monkeypatch)
+    calls = []
+    pm_align.main(["--apply", "--heartbeat"], root=tmp_path, run=_recording_run(calls))
+    me = str(tmp_path / "usr/local/sbin/pm-align")
+    assert [a for a, _ in calls if len(a) > 1 and a[1] == me] == [[sys.executable, me, "--apply", "--heartbeat"]]
+
+
+def test_handoff_runs_the_installed_file_for_real(tmp_path, monkeypatch):
+    """No injected run: the installed stand-in records what it was given and exits 3."""
+    out = tmp_path / "child.json"
+    child = (f"import json, os, sys\n"
+             f"json.dump({{'argv': sys.argv[1:], 'marker': os.environ.get({pm_align.HANDOFF_ENV!r})}},"
+             f" open({str(out)!r}, 'w'))\n"
+             f"sys.exit(3)\n").encode()
+    _apply_env(monkeypatch)
+    monkeypatch.setattr(pm_align, "fetch_sources", lambda rel, vmid, urlopen=None: pm_align.Sources(
+        FB_FULL, pm_align.render_wizard(WIZ, 100), {"pm-heartbeat.py": b"hb", "pm-align.py": child}))
+    rc = pm_align.main(["--apply", "--heartbeat"], root=tmp_path, run=subprocess.run)
+    assert rc == 3
+    assert json.loads(out.read_text()) == {"argv": ["--apply", "--heartbeat"], "marker": "1"}
+
+
+def test_no_handoff_when_pm_align_is_current(tmp_path, monkeypatch):
+    _apply_env(monkeypatch)
+    me = tmp_path / "usr/local/sbin/pm-align"
+    me.parent.mkdir(parents=True)
+    me.write_bytes(b"#!/usr/bin/env python3\n")
+    calls = []
+    pm_align.main(["--apply"], root=tmp_path, run=_recording_run(calls))
+    assert not [a for a, _ in calls if len(a) > 1 and a[1] == str(me)]
+    assert (tmp_path / "etc/sigmond-appliance/host-aligned.json").exists()
+
+
+def test_no_second_handoff_under_the_marker(tmp_path, monkeypatch):
+    _apply_env(monkeypatch)
+    monkeypatch.setenv(pm_align.HANDOFF_ENV, "1")
+    calls = []
+    pm_align.main(["--apply"], root=tmp_path, run=_recording_run(calls))
+    me = str(tmp_path / "usr/local/sbin/pm-align")
+    assert not [a for a, _ in calls if len(a) > 1 and a[1] == me]
+    assert (tmp_path / "etc/sigmond-appliance/host-aligned.json").exists()
 
 
 def test_main_dry_run_exit_codes(tmp_path, monkeypatch):
@@ -1185,6 +1280,8 @@ def test_status_mentions_the_detached_step_log(tmp_path, capsys):
 
 
 def test_main_apply_launches_the_detached_tunnel_step_via_the_installed_script(tmp_path, monkeypatch):
+    # The pass after the handoff: the new pm-align, already installed, launches the step.
+    monkeypatch.setenv(pm_align.HANDOFF_ENV, "1")
     monkeypatch.setattr(pm_align, "_geteuid", lambda: 0)
     _mock_release(monkeypatch, src_factory=_src_with_pm_align)
     _tunnel_root(tmp_path)

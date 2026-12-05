@@ -98,14 +98,21 @@ what has run on real hardware.  A release that no station has yet installed says
 - RELEASE.md now has the merge as part of step 1 for any full release that follows
   point releases.
 
-### Proxmox hosts: run pm-align twice
+### Proxmox hosts: pm-align finishes with its own new code
 
-`pm-align --apply` replaces itself, then finishes the run with the old code.  On
-AC0G-B4 the first apply wrote the new `pm-align`, but missed the `vm-carrier` relay
-socket and its tunnel channel, which only the new code knows.  It still marked the
-host as v3.96.  A second `pm-align --apply` added both.  After the first apply, run
-the dry run (`pm-align --manifest ... --release-tag v3.96`, or `pm-align` for the
-blessed release).  When it lists anything other than `current`, apply again.
+- **`pm-align --apply` hands off to the pm-align it installs.**  Before, it replaced
+  itself and then finished the run with the old code.  On AC0G-B4 that first apply
+  missed the `vm-carrier` relay socket and its tunnel channel, which only the new code
+  knows, and still marked the host as v3.96; a second apply added both.  Now, when the
+  release carries a different pm-align, the apply writes that file alone (backed up as
+  usual), runs it with the same arguments, and returns its exit.  The new code plans
+  and applies everything else.  `PM_ALIGN_HANDOFF` marks the second run, so it never
+  hands off twice.
+- **The move to v3.96 still takes two applies.**  The handoff lives in v3.96's
+  pm-align, and a host on v3.95 runs v3.95's.  After the first apply, run the dry run
+  (`pm-align --manifest ... --release-tag v3.96`, or `pm-align` for the blessed
+  release).  When it lists anything other than `current`, apply again.  From v3.96 on,
+  one apply does it.
 
 ### Disk space the guest frees goes back to the host
 

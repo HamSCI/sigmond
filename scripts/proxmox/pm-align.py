@@ -97,6 +97,7 @@ PM_MEMORY_BOOT = "/etc/systemd/system/pm-memory-boot.service"
 # only reads; pm-align prints its one line beside pm-memory's.
 PM_FIRMWARE = "/usr/local/sbin/pm-firmware"
 RECORD = "/etc/sigmond-appliance/host-aligned.json"
+HANDOFF_ENV = "PM_ALIGN_HANDOFF"     # set on the run pm-align hands off to, after it replaced itself
 # The satellite guard's host side (plan 2026-11-14-satellite-host-guard): sigmond-link
 # and its units from sigmond at wizard_commit.  Optional: a 404 leaves them absent.
 LINK_FILES = (("bin/sigmond-link", "/usr/local/sbin/sigmond-link", 0o755),
@@ -1842,6 +1843,30 @@ def _apply_heartbeat(root: Path, src: Sources, *, run, vmid: int, opt_in: bool,
     return 0
 
 
+SELF_PATH = "/usr/local/sbin/pm-align"
+
+
+def _self_change(changes: list) -> Optional["Change"]:
+    """The refresh of pm-align itself, if this run would write one."""
+    return next((c for c in changes if c.file.path == SELF_PATH and c.state != "current"), None)
+
+
+def _hand_off(mine: "Change", root: Path, run, now, argv: list) -> int:
+    """--apply when the release carries a different pm-align: write that file
+    alone (backed up like any other), then run it with the same arguments and
+    return its exit.  The old code never plans the rest -- it would miss what
+    only the new code knows (B4, 2026-12-05: the vm-carrier relay, with the
+    host recorded as aligned anyway).  HANDOFF_ENV stops a second handoff."""
+    backup_dir = _under(root, f"{BACKUP_BASE}/{now.strftime('%Y%m%dT%H%M%SZ')}")
+    for path in apply_files([mine], root, backup_dir):
+        _say(f"  wrote {path}")
+    _say(f"  backup: {backup_dir}")
+    me = _under(root, SELF_PATH)
+    _say(f"  pm-align replaced itself: the new code finishes the run ({me})")
+    r = run([sys.executable, str(me), *argv], env=dict(os.environ, **{HANDOFF_ENV: "1"}))
+    return r.returncode
+
+
 def _do_apply(changes: list, rel: Release, root: Path, run, now, *, src: Sources, vmid: int,
              heartbeat_opt_in: bool, heartbeat_dest: Optional[str]) -> int:
     """The --apply steps, in order: files, relays, record, push to VM,
@@ -2036,6 +2061,10 @@ def main(argv=None, *, root: Path = Path("/"), urlopen: Callable = urllib.reques
         if _geteuid() != 0:
             _say("pm-align --apply: run as root")
             return 2
+        mine = _self_change(changes)
+        if mine is not None and not os.environ.get(HANDOFF_ENV):
+            return _hand_off(mine, root, run, now,
+                             list(sys.argv[1:] if argv is None else argv))
         rc = _do_apply(changes, rel, root, run, now, src=src, vmid=vmid,
                        heartbeat_opt_in=args.heartbeat, heartbeat_dest=args.heartbeat_dest)
         _host_notes(root, run)
