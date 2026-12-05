@@ -398,6 +398,43 @@ class ProbeTests(unittest.TestCase):
                                     urlopen=FakeUrlopen({url: body}))
         self.assertIsNone(got["files"])
 
+    def test_commit_distance_reads_the_counts_from_a_reply_cut_at_the_cap(self):
+        # A big move's compare carries every file's patch and outgrows _MAX_BODY
+        # (55287e41...ab7beebb: 1.13 MB, 148 files).  The counts come first in
+        # the reply; the file count is lost with the cut, and says so (None).
+        url = "https://api.github.com/repos/HamSCI/sigmond/compare/55287e4...ab7beeb?per_page=1"
+        head = json.dumps({"status": "diverged", "ahead_by": 147, "behind_by": 1,
+                           "total_commits": 147, "commits": [{"commit": {"message": "x"}}],
+                           "files": [{"filename": "f%d" % i, "patch": "+" * 9000}
+                                     for i in range(200)]}).encode()
+        self.assertGreater(len(head), align._MAX_BODY)
+        got = align.commit_distance("HamSCI/sigmond", "55287e4", "ab7beeb",
+                                    urlopen=FakeUrlopen({url: head}))
+        self.assertEqual(got, {"ahead": 147, "behind": 1, "files": None})
+
+    def test_commit_distance_cut_reply_ignores_counts_quoted_in_a_message(self):
+        # A commit message that quotes "ahead_by": 5 arrives with escaped quotes, so
+        # it never passes for the real field.
+        url = "https://api.github.com/repos/HamSCI/sigmond/compare/a...b?per_page=1"
+        body = json.dumps({"base_commit": {"commit": {"message": 'saw "ahead_by": 5 and ahead_by: 6'}},
+                           "ahead_by": 2, "behind_by": 3,
+                           "files": [{"patch": "+" * (align._MAX_BODY + 10)}]}).encode()
+        got = align.commit_distance("HamSCI/sigmond", "a", "b", urlopen=FakeUrlopen({url: body}))
+        self.assertEqual(got, {"ahead": 2, "behind": 3, "files": None})
+
+    def test_commit_distance_cut_reply_needs_both_counts(self):
+        url = "https://api.github.com/repos/HamSCI/sigmond/compare/a...b?per_page=1"
+        body = json.dumps({"ahead_by": 2,
+                           "files": [{"patch": "+" * (align._MAX_BODY + 10)}]}).encode()
+        got = align.commit_distance("HamSCI/sigmond", "a", "b", urlopen=FakeUrlopen({url: body}))
+        self.assertIn("error", got)
+
+    def test_commit_distance_reply_without_counts_is_an_error(self):
+        url = "https://api.github.com/repos/HamSCI/sigmond/compare/a...b?per_page=1"
+        got = align.commit_distance("HamSCI/sigmond", "a", "b",
+                                    urlopen=FakeUrlopen({url: b'{"status": "ahe'}))
+        self.assertIn("error", got)
+
     def test_commit_distance_failure_is_reported_not_raised(self):
         got = align.commit_distance("HamSCI/x", "a", "b", urlopen=FakeUrlopen({}))
         self.assertIn("error", got)

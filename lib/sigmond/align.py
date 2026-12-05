@@ -47,7 +47,7 @@ def manifest_href_re(slug: str) -> "re.Pattern":
 
 RELEASES_API = releases_api(RELEASE_SLUG)
 RELEASES_WEB = releases_web(RELEASE_SLUG)
-_MAX_BODY = 1 << 20          # no reply we read is anywhere near 1 MiB
+_MAX_BODY = 1 << 20          # a compare of a big move can pass it; commit_distance copes
 
 
 class LookupError_(RuntimeError):
@@ -524,6 +524,10 @@ def github_slug(repo_url: str) -> Optional[str]:
     return f"{m.group(1)}/{m.group(2)}" if m else None
 
 
+_COMPARE_AHEAD = re.compile(rb'"ahead_by"\s*:\s*(\d+)')
+_COMPARE_BEHIND = re.compile(rb'"behind_by"\s*:\s*(\d+)')
+
+
 def commit_distance(slug: str, base: str, head: str, urlopen: Optional[Callable] = None,
                     timeout: float = 20.0) -> dict:
     # per_page=1: the compare response otherwise carries every commit and
@@ -533,9 +537,22 @@ def commit_distance(slug: str, base: str, head: str, urlopen: Optional[Callable]
     # key is missing we report "unknown", never a false zero.
     url = f"https://api.github.com/repos/{slug}/compare/{base}...{head}?per_page=1"
     try:
-        doc = json.loads(_get(url, urlopen or _default_urlopen, timeout))
-    except (LookupError_, ValueError) as exc:
+        body = _get(url, urlopen or _default_urlopen, timeout)
+    except LookupError_ as exc:
         return {"error": str(exc)}
+    try:
+        doc = json.loads(body)
+    except ValueError as exc:
+        # A big move's reply carries every file's patch and outgrows
+        # _MAX_BODY, so _get returns it cut.  GitHub sends the counts
+        # ahead of the commits and files: read them from the cut reply.
+        # A count quoted in a commit message arrives as \"ahead_by\", so
+        # the unescaped pattern skips it.  The file count went with the cut.
+        ahead = _COMPARE_AHEAD.search(body)
+        behind = _COMPARE_BEHIND.search(body)
+        if not (ahead and behind):
+            return {"error": str(exc)}
+        return {"ahead": int(ahead.group(1)), "behind": int(behind.group(1)), "files": None}
     files = len(doc["files"]) if "files" in doc and doc["files"] is not None else None
     return {"ahead": int(doc.get("ahead_by", 0)), "behind": int(doc.get("behind_by", 0)),
             "files": files}

@@ -21,6 +21,12 @@ what has run on real hardware.  A release that no station has yet installed says
   When the release list stands alone, it prints `behind by <n>` with the note that the
   move folds in the point release, and the drift report counts the move as forward.
   Any other change, or no answer from GitHub, still reads `diverged`.
+- **The dry run counts the commits of a big move.**  GitHub's compare reply carries every
+  changed file's patch, and sigmond reads at most 1 MiB of a reply.  For a big move the
+  reply ran past that, and the dry run printed `distance unknown`.  The counts come first
+  in the reply, so the dry run now reads them from what arrived and prints `files ?` for
+  the file count the cut lost.  A v3.95.7 station looking at v3.96 met this: 148 files
+  made a 1.13 MB reply.
 
 ---
 
