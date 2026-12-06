@@ -12,6 +12,12 @@ Type=oneshot
 # written by remote stations, and the SFTP user it reads from is chrooted
 # and nologin precisely so that nothing privileged touches that content.
 User=wsprdaemon
+# A station whose heartbeat writer ran under umask 077 shipped mode-600 files
+# (sftp keeps the mode) and every ingest pass failed on them, 2026-12-05 03:28Z
+# to 12-06 22:00Z.  Writers chmod 0644 since then; stations on an older sigmond
+# still send 600 until they update, so grant g+r first.  '+' = root for this
+# line only: it changes modes and reads no content.
+ExecStartPre=+/usr/bin/find /srv/hamsci-hb/incoming -maxdepth 1 -type f -name *.json ! -perm -g=r -exec chmod g+r {} +
 ExecStart=/usr/bin/python3 /opt/hamsci-fleetboard/ingest.py
 
 # The drop is the only thing it needs to mutate besides its own database.

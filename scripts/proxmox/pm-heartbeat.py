@@ -942,6 +942,9 @@ def write_tick(envelope: dict, spool_dir) -> Path:
             json.dump(envelope, fh, sort_keys=True)
             fh.write("\n")
             fh.flush()
+            # 0644 whatever the umask: sftp carries this mode to WD30, whose
+            # ingest reads it as another user (2026-12-05 mode-600 outage).
+            os.fchmod(fh.fileno(), 0o644)
             os.fsync(fh.fileno())
         os.replace(tmp, final)
     except Exception:
