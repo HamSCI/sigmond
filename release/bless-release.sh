@@ -1291,8 +1291,19 @@ note_hard(){ # note_hard <label> <newline-separated "N:..." grep -n output>
 # possible -- exactly like every other hard-abort case.
 note_hard "an IPv4 address" \
     "$(grep -nE '[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}' "$NOTES" || true)"
+# Site notation, callsign@grid (AC0G@EM38, AC0G/B1A@EM38ww; docs/GLOSSARY.md),
+# names a public callsign and a public grid square, no account and no host.
+# v3.96's first --apply refused on it (commit 95dec26's subject).  _no_sites
+# blanks that one shape before the user@host scan: an upper-case callsign, a
+# 4- or 6-character Maidenhead square, and no host part after it, so
+# AC0G@EM38.lan, root@EM38 and a user@host beside a site still refuse.  sed
+# keeps every line, so the line numbers stay those of the scanned file.  It
+# loops, since two sites one space apart share that space as their boundary.
+_no_sites(){ # _no_sites <file>
+    sed -E -e ':a' -e 's#(^|[^A-Za-z0-9._%+-])[A-Z0-9]{1,3}[0-9][A-Z]{1,4}(/[A-Z0-9]+)?@[A-R]{2}[0-9]{2}([a-x]{2})?([.]?)([^A-Za-z0-9.-]|$)#\1\5#' -e 'ta' "$1"
+}
 note_hard "a user@host reference" \
-    "$(grep -nE '[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+' "$NOTES" || true)"
+    "$(_no_sites "$NOTES" | grep -nE '[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+' || true)"
 
 # The same two shapes over the exact bytes of <stem>.CHANGELOG.md, which the
 # publish targets receive: its heading line appears nowhere in $NOTES.  Body
@@ -1309,7 +1320,7 @@ _pub_hard(){ # _pub_hard <label> <grep -n output>
 _pub_hard "an IPv4 address" \
     "$(grep -nE '[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}' "$CL_PUB" || true)"
 _pub_hard "a user@host reference" \
-    "$(grep -nE '[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+' "$CL_PUB" || true)"
+    "$(_no_sites "$CL_PUB" | grep -nE '[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+' || true)"
 
 if [ ${#HARD_LINE_LABELS[@]} -gt 0 ] || [ ${#PUB_HARD_LABELS[@]} -gt 0 ]; then
     say "FATAL: the release notes or $(basename "$CL_PUB") contain a hard-stop leak shape -- refusing to publish. No confirmation can override this. Line-by-line remedy:"

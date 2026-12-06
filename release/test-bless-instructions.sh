@@ -865,6 +865,28 @@ g8ok; SC_CL="$(cl_doc "$(cl_sec v3.70)
 chk   "user@host: the bless exits 1"   "$RC" "1"
 has   "user@host: matched as such"     "$OUT" "a user@host reference"
 chk   "user@host: no Release created"  "$(grep -c 'release create' "$T/cl_leakat/calls")" "0"
+# Site notation, callsign@grid (docs/GLOSSARY.md), is public and no address:
+# v3.96's first --apply refused on commit 95dec26's subject "(AC0G@EM38)".
+# The exemption covers that one shape; a host behind it still refuses.
+g8ok; SC_CL="$(cl_doc "$(cl_sec v3.70)
+- A site is a callsign and a grid (AC0G@EM38); AC0G/B1A@EM38ww W2NAF@FN20 too.")"; mkscene cl_site
+# The FLAGGED tier still asks for a reading (AC0G/B1A looks like a path);
+# that tier takes the deliberate phrase, the hard stop took nothing.
+run_bless cl_site 1 "I reviewed 1 flagged lines, publish v3.70"
+chk   "callsign@grid: the bless exits 0"     "$RC" "0"
+lacks "callsign@grid: no leak reported"      "$OUT" "hard-stop leak shape"
+chk   "callsign@grid: the Release is created" "$(grep -c 'release create' "$T/cl_site/calls")" "1"
+g8ok; SC_CL="$(cl_doc "$(cl_sec v3.70)
+- Site AC0G@EM38, reached as ops@station.")"; mkscene cl_sitemix; run_bless cl_sitemix 1
+chk   "callsign@grid beside user@host: the bless exits 1" "$RC" "1"
+has   "callsign@grid beside user@host: matched"           "$OUT" "a user@host reference"
+g8ok; SC_CL="$(cl_doc "$(cl_sec v3.70)
+- Reach it at AC0G@EM38.lan for now.")"; mkscene cl_sitehost; run_bless cl_sitehost 1
+chk   "callsign@grid with a domain: the bless exits 1"   "$RC" "1"
+has   "callsign@grid with a domain: matched"             "$OUT" "a user@host reference"
+g8ok; SC_CL="$(cl_doc "$(cl_sec v3.70)
+- Log in as root@EM38 first.")"; mkscene cl_sitelower; run_bless cl_sitelower 1
+chk   "lowercase user before a grid-shaped host: the bless exits 1" "$RC" "1"
 # The leak check must not fire when the dry run passes: gate 8 itself does not scan.
 g8ok; SC_CL="$(cl_doc "$(cl_sec v3.70)
 - Uploads now go to 192.168.1.14 first.")"; mkscene cl_leakdry; run_bless cl_leakdry 0
