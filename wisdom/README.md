@@ -35,3 +35,4 @@ Entries:
 - `wisdomf-amd-ryzen-7-6800u` — AMD Ryzen 7 6800U (G3ZIL, bare metal, 2026-11-19)
 - `wisdomf-amd-ryzen-7-8745hs-w-radeon-780m-graphics` — AMD Ryzen 7 8745HS (W0WWV, bare metal, 2026-11-23; FFTW 3.3.11 avx512 format, so only hosts whose radiod links a 3.3.11 avx512 libfftw3f can use it)
 - `wisdomf-intel-core-i5-6500t-2-50ghz` — Intel Core i5-6500T (AI6VN-2, 3-vCPU Proxmox VM, 2026-11-25; FFTW 3.3.10 Debian 13, full fresh plan incl. rof3240000, ~3 h)
+- `wisdomf-amd-ryzen-5-5500u` — AMD Ryzen 5 5500U (N6GN4, bare metal, 2026-12-07; FFTW 3.3.10 Ubuntu 24.04, full fresh plan incl. rof3240000 on radiod's isolated core at 3.2 GHz with radiod and clients stopped, 162 profiles, ~3 h 14 m)
