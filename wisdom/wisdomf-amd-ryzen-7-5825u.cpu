@@ -1,7 +1,7 @@
 model=AMD Ryzen 7 5825U with Radeon Graphics
 l3_bytes=16777216
 l3_ways=16
-radiod_l3_bytes=10485760
+radiod_l3_bytes=unknown-from-bundle (reference machine had 10485760; a bundle never blocks on placement)
 samprate=129600000
 codelets=206
 bytes=33476
