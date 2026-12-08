@@ -1,6 +1,6 @@
 # sigmond release list -- written by `smd admin release-list --write`, reviewed, committed.
 # The tag vN on HamSCI/sigmond names sigmond's own commit; sigmond has no row here.
-version = "v3.96"
+version = "v3.96.1"
 
 [components]
 callhash = "5e0d2436163e2f10006f5abd2be982bf9cda3584"
@@ -14,7 +14,7 @@ hamsci-physics = "8045845607d7d7dbae06e6e20ef3e36eac871310"
 hf-tec = "dc3b4932ca249f0b0974950b1419525bd99930f9"
 hf-timestd = "f1e648816037c382b061ad7544f9b72ef06a364b"
 hfdl-recorder = "25b16cec8d5f5b765451ebd6f206acfd92bbfefd"
-hs-uploader = "4f9c23e644a8c6333f081a209084aa798399dc80"
+hs-uploader = "f33ff055afddc115ddd9aec1c1a9ef95619509f6"
 igmp-querier = "9cbe6bc4226c2db14369f6ab905bfc0a0beafad6"
 ka9q-python = "cea5e2b83159852f44463107baf74c4de1b0510b"
 ka9q-radio = "aa52698cd1a8718f6adae4da4e4f96ca74eb4147"
@@ -29,4 +29,4 @@ station-web = "7493ad619eb6e884de826854add840b8c83b29b8"
 superdarn-sounder = "3d20aef0b23ea107ac3296dc6653b9400328c605"
 ubersdr_wsprd = "668cfd2167e7b99921458c13b7244cb12c4425da"
 wsjtx = "ccdfaf3c1c109010d15399674ce278167cfde848"
-wspr-recorder = "cf9cfaa95b67f14c146fcc6b21d09d62a47bc9c4"
+wspr-recorder = "045a73f9c6e5425ec20ab573a1e806aa14b4072a"
