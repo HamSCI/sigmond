@@ -30,6 +30,48 @@ what has run on real hardware.  A release that no station has yet installed says
 
 ---
 
+## sigmond v3.96.1 — a point release of v3.96
+
+Follows v3.96: its pins stay, and two move.  No new image; a station takes it
+with `smd align`.
+
+### WSPR keeps the first cycle after a start
+
+- **wspr-recorder cf9cfaa → 045a73f.**  When wspr-recorder starts, or lines a
+  band up again after a stream break, it picks the first two-minute cycle to
+  record from the band's anchor sample.  It rounded that time up to the next
+  even minute.  radiod's mapping reads the anchor a few milliseconds either
+  side of the minute it was meant to start, so on about half the bands the
+  anchor read 1 ms or more past the minute and the band skipped that cycle,
+  with no log line.  Every start and every re-sync lost it.  On WB7ABP
+  (2026-12-08) all 17 bands lined up at 01:46:00Z, and only 2 wrote the 01:46
+  cycle.
+- Now a cycle that began up to `WSPR_FIRST_SLOT_TOL_SEC` (1.0 s) before the
+  anchor counts, and its window starts at the anchor.  A cycle further back is
+  still skipped.
+- The move also brings d25d01e, which can decode WSPR-15 (W15) on 2200 m for
+  G3ZIL (sigmond#118).  No station runs W15 until its config names the mode.
+
+### hs-uploader knows WSPR-15
+
+- **hs-uploader 4f9c23e → f33ff05.**  hs-uploader learns the W15 mode (900 s,
+  code 15 on wsprnet and wsprdaemon), so a W15 spot from wspr-recorder uploads.
+  It changes nothing for any other mode.
+
+### How it was proven
+
+wspr-recorder at 045a73f, with callhash, hamsci-dsp and ka9q-python at their
+v3.96 pins: 922 passed, 1 failed.  The failure,
+`test_contract.py::TimingAuthorityAppliedFromRuntimeState::test_fresh_state_file_is_reported_verbatim`,
+fails the same way at cf9cfaa, the v3.96 pin, on the devbox.  The new
+`tests/test_first_slot_jitter.py` holds anchors from 3 ms early to 0.2 s late
+to the first even minute; the three late ones failed before the fix.
+hs-uploader at f33ff05: 1310 passed, 5 skipped.  sigmond's own commit does not
+change.  No station has run this candidate yet.  The canary line on the
+Release page will record the stations.
+
+---
+
 ## sigmond v3.96 — blessed 2026-12-06
 
 ### Units that change owners
