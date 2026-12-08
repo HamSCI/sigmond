@@ -1526,11 +1526,31 @@ def _inprocess_pairs(topology, pipelines: list) -> set:
     return inprocess_senders(topology)
 
 
+def _radiod_only(role: Optional[str]) -> bool:
+    """True on a radiod-only host (``role`` None reads the role file)."""
+    from . import station_role
+    if role is None:
+        role = station_role.role()
+    return role == station_role.RADIOD_ONLY
+
+
+def manifest_call(coord: Coordination, *, role: Optional[str] = None
+                  ) -> Optional[str]:
+    """hs-uploader's ``[identity] call``: the reporter call on a station
+    that decodes; the station designator on a radiod-only host, which
+    speaks for no receiver and uploads only its own report."""
+    if _radiod_only(role):
+        from .coordination import station_designator
+        return station_designator(coord)
+    return reporter_call(coord)
+
+
 def generate(topology: Optional[Topology] = None,
              coord: Optional[Coordination] = None,
              *, supports_discard=None,
              store_version: Optional[int] = None,
-             features: Optional[frozenset] = None) -> str:
+             features: Optional[frozenset] = None,
+             role: Optional[str] = None) -> str:
     """Full pipeline: collect declarations + identity, render the manifest.
 
     ``store_version`` is the installed hs-uploader's store schema
@@ -1546,10 +1566,15 @@ def generate(topology: Optional[Topology] = None,
     ships nothing.  The heartbeat never obeys the policy."""
     topology = topology or load_topology()
     coord = coord or load_coordination()
-    call = reporter_call(coord)
+    radiod_only = _radiod_only(role)
+    call = manifest_call(coord, role=role)
     reason = f": {coord.uploads.reason}" if coord.uploads.reason else ""
     mode = effective_mode(coord, supports_discard=supports_discard)
-    if mode in ("upload", "discard"):
+    if radiod_only:
+        # A radiod-only host runs no client: its manifest holds sigmond's
+        # own pipelines (heartbeat, report) and nothing else.
+        pipelines = []
+    elif mode in ("upload", "discard"):
         # Only a render of client pipelines needs the store version; a
         # hold renders the heartbeat alone, so a failed probe cannot
         # block it (ruling 9).
@@ -1568,7 +1593,7 @@ def generate(topology: Optional[Topology] = None,
         pipelines = drop_server_delivered_pipelines(
             pipelines, _server_delivered(topology, pipelines),
             store_version=store_version)
-    if mode == "upload":
+    if mode == "upload" or radiod_only:
         pass
     elif mode == "discard":
         pipelines = [dict(p, discard=True) for p in pipelines]
@@ -1635,7 +1660,8 @@ def generate_forms(topology: Optional[Topology] = None,
                    coord: Optional[Coordination] = None,
                    *, features: Optional[frozenset], marker_stands: bool,
                    supports_discard=None,
-                   store_version: Optional[int] = None) -> RenderResult:
+                   store_version: Optional[int] = None,
+                   role: Optional[str] = None) -> RenderResult:
     """Render the manifest in the form the daemon reads (spec §7.4).
 
     With ``gate`` among `features` and the marker standing: every client
@@ -1657,10 +1683,16 @@ def generate_forms(topology: Optional[Topology] = None,
         return RenderResult(
             generate(topology=topology, coord=coord,
                      supports_discard=supports_discard,
-                     store_version=store_version, features=features),
+                     store_version=store_version, features=features,
+                     role=role),
             None)
     topology = topology or load_topology()
     coord = coord or load_coordination()
+    if _radiod_only(role):
+        return RenderResult(
+            render_manifest([], build_identity(coord, manifest_call(coord, role=role)),
+                            banner=_GATE_BANNER),
+            sigmond_pipeline_file(coord, features))
     if store_version is None:
         store_version = hs_uploader_store_version()
         if store_version is None:

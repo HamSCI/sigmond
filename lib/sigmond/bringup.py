@@ -34,6 +34,19 @@ CLIENT_STAGGER_S = 20
 # of the trade.
 RX888_FIRSTBOOT_WAIT_S = 240
 
+
+# The shared sink, group-writable for every writer (sigmond#42).  Bring-up
+# runs it before any install; `smd align` runs it on a radiod-only host
+# before hs-uploader's install.sh, which then names this file in its
+# /etc/hs-uploader/sink.toml.  Idempotent; repairs a raced file too.
+SINK_PROVISION_ARGV = ['bash', '-c',
+                       'install -d -m 2775 -o root -g sigmond /var/lib/sigmond'
+                       ' && { [ -f /var/lib/sigmond/sink.db ] || '
+                       'install -m 664 -o root -g sigmond /dev/null '
+                       '/var/lib/sigmond/sink.db; }'
+                       ' && chgrp sigmond /var/lib/sigmond/sink.db'
+                       ' && chmod 664 /var/lib/sigmond/sink.db']
+
 STAGE1 = 'Stage 1 — radiod + host tuning'
 STAGE2 = 'Stage 2 — hf-timestd (timing authority)'
 STAGE3A = 'Stage 3a — radiod-bound clients'
@@ -347,13 +360,7 @@ def build_plan(profile, *, local_radiod: bool,
     if not radiod_only:
         steps.append(Step(STAGE1, 'provision shared sink.db (group-writable, '
                                   'pre-empts writer race — sigmond#42)', 'tune',
-                          argv=['bash', '-c',
-                                'install -d -m 2775 -o root -g sigmond /var/lib/sigmond'
-                                ' && { [ -f /var/lib/sigmond/sink.db ] || '
-                                'install -m 664 -o root -g sigmond /dev/null '
-                                '/var/lib/sigmond/sink.db; }'
-                                ' && chgrp sigmond /var/lib/sigmond/sink.db'
-                                ' && chmod 664 /var/lib/sigmond/sink.db']))
+                          argv=SINK_PROVISION_ARGV))
 
     activated: list = []    # components this plan enables (start-eligible)
     deferred: list = []     # radio half installed --no-enable (no SDR)

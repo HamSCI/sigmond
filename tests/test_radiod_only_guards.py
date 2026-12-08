@@ -1,4 +1,4 @@
-"""A radiod-only host refuses clients, uploads and the loopback multicast route;
+"""A radiod-only host refuses clients, client uploads and the loopback multicast route;
 a decoder host with a remote radiod drops that route."""
 import importlib.util
 import os
@@ -106,7 +106,13 @@ def test_enable_after_install_refuses_on_radiod_only(smd, radiod_only):
     assert not _enabled(smd, "wspr-recorder")
 
 
-def test_apply_skips_uploader_manifest_on_radiod_only(smd, radiod_only):
+def test_apply_skips_uploader_manifest_on_radiod_only_opted_out(
+        smd, radiod_only, monkeypatch):
+    # 2026-12-08 B6: a radiod-only host ships its own report; only a station
+    # that opted out of the fleet skips the manifest.
+    from sigmond.coordination import Coordination, Fleet
+    monkeypatch.setattr("sigmond.coordination.load_coordination",
+                        lambda *a, **k: Coordination(fleet=Fleet(participate=False)))
     with mock.patch.object(smd, "_apply_uploader_manifest") as m:
         assert smd._apply_uploads_step(dry_run=False) is True
     m.assert_not_called()

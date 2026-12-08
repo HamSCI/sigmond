@@ -11577,7 +11577,9 @@ def cmd_align(args) -> int:
     if getattr(args, 'verify', False):
         return _align_verify(args)
     if getattr(args, 'apply', False):
+        _align_station_sink()
         rc = _align_apply(args)
+        _align_station_uploader()
         _align_refresh_drift(args)
         return rc
     from sigmond import align
@@ -17141,18 +17143,74 @@ def _ensure_usbfs_memory(dry_run: bool = False) -> bool:
     return changed
 
 
+def _station_participates() -> bool:
+    """coordination.toml ``[fleet] participate`` (default true); an
+    unreadable file reads true, as an absent one does."""
+    try:
+        from sigmond import coordination
+        return bool(coordination.load_coordination().fleet.participate)
+    except Exception:  # noqa: BLE001
+        return True
+
+
 def _apply_uploads_step(dry_run: bool) -> bool:
     """The uploads step of `smd apply`; True when skipped or successful.
 
-    A radiod-only host has no decoder and so nothing to upload; it must not
-    gain an enabled hs-uploader.
+    A radiod-only host has no decoder, so no client data to upload, but it
+    reports for itself: its manifest holds sigmond's own pipelines only
+    (uploader_manifest.generate).  A station that opted out of the fleet
+    ([fleet] participate = false) has nothing to ship there.
     """
     if dry_run or not _HAS_SIGMOND_LIB:
         return True
     if station_role.role(station_role.ROLE_PATH) == station_role.RADIOD_ONLY:
-        _info('uploads: radiod-only host — nothing to upload')
-        return True
+        if not _station_participates():
+            _info('uploads: radiod-only host, [fleet] participate = false — '
+                  'nothing to upload')
+            return True
+        _info('uploads: radiod-only host — the station report only')
     return bool(_apply_uploader_manifest())
+
+
+def _align_station_sink() -> None:
+    """Before `smd align --apply` on a radiod-only host that lacks
+    hs-uploader: provision the shared sink (bringup.SINK_PROVISION_ARGV) so
+    hs-uploader's install.sh names it in /etc/hs-uploader/sink.toml and
+    both the report's writer (root) and the daemon (group sigmond) can use
+    it.  Best effort: a failure says one line."""
+    if (os.geteuid() != 0 or not _is_radiod_only_host()
+            or not _station_participates()):
+        return
+    from sigmond.uploader_manifest import hs_uploader_installed
+    if hs_uploader_installed():
+        return
+    from sigmond.bringup import SINK_PROVISION_ARGV
+    try:
+        r = subprocess.run(SINK_PROVISION_ARGV, check=False)
+        rc = r.returncode
+    except OSError as exc:
+        rc = str(exc)
+    if rc:
+        _warn(f'station report: could not provision the shared sink ({rc}); '
+              'the report stays in drift.json until it exists')
+
+
+def _align_station_uploader() -> None:
+    """After `smd align --apply` on a radiod-only host: write the uploader
+    manifest (sigmond's pipelines only) and enable hs-uploader, so the
+    station's report leaves it.  A full station's manifest stays `smd
+    apply`'s job.  Best effort."""
+    if not _is_radiod_only_host() or not _station_participates():
+        return
+    try:
+        from sigmond.uploader_manifest import hs_uploader_installed
+        if not hs_uploader_installed():
+            _info('station report: hs-uploader not installed; the report '
+                  'stays in drift.json')
+            return
+        _apply_uploader_manifest()
+    except Exception as exc:  # noqa: BLE001
+        _warn(f'station report: uploader manifest skipped ({exc})')
 
 
 def _apply_uploader_manifest() -> bool:
