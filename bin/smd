@@ -11288,11 +11288,13 @@ def _align_missing_notes(plan, args) -> tuple:
     except Exception:          # an unreadable topology enables nothing
         enabled = set()
     flag = bool(getattr(args, 'install_missing', False))
+    participate = _station_participates()
     out, skip = [], set()
     for it in plan:
         if it.status == 'missing':
             install, why = align.missing_decision(it.component, enabled=enabled,
-                                                  install_missing=flag)
+                                                  install_missing=flag,
+                                                  participate=participate)
             if not install:
                 skip.add(it.component)
             it = dataclasses.replace(it, note=why)
@@ -17165,9 +17167,12 @@ def _apply_uploads_step(dry_run: bool) -> bool:
         return True
     if station_role.role(station_role.ROLE_PATH) == station_role.RADIOD_ONLY:
         if not _station_participates():
+            # Rewrite, never skip: a manifest rendered before the opt-out
+            # would keep shipping the report.  The render now holds no
+            # sigmond pipeline; the daemon is left as it is, not enabled.
             _info('uploads: radiod-only host, [fleet] participate = false — '
-                  'nothing to upload')
-            return True
+                  'rewriting the manifest without the station report')
+            return bool(_apply_uploader_manifest(enable=False))
         _info('uploads: radiod-only host — the station report only')
     return bool(_apply_uploader_manifest())
 
@@ -17196,20 +17201,26 @@ def _align_station_uploader() -> None:
     manifest (sigmond's pipelines only) and enable hs-uploader, so the
     station's report leaves it.  A full station's manifest stays `smd
     apply`'s job.  Best effort."""
-    if not _is_radiod_only_host() or not _station_participates():
+    if not _is_radiod_only_host():
         return
+    participate = _station_participates()
     try:
         from sigmond.uploader_manifest import hs_uploader_installed
         if not hs_uploader_installed():
-            _info('station report: hs-uploader not installed; the report '
-                  'stays in drift.json')
+            if participate:
+                _info('station report: hs-uploader not installed; the report '
+                      'stays in drift.json')
             return
-        _apply_uploader_manifest()
+        # Opted out: rewrite so an older manifest stops shipping the report.
+        if participate:
+            _apply_uploader_manifest()
+        else:
+            _apply_uploader_manifest(enable=False)
     except Exception as exc:  # noqa: BLE001
         _warn(f'station report: uploader manifest skipped ({exc})')
 
 
-def _apply_uploader_manifest() -> bool:
+def _apply_uploader_manifest(enable: bool = True) -> bool:
     """`smd apply`'s uploader manifest step (`--write --enable`).  Returns
     False, after saying so, when the step exits non-zero: a failed probe
     or migrate keeps the old manifest beside the old keys (tasks/spec-key-
@@ -17231,7 +17242,7 @@ def _apply_uploader_manifest() -> bool:
 
         class _A:  # minimal args shim: write + enable/refresh
             write = True
-            enable = True
+        _A.enable = enable
         rc = cmd_uploader_manifest(_A())
     except Exception as exc:
         _warn(f'uploader manifest: skipped ({exc})')
@@ -36063,7 +36074,7 @@ def _build_parser() -> argparse.ArgumentParser:
                                    'the fleet')
     p.add_argument('--designator', metavar='NAME',
                    help='the name this sigmond install reports under (letters, '
-                        'digits, - and _); empty string clears it so it is '
+                        'digits and -); empty string clears it so it is '
                         'derived again')
     p.add_argument('--participate', choices=['on', 'off'],
                    help='[fleet] participate: off keeps the station report on '

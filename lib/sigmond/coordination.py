@@ -400,14 +400,17 @@ def parse_coordination(raw: dict, source_path: Optional[Path] = None) -> Coordin
 # The station designator
 # ---------------------------------------------------------------------------
 
-DESIGNATOR_RE = re.compile(r'[A-Z0-9][A-Z0-9_-]{0,31}')
+# No '_': the server reads a site name KFS_EM38 as call KFS + grid EM38
+# when the row's rx_grid is empty, and rejects every row.
+DESIGNATOR_RE = re.compile(r'[A-Z0-9][A-Z0-9-]{0,31}')
 
 
 def normalize_designator(name: str) -> str:
-    """``name`` upper-cased, with every character outside [A-Z0-9_-] (a
-    ``/`` or ``=`` above all: the server splits a callsign there) as ``-``."""
+    """``name`` upper-cased, with every character outside [A-Z0-9-] as
+    ``-``: a ``/`` or ``=`` (the server splits a callsign there) and a
+    ``_`` (it splits a call from a grid there)."""
     s = (name or '').strip().upper()
-    return re.sub(r'[^A-Z0-9_-]', '-', s)
+    return re.sub(r'[^A-Z0-9-]', '-', s)
 
 
 def station_designator(coord: Optional['Coordination'], *,

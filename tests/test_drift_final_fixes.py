@@ -81,7 +81,12 @@ def tree(tmp_path, monkeypatch):
     mid.write_text("0123456789abcdef0123456789abcdef\n")
     monkeypatch.setattr(publish, "DRIFT_JSON", drift_json)
     monkeypatch.setattr(publish, "MACHINE_ID", mid)
-    monkeypatch.setattr(publish, "make_writer", lambda: writer)
+    monkeypatch.setattr(publish, "make_writer", lambda **kw: writer)
+    # The installed manifest accepts schema 2 (publish.row_schema).
+    _man = tmp_path / "pipelines.toml"
+    _man.write_text('[[pipeline]]\nname = "d"\n[pipeline.source]\n'
+                    'table = "station_drift"\naccepted_schema_versions = [1, 2]\n')
+    monkeypatch.setattr(publish, "manifest_files", lambda: [_man])
     monkeypatch.setattr("sigmond.site_profile.SITE_PROFILE_PATH",
                         tmp_path / "no-site-profile.toml")
     monkeypatch.setattr(

@@ -1220,7 +1220,7 @@ def cmd_config_station(args) -> int:
         designator = designator.strip().upper()
         if designator and not DESIGNATOR_RE.fullmatch(designator):
             err(f'config station: {designator!r} is not a usable designator '
-                f'(letters, digits, - and _, at most 32, no / or =); '
+                f'(letters, digits and -, at most 32; no _, / or =); '
                 f'nothing written')
             return 1
     part = None if participate is None else (participate == 'on')

@@ -69,7 +69,12 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setattr(publish, "MACHINE_ID", mid)
     monkeypatch.setattr("sigmond.site_profile.SITE_PROFILE_PATH",
                         tmp_path / "no-site-profile.toml")
-    monkeypatch.setattr(publish, "make_writer", lambda: w)
+    monkeypatch.setattr(publish, "make_writer", lambda **kw: w)
+    # The installed manifest accepts schema 2 (publish.row_schema).
+    _man = tmp_path / "pipelines.toml"
+    _man.write_text('[[pipeline]]\nname = "d"\n[pipeline.source]\n'
+                    'table = "station_drift"\naccepted_schema_versions = [1, 2]\n')
+    monkeypatch.setattr(publish, "manifest_files", lambda: [_man])
     monkeypatch.setattr("sigmond.coordination.load_coordination",
                         lambda *a, **k: _coord())
     monkeypatch.setattr("sigmond.receivers.load_receivers", lambda *a, **k: [])

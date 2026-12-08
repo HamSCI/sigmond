@@ -390,7 +390,8 @@ NEVER_IMPLICIT = ("sigmond-rac",)
 ALWAYS_INSTALL = ("hs-uploader",)
 
 
-def missing_decision(name: str, *, enabled, install_missing: bool) -> tuple:
+def missing_decision(name: str, *, enabled, install_missing: bool,
+                     participate: bool = True) -> tuple:
     """(install, reason) for a release component with no checkout here.
 
     `smd align --apply` used to install every such component: on KJ6MKI
@@ -401,7 +402,9 @@ def missing_decision(name: str, *, enabled, install_missing: bool) -> tuple:
     asks with --install-missing (sigmond-rac excepted)."""
     if name in set(enabled or ()):
         return True, "would install (enabled in topology, not on this station)"
-    if name in ALWAYS_INSTALL:
+    # Only for a station in the fleet: one that opted out ([fleet]
+    # participate = false) ships no report, so needs no hs-uploader for it.
+    if name in ALWAYS_INSTALL and participate:
         return True, ("would install (not on this station; every station "
                       "carries its own report through it)")
     if name in NEVER_IMPLICIT:

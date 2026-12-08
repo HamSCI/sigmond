@@ -57,14 +57,19 @@ def test_rx888_bootloader_and_slow_and_absent(tmp_path):
     _usb(tmp_path, "2-2", idVendor="04b4", idProduct="00f1", busnum="2",
          serial="S2", speed="480")
     out = ins.rx888_entries(sysfs_root=tmp_path,
-                            radiod_serials={"a": "S2", "b": "GONE"})
+                            radiod_serials={"a": "S2", "b": "GONE",
+                                            "c": "ALSO"})
     _shape(out)
     by = {(e["serial"], e["state"]) for e in out}
     assert ("", "bootloader") in by
     assert ("S2", "fault") in by
-    assert ("GONE", "absent") in by
+    # The bootloader card stands for the first missing serial; the other
+    # serial reads absent.
+    assert ("ALSO", "absent") in by and ("GONE", "absent") not in by
+    boot = next(e for e in out if e["state"] == "bootloader")
+    assert boot["detail"]["radiod"] == "b"
     absent = next(e for e in out if e["state"] == "absent")
-    assert absent["detail"]["radiod"] == "b"
+    assert absent["detail"]["radiod"] == "c"
 
 
 def test_rx888_ignores_other_usb_devices(tmp_path):

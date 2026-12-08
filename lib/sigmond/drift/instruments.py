@@ -87,7 +87,7 @@ def rx888_entries(*, sysfs_root: Path = SYSFS_USB,
     serials = {str(k): str(v or "").strip().upper()
                for k, v in (radiod_serials or {}).items()}
     by_serial = {s: inst for inst, s in serials.items() if s}
-    out, seen = [], set()
+    out, seen, boot = [], set(), []
     for _name, rd in _usb_devices(sysfs_root):
         if rd("idVendor").lower() != _RX888_VID or not rd("busnum"):
             continue
@@ -101,7 +101,9 @@ def rx888_entries(*, sysfs_root: Path = SYSFS_USB,
         if fw:
             detail["firmware"] = fw
         if pid == _RX888_BOOTLOADER:
-            out.append(entry("rx888", model, "bootloader", "", detail))
+            e = entry("rx888", model, "bootloader", "", detail)
+            out.append(e)
+            boot.append(e)
             continue
         serial = rd("serial").upper()
         seen.add(serial)
@@ -113,8 +115,14 @@ def rx888_entries(*, sysfs_root: Path = SYSFS_USB,
             slow = False
         out.append(entry("rx888", model, "fault" if slow else "ok", serial,
                          detail))
+    # A card in the bootloader shows no serial, so the conf serial it holds
+    # reads as off the bus: let each bootloader card stand for one such
+    # serial rather than count one card twice.
     for inst, serial in sorted(serials.items()):
         if serial and serial not in seen:
+            if boot:
+                boot.pop(0)["detail"]["radiod"] = inst
+                continue
             out.append(entry("rx888", "RX888", "absent", serial,
                              {"radiod": inst}))
     return out

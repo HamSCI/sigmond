@@ -113,9 +113,11 @@ def test_apply_skips_uploader_manifest_on_radiod_only_opted_out(
     from sigmond.coordination import Coordination, Fleet
     monkeypatch.setattr("sigmond.coordination.load_coordination",
                         lambda *a, **k: Coordination(fleet=Fleet(participate=False)))
-    with mock.patch.object(smd, "_apply_uploader_manifest") as m:
+    # Rewritten without the report (review L6), the daemon not enabled.
+    with mock.patch.object(smd, "_apply_uploader_manifest",
+                           return_value=True) as m:
         assert smd._apply_uploads_step(dry_run=False) is True
-    m.assert_not_called()
+    m.assert_called_once_with(enable=False)
 
 
 def test_apply_runs_uploader_manifest_on_full_host(smd, full_role):

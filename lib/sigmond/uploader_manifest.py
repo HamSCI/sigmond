@@ -1022,6 +1022,9 @@ def heartbeat_pipeline(coord: Coordination) -> Optional[dict]:
     hb = coord.heartbeat
     if not hb.enabled:
         return None
+    # [fleet] participate = false stops the heartbeat too: a station that
+    # opts out of the fleet forgoes fleet support (design 2026-12-06 item 4),
+    # and the heartbeat is that support's channel.
     if not _participates(coord):
         return None
     missing = [k for k, v in (("station", hb.station), ("host", hb.host))
