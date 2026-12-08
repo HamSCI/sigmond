@@ -121,7 +121,7 @@ def test_report_inserts_one_sink_row(env):
     assert row["reporter_id"] == "AC0G-B4"
     assert (row["release"], row["baseline"]) == ("v3.93", "blessed")
     assert (row["n_fault"], row["n_drift"], row["n_accepted"]) == (1, 1, 1)
-    assert row["schema_version"] == 1
+    assert row["schema_version"] == 2
     assert json.loads(row["counts_json"]) == {
         "unit": {"fault": 1}, "source": {"drift": 1}}
     faults = json.loads(row["faults_json"])
@@ -203,7 +203,8 @@ def test_pos_source_gpsdo_when_location_check_marked_the_grid(env, tmp_path):
     rx = _pos_source(env, tmp_path, prof, _coord(lat=38.9, lon=-92.3))
     assert rx == [{"reporter_id": "AC0G-B4",
                    "radiod_id": "sigma-status.local",
-                   "grid6": "EM38uv", "pos_source": "gpsdo"}]
+                   "grid6": "EM38uv", "pos_source": "gpsdo",
+                   "instrument": ""}]
     assert publish.maidenhead(38.9, -92.3) == "EM38uv"
 
 
