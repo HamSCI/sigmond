@@ -11342,8 +11342,10 @@ def _align_drift_report(rel, plan, files, base):
     from sigmond.drift import build_report as br
     from sigmond.drift.source import baseline_of
     release, baseline = baseline_of(_align_json_file(align_apply.ALIGNED_RECORD))
+    following = {'release': rel.tag, 'candidate': bool(getattr(rel, 'candidate', False)),
+                 'components': dict(rel.components or {})}
     readers = br.station_readers(
-        plan=plan, release=release, baseline=baseline,
+        plan=plan, release=release, baseline=baseline, following=following,
         host_record=_align_json_file(
             Path('/etc/sigmond-appliance/host-aligned.json')),
         file_drift=files, manifest=dict(rel.components or {}),
@@ -11402,13 +11404,22 @@ _ALIGN_DRY_OFF = {'apply': False, 'verify': False, 'json': False,
 def _align_dry_args(args):
     """A copy of ``args`` fit for the plain dry run: the target (--release,
     --manifest), --base, --no-cost and --install-missing carry over; every
-    mode and apply-only flag is off."""
+    mode and apply-only flag is off.  With no target named, a station whose
+    aligned.json records a candidate follows that candidate's manifest."""
     import copy
     dry = copy.copy(args)
     for k, v in _ALIGN_DRY_OFF.items():
         setattr(dry, k, v)
     if hasattr(dry, '_drift_sink'):
         del dry._drift_sink
+    # A station aligned to a candidate follows that candidate: the report
+    # compares against its manifest, not the latest blessed release.
+    if not getattr(dry, 'manifest', None) and not getattr(dry, 'release', None):
+        from sigmond import align_apply
+        from sigmond.drift.source import followed_manifest
+        path = followed_manifest(_align_json_file(align_apply.ALIGNED_RECORD))
+        if path:
+            dry.manifest = path
     return dry
 
 

@@ -127,6 +127,9 @@ class Readers:
     # exceptions (Task 7)
     exceptions_path: Optional[Path] = None  # default: the module's path
     now: Optional[datetime] = None
+    # The release the plan compared against: {"release", "candidate",
+    # "components"}.  Lands on Report.following.
+    following: Optional[dict] = None
 
 
 def build(station: str, *, readers: Readers) -> Report:
@@ -197,7 +200,7 @@ def build(station: str, *, readers: Readers) -> Report:
             vm_release=r.release, vm_candidate=(r.baseline == "candidate"))),
     ]
     report = Report(station=station, release=r.release, baseline=r.baseline,
-                    items=run_collectors(collectors))
+                    items=run_collectors(collectors), following=r.following)
     now = r.now or datetime.now(timezone.utc)
     path = r.exceptions_path or drift_exceptions.DEFAULT_PATH
     excs, err = drift_exceptions.load_checked(path, now)
@@ -295,7 +298,8 @@ def station_readers(*, plan, release: Optional[str], baseline: str,
                     native_pins: Any = None,
                     pins_file: Optional[Path] = None,
                     catalog_override: Optional[Path] = None,
-                    repo_catalog: Optional[Path] = None) -> Readers:
+                    repo_catalog: Optional[Path] = None,
+                    following: Optional[dict] = None) -> Readers:
     """Readers for this station.  Everything not passed in is read lazily,
     inside the collector that needs it."""
     base = Path(base)
@@ -312,7 +316,7 @@ def station_readers(*, plan, release: Optional[str], baseline: str,
              if v is not None}
     return Readers(
         **paths,
-        plan=plan, release=release, baseline=baseline,
+        plan=plan, release=release, baseline=baseline, following=following,
         host_record=host_record, file_drift=file_drift, manifest=manifest,
         base=base, components=lambda: _checkout_names(base),
         native_pins=native_pins if native_pins is not None else {},
@@ -340,14 +344,25 @@ def render_text(report: Report) -> list:
              "candidate": f"candidate {report.release}",
              "none": "no release record"}.get(report.baseline,
                                               report.baseline)
+    fol = report.following or {}
+    if fol.get("release"):
+        target = (f"{'candidate' if fol.get('candidate') else 'blessed'} "
+                  f"{fol['release']}")
+        if target != label:
+            label = (f"{target}; this station aligned to {label}"
+                     if report.baseline != "none" else f"{target}; {label}")
     lines = [f"  drift report ({label}):"]
-    items = sorted(report.items, key=lambda i: (
-        0 if i.severity == "fault" else 1, KINDS.index(i.kind)))
+    items = report.sorted_items()
     if not items:
         lines.append("    nothing differs from the release")
     for it in items:
         lines.append(_ascii(f"    {it.severity:<5} {it.kind:<8} {it.subject}: "
                             f"{it.detail}  fix: {it.fix}"))
+    actions = report.actions()
+    if actions:
+        lines.append("  to put it right:")
+        for a in actions:
+            lines.append(_ascii(f"    {a['fix']}  ({', '.join(a['subjects'])})"))
     if report.accepted:
         lines.append("  accepted:")
         for a in report.accepted:
