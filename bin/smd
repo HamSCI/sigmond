@@ -7076,7 +7076,7 @@ _PRELOAD_MODULES = {
                          # uploader_manifest's own lazy imports
                          'sigmond.catalog', 'sigmond.component_state',
                          'sigmond.discover', 'sigmond.inprocess_senders', 'sigmond.instance',
-                         'sigmond.lifecycle',
+                         'sigmond.lifecycle', 'sigmond.station_role',
                          # ...and its merge_into checks, which read the
                          # [[receiver]] list
                          'sigmond.site_profile', 'sigmond.receivers',
