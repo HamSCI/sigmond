@@ -182,12 +182,10 @@ def test_align_provisions_the_sink_before_installing_hs_uploader(
                         lambda *a, **k: False)
     monkeypatch.setattr(smd.os, "geteuid", lambda: 0)
     calls = []
-    monkeypatch.setattr(smd.subprocess, "run",
-                        lambda argv, **kw: calls.append(argv) or
-                        mock.Mock(returncode=0))
+    monkeypatch.setattr("sigmond.bringup.provision_sink",
+                        lambda *a, **k: calls.append(1) or (True, "ok"))
     smd._align_station_sink()
-    from sigmond.bringup import SINK_PROVISION_ARGV
-    assert calls == [SINK_PROVISION_ARGV]
+    assert calls == [1]
 
 
 def test_align_sink_untouched_once_hs_uploader_is_there(smd, radiod_only,
@@ -197,14 +195,14 @@ def test_align_sink_untouched_once_hs_uploader_is_there(smd, radiod_only,
     monkeypatch.setattr("sigmond.uploader_manifest.hs_uploader_installed",
                         lambda *a, **k: True)
     monkeypatch.setattr(smd.os, "geteuid", lambda: 0)
-    with mock.patch.object(smd.subprocess, "run") as run:
+    with mock.patch("sigmond.bringup.provision_sink") as run:
         smd._align_station_sink()
     run.assert_not_called()
 
 
 def test_align_sink_needs_root(smd, radiod_only, monkeypatch):
     monkeypatch.setattr(smd.os, "geteuid", lambda: 1000)
-    with mock.patch.object(smd.subprocess, "run") as run:
+    with mock.patch("sigmond.bringup.provision_sink") as run:
         smd._align_station_sink()
     run.assert_not_called()
 

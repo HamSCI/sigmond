@@ -17184,14 +17184,10 @@ def _align_station_sink() -> None:
     from sigmond.uploader_manifest import hs_uploader_installed
     if hs_uploader_installed():
         return
-    from sigmond.bringup import SINK_PROVISION_ARGV
-    try:
-        r = subprocess.run(SINK_PROVISION_ARGV, check=False)
-        rc = r.returncode
-    except OSError as exc:
-        rc = str(exc)
-    if rc:
-        _warn(f'station report: could not provision the shared sink ({rc}); '
+    from sigmond.bringup import provision_sink
+    ok, msg = provision_sink()
+    if not ok:
+        _warn(f'station report: shared sink not provisioned: {msg}; '
               'the report stays in drift.json until it exists')
 
 

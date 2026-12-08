@@ -11,6 +11,8 @@ See docs/install-orchestration-design.md for the staged model this implements.
 """
 from __future__ import annotations
 
+import os
+import stat
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -39,13 +41,83 @@ RX888_FIRSTBOOT_WAIT_S = 240
 # runs it before any install; `smd align` runs it on a radiod-only host
 # before hs-uploader's install.sh, which then names this file in its
 # /etc/hs-uploader/sink.toml.  Idempotent; repairs a raced file too.
-SINK_PROVISION_ARGV = ['bash', '-c',
-                       'install -d -m 2775 -o root -g sigmond /var/lib/sigmond'
-                       ' && { [ -f /var/lib/sigmond/sink.db ] || '
-                       'install -m 664 -o root -g sigmond /dev/null '
-                       '/var/lib/sigmond/sink.db; }'
-                       ' && chgrp sigmond /var/lib/sigmond/sink.db'
-                       ' && chmod 664 /var/lib/sigmond/sink.db']
+SINK_PATH = Path('/var/lib/sigmond/sink.db')
+
+
+def provision_sink(path: Path = SINK_PATH, *, group: str = 'sigmond',
+                   gid: Optional[int] = None,
+                   fchown=os.fchown) -> tuple:
+    """Make ``path`` a 0664 root:<group> regular file in a 2775
+    root:<group> directory.  Returns (ok, message); never raises.
+
+    The directory is group-writable, so a group member can plant a symlink
+    or hard link where sink.db belongs; a chgrp/chmod by path would then
+    hand its target (/etc/shadow) to the group.  So: the directory is
+    opened O_NOFOLLOW, the file O_NOFOLLOW relative to it (O_CREAT|O_EXCL
+    when absent), and only a regular file with one link is changed,
+    through its descriptor.  No sticky bit: sink writers of different
+    users delete one another's SQLite journals there."""
+    import grp
+    path = Path(path)
+    if gid is None:
+        try:
+            gid = grp.getgrnam(group).gr_gid
+        except KeyError:
+            return False, f'no group {group!r}; {path} not provisioned'
+    d = path.parent
+    try:
+        d.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            os.mkdir(d, 0o2775)
+        except FileExistsError:
+            pass
+        dfd = os.open(d, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    except OSError as exc:
+        return False, f'{d}: not a plain directory ({exc}); refused'
+    try:
+        fchown(dfd, 0, gid)
+        os.fchmod(dfd, 0o2775)
+        try:
+            fd = os.open(path.name, os.O_RDWR | os.O_CREAT | os.O_EXCL
+                         | os.O_NOFOLLOW, 0o664, dir_fd=dfd)
+        except FileExistsError:
+            try:
+                fd = os.open(path.name, os.O_RDONLY | os.O_NOFOLLOW
+                             | os.O_NONBLOCK, dir_fd=dfd)
+            except OSError as exc:
+                return False, (f'{path} is a symlink or cannot be opened '
+                               f'({exc}); refused, nothing changed')
+        try:
+            st = os.fstat(fd)
+            if not stat.S_ISREG(st.st_mode):
+                return False, f'{path} is not a regular file; refused'
+            if st.st_nlink != 1:
+                return False, (f'{path} has {st.st_nlink} hard links; '
+                               f'refused, nothing changed')
+            fchown(fd, 0, gid)
+            os.fchmod(fd, 0o664)
+        finally:
+            os.close(fd)
+    except OSError as exc:
+        return False, f'{path}: {exc}'
+    finally:
+        os.close(dfd)
+    return True, f'{path}: 0664 root:{group}'
+
+
+def provision_sink_main() -> int:
+    ok, msg = provision_sink()
+    print(('provision sink: ' if ok else 'provision sink: REFUSED: ') + msg,
+          file=sys.stdout if ok else sys.stderr)
+    return 0 if ok else 1
+
+
+# Bring-up runs steps as argv: run the helper in this interpreter, with this
+# checkout's lib on the path.
+SINK_PROVISION_ARGV = [sys.executable, '-c',
+                       f'import sys; sys.path.insert(0, {str(Path(__file__).resolve().parents[1])!r}); '
+                       'from sigmond.bringup import provision_sink_main; '
+                       'sys.exit(provision_sink_main())']
 
 STAGE1 = 'Stage 1 — radiod + host tuning'
 STAGE2 = 'Stage 2 — hf-timestd (timing authority)'

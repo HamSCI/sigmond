@@ -68,10 +68,29 @@ def _no_tty(monkeypatch):
     monkeypatch.setattr(sys, "stdin", _In())
 
 
+# The one deliberate change since the base (2026-12-08 security review): the
+# sink step runs bringup.provision_sink (O_NOFOLLOW, one link, fchown/fchmod)
+# instead of the shell's chgrp/chmod by path.  Its label and place stay.
+_BASE_SINK_ARGV = [
+    'bash', '-c',
+    'install -d -m 2775 -o root -g sigmond /var/lib/sigmond'
+    ' && { [ -f /var/lib/sigmond/sink.db ] || '
+    'install -m 664 -o root -g sigmond /dev/null /var/lib/sigmond/sink.db; }'
+    ' && chgrp sigmond /var/lib/sigmond/sink.db'
+    ' && chmod 664 /var/lib/sigmond/sink.db']
+
+
+def _as_base(plan_steps):
+    from sigmond.bringup import SINK_PROVISION_ARGV
+    return [[label, _BASE_SINK_ARGV if argv == SINK_PROVISION_ARGV else argv,
+             check] for label, argv, check in plan_steps]
+
+
 def test_every_profile_with_clients_plans_exactly_as_at_the_base():
     want = json.loads(SNAPSHOT.read_text())
     got = json.loads(json.dumps(snapshot_of(
         profiles_with_clients(REPO / "etc" / "catalog.toml"))))
+    got = {k: _as_base(v) for k, v in got.items()}
     assert sorted(got) == sorted(want)
     for key in sorted(want):
         assert got[key] == want[key], key
