@@ -113,8 +113,9 @@ def provision_sink_main() -> int:
 
 
 # Bring-up runs steps as argv: run the helper in this interpreter, with this
-# checkout's lib on the path.
-SINK_PROVISION_ARGV = [sys.executable, '-c',
+# checkout's lib on the path.  -I (isolated): the step runs as root, so no
+# cwd, user site-packages or PYTHON* variable may put a module ahead of it.
+SINK_PROVISION_ARGV = [sys.executable, '-I', '-c',
                        f'import sys; sys.path.insert(0, {str(Path(__file__).resolve().parents[1])!r}); '
                        'from sigmond.bringup import provision_sink_main; '
                        'sys.exit(provision_sink_main())']

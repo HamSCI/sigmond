@@ -107,6 +107,8 @@ def test_missing_group_is_refused(tmp_path):
 def test_the_step_runs_the_helper_not_a_shell():
     argv = bringup.SINK_PROVISION_ARGV
     assert argv[0] == sys.executable and "bash" not in argv
+    # Isolated: no cwd, user site or PYTHON* variables on a root step.
+    assert argv[1] == "-I"
     assert "provision_sink_main" in argv[-1]
 
 
