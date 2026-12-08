@@ -121,7 +121,7 @@ try:
     from sigmond.commands.timing      import cmd_timing
     from sigmond.commands.timing_show import cmd_timing_show
     from sigmond.commands.ka9q_watch  import cmd_ka9q_watch
-    from sigmond.commands.config      import cmd_config_show, cmd_config_migrate, cmd_config_identity, cmd_config_refresh, cmd_config_render, cmd_config_psws, cmd_config_reporters, cmd_config_upload, cmd_config_location, cmd_config_uploads, cmd_config_profile_install
+    from sigmond.commands.config      import cmd_config_show, cmd_config_migrate, cmd_config_identity, cmd_config_refresh, cmd_config_render, cmd_config_psws, cmd_config_reporters, cmd_config_station, cmd_config_upload, cmd_config_location, cmd_config_uploads, cmd_config_profile_install
     from sigmond.commands.client_config import cmd_config_init, cmd_config_edit_client
     from sigmond.commands.environment import (
         cmd_environment_list,
@@ -35992,6 +35992,20 @@ def _build_parser() -> argparse.ArgumentParser:
     p.add_argument('--dry-run', action='store_true',
                    help='print the profile that would be written')
 
+    p = config_sub.add_parser('station',
+                              help='name this station (its designator, e.g. '
+                                   'AC0G-B1) and whether it takes part in '
+                                   'the fleet')
+    p.add_argument('--designator', metavar='NAME',
+                   help='the name this sigmond install reports under (letters, '
+                        'digits, - and _); empty string clears it so it is '
+                        'derived again')
+    p.add_argument('--participate', choices=['on', 'off'],
+                   help='[fleet] participate: off keeps the station report on '
+                        'the station (default on)')
+    p.add_argument('--dry-run', action='store_true',
+                   help='say what would be written')
+
     p = config_sub.add_parser('profile-install',
                               help='install a new site-profile.toml (the wizard writes '
                                    'it beside the old one), keeping a site sink switch '
@@ -37024,6 +37038,10 @@ def main() -> int:
             if not getattr(args, 'dry_run', False) and _need_root('config reporters'):
                 return 1
             return cmd_config_reporters(args)
+        if sub_cmd == 'station':
+            if not getattr(args, 'dry_run', False) and _need_root('config station'):
+                return 1
+            return cmd_config_station(args)
         if sub_cmd == 'render':
             # --dry-run / --init(scaffold) read-only-ish; writing path needs root.
             writing = not getattr(args, 'dry_run', False)

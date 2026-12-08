@@ -39,6 +39,9 @@ grid_square  = "<YOUR_GRID>"       # e.g. EM38ww  (or set latitude/longitude)
 # longitude  = -92.33
 # elevation_m = 200
 description  = ""                  # free text (antenna / receiver)
+# designator = "AC0G-B1"           # this station's name on the fleet board;
+#                                  # blank = the hostname upper-cased
+#                                  # (set with: smd config station --designator)
 
 [psws]                             # HamSCI PSWS / GRAPE (optional)
 enabled       = false
@@ -136,6 +139,9 @@ class SiteProfile:
     # Empty, the primary case: every recorder uploads under psws_station_id.
     psws_stations: dict = field(default_factory=dict)
     reporter_id: str = ""
+    # [station] designator: the name this sigmond install reports under
+    # (AC0G-B1).  Blank: coordination.station_designator derives one.
+    designator: str = ""
     wsprnet_call: str = ""
     pskreporter_call: str = ""
     # retired 2026-11-13; read so old files load, ignored
@@ -301,6 +307,7 @@ def load_site_profile(path: Optional[Path] = None) -> Optional[SiteProfile]:
         elevation_m=_f(st.get("elevation_m")),
         location_source=_clean(st.get("location_source")),
         description=_clean(st.get("description")),
+        designator=_clean(st.get("designator")).upper(),
         psws_enabled=bool(psws.get("enabled", False)),
         psws_station_id=_clean(psws.get("station_id")),
         psws_instrument_id=_clean(psws.get("instrument_id")),

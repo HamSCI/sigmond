@@ -915,6 +915,7 @@ def cmd_config_render(args) -> int:
         pskreporter_call=profile.effective_pskreporter_call,
         wsprnet_proxy=False,
         uploader_call=profile.uploader_call,
+        designator=profile.designator,
     )
     if profile.wsprnet_proxy:
         warn('site-profile.toml [reporters] wsprnet_proxy is retired and '
@@ -1198,6 +1199,69 @@ def cmd_config_reporters(args) -> int:
         init=False, if_present=False, dry_run=False))
 
 
+def cmd_config_station(args) -> int:
+    """`smd config station [--designator NAME] [--participate on|off]`.
+
+    The designator names this sigmond install (AC0G-B1): the station's own
+    report travels under it.  It goes to site-profile.toml [station] (when
+    the profile has that table, so a render keeps it) and straight to
+    coordination.toml [station].  `--designator ""` clears it, so it is
+    derived again.  --participate sets coordination [fleet] participate:
+    off keeps the station's report on the station."""
+    import tomllib
+    from ..coordination import (DESIGNATOR_RE, _set_table_keys,
+                                write_station_keys)
+    designator = getattr(args, 'designator', None)
+    participate = getattr(args, 'participate', None)
+    if designator is None and participate is None:
+        err('config station: name --designator and/or --participate')
+        return 1
+    if designator is not None:
+        designator = designator.strip().upper()
+        if designator and not DESIGNATOR_RE.fullmatch(designator):
+            err(f'config station: {designator!r} is not a usable designator '
+                f'(letters, digits, - and _, at most 32, no / or =); '
+                f'nothing written')
+            return 1
+    part = None if participate is None else (participate == 'on')
+
+    prof_old = prof_new = None
+    if designator is not None and SITE_PROFILE_PATH.exists():
+        prof_old = SITE_PROFILE_PATH.read_text()
+        try:
+            has_station = 'station' in tomllib.loads(prof_old)
+        except tomllib.TOMLDecodeError as exc:
+            err(f'config station: {SITE_PROFILE_PATH}: {exc}; nothing written')
+            return 1
+        if has_station:
+            prof_new = _set_table_keys(prof_old, 'station',
+                                       {'designator': designator or None})
+    if getattr(args, 'dry_run', False):
+        heading('config station (dry-run)')
+        if designator is not None:
+            info(f'[station] designator = {designator or "(derived)"}')
+        if part is not None:
+            info(f'[fleet] participate = {str(part).lower()}')
+        return 0
+    try:
+        if prof_new is not None and prof_new != prof_old:
+            _write_site_profile(prof_new)
+        changed = write_station_keys(COORDINATION_PATH, designator=designator,
+                                     participate=part)
+    except PermissionError:
+        err('permission denied writing the station config; re-run smd as root')
+        return 1
+    coord = load_coordination(COORDINATION_PATH)
+    from ..coordination import station_designator
+    if changed:
+        ok(f'updated {COORDINATION_PATH}: designator={station_designator(coord)}'
+           f'{"" if coord.station.designator else " (derived)"}, '
+           f'participate={str(coord.fleet.participate).lower()}')
+    else:
+        ok(f'{COORDINATION_PATH}: already set')
+    return 0
+
+
 def plan_psws_updates(profile, recorder: str, state) -> list:
     """(section, key, value) writes that bring one PSWS recorder's own
     config file in line with the site profile.
@@ -1291,6 +1355,16 @@ def _patch_station_block(path: Path, station: Station) -> None:
         body.append(f'pskreporter_call = "{station.pskreporter_call}"')
     if station.uploader_call:
         body.append(f'uploader_call = "{station.uploader_call}"')
+    # The designator is the operator's (smd config station); a profile that
+    # names none keeps the one coordination already holds.
+    designator = station.designator
+    if not designator and path.exists():
+        try:
+            designator = load_coordination(path).station.designator
+        except Exception:                                 # noqa: BLE001
+            designator = ''
+    if designator:
+        body.append(f'designator = "{designator}"')
     body.append('')
 
     if not path.exists():

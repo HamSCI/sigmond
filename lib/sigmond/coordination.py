@@ -52,6 +52,24 @@ class Station:
     # Operator's choice; blank derives it (uploader_manifest.reporter_call).
     # A host decoding for several radiods names itself, e.g. KFS-MAIN.
     uploader_call: str = ""
+    # The station designator names this sigmond install (AC0G-B1), whatever
+    # clients it runs, or none.  The station's own report travels under it,
+    # never under a reporter id.  Blank: station_designator() derives one.
+    designator: str = ""
+
+
+@dataclass
+class Fleet:
+    """``[fleet]``: whether this station takes part in the fleet.  On by
+    default.  ``participate = false`` renders no sigmond pipeline: the
+    station's report stays on the station (drift.json only)."""
+    participate: bool = True
+
+
+@dataclass
+class Site:
+    """``[site]``: the site this station stands on.  Only its name today."""
+    name: str = ""
 
 
 @dataclass
@@ -217,6 +235,8 @@ class Coordination:
     per_radiod_timing_authority: dict = field(default_factory=dict)  # radiod_id -> TimingAuthority
     heartbeat: Heartbeat            = field(default_factory=Heartbeat)
     uploads:   Uploads              = field(default_factory=Uploads)
+    fleet:     Fleet                = field(default_factory=Fleet)
+    site:      Site                 = field(default_factory=Site)
     source_path: Optional[Path]    = None
 
     def instances_of(self, client_type: str) -> list:
@@ -267,6 +287,7 @@ def parse_coordination(raw: dict, source_path: Optional[Path] = None) -> Coordin
         wsprnet_proxy=bool(station_raw.get('wsprnet_proxy', False)),
         pskreporter_call=str(station_raw.get('pskreporter_call', '') or ''),
         uploader_call=str(station_raw.get('uploader_call', '') or ''),
+        designator=str(station_raw.get('designator', '') or '').strip(),
     )
 
     radiods: dict = {}
@@ -353,6 +374,11 @@ def parse_coordination(raw: dict, source_path: Optional[Path] = None) -> Coordin
         mode=str(up_raw.get('mode', '') or '').strip().lower(),
     )
 
+    fleet_raw = raw.get('fleet', {}) or {}
+    fleet = Fleet(participate=bool(fleet_raw.get('participate', True)))
+    site_raw = raw.get('site', {}) or {}
+    site = Site(name=str(site_raw.get('name', '') or '').strip())
+
     return Coordination(
         host=host,
         station=station,
@@ -364,8 +390,96 @@ def parse_coordination(raw: dict, source_path: Optional[Path] = None) -> Coordin
         per_radiod_timing_authority=per_radiod,
         heartbeat=heartbeat,
         uploads=uploads,
+        fleet=fleet,
+        site=site,
         source_path=source_path,
     )
+
+
+# ---------------------------------------------------------------------------
+# The station designator
+# ---------------------------------------------------------------------------
+
+DESIGNATOR_RE = re.compile(r'[A-Z0-9][A-Z0-9_-]{0,31}')
+
+
+def normalize_designator(name: str) -> str:
+    """``name`` upper-cased, with every character outside [A-Z0-9_-] (a
+    ``/`` or ``=`` above all: the server splits a callsign there) as ``-``."""
+    s = (name or '').strip().upper()
+    return re.sub(r'[^A-Z0-9_-]', '-', s)
+
+
+def station_designator(coord: Optional['Coordination'], *,
+                       hostname: Optional[str] = None) -> str:
+    """The name this station reports under: ``[station] designator``, else
+    ``[heartbeat] station``, else the hostname (first label) upper-cased.
+    Never a reporter id: that names a receiver, not the station."""
+    for v in (getattr(getattr(coord, 'station', None), 'designator', ''),
+              getattr(getattr(coord, 'heartbeat', None), 'station', '')):
+        name = normalize_designator(v or '')
+        if name:
+            return name
+    if hostname is None:
+        import socket
+        hostname = socket.gethostname()
+    return normalize_designator((hostname or '').split('.')[0])
+
+
+def _set_table_keys(text: str, table: str, keys: dict) -> str:
+    """``text`` with the named top-level keys of ``[table]`` set (a str is
+    quoted, a bool written true/false, None removes the line); a missing
+    table is appended.  Every other line stays as it was."""
+    def _fmt(v):
+        return 'true' if v is True else 'false' if v is False else toml_str(v)
+    lines = text.splitlines(keepends=True)
+    if lines and not lines[-1].endswith('\n'):
+        lines[-1] += '\n'
+    head = next((i for i, ln in enumerate(lines)
+                 if re.match(r'\s*\[\s*' + re.escape(table) + r'\s*\]\s*(#.*)?$',
+                             ln.rstrip('\n'))), None)
+    if head is None:
+        add = [f'{k} = {_fmt(v)}\n' for k, v in keys.items() if v is not None]
+        if not add:
+            return text
+        sep = '\n' if ''.join(lines).strip() else ''
+        return ''.join(lines) + sep + f'[{table}]\n' + ''.join(add)
+    end = head + 1
+    while end < len(lines) and not lines[end].lstrip().startswith('['):
+        end += 1
+    body = lines[head + 1:end]
+    for k, v in keys.items():
+        pat = re.compile(r'\s*' + re.escape(k) + r'\s*=')
+        idx = next((i for i, ln in enumerate(body) if pat.match(ln)), None)
+        if v is None:
+            if idx is not None:
+                del body[idx]
+        elif idx is not None:
+            body[idx] = f'{k} = {_fmt(v)}\n'
+        else:
+            last = max((i for i, ln in enumerate(body) if ln.strip()), default=-1)
+            body.insert(last + 1, f'{k} = {_fmt(v)}\n')
+    return ''.join(lines[:head + 1] + body + lines[end:])
+
+
+def write_station_keys(path: Path = COORDINATION_PATH, *,
+                       designator: Optional[str] = None,
+                       participate: Optional[bool] = None) -> bool:
+    """Set ``[station] designator`` (``''`` removes it) and/or ``[fleet]
+    participate`` in coordination.toml; every other line stays.  True when
+    the file changed."""
+    existing = path.read_text() if path.exists() else ''
+    text = existing
+    if designator is not None:
+        text = _set_table_keys(text, 'station',
+                               {'designator': designator or None})
+    if participate is not None:
+        text = _set_table_keys(text, 'fleet', {'participate': bool(participate)})
+    if text == existing:
+        return False
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text)
+    return True
 
 
 # ---------------------------------------------------------------------------
@@ -503,7 +617,8 @@ def write_station_identity(reporter_id: str = '',
                      ('instrument_id', cur.instrument_id),
                      ('wsprnet_call', cur.wsprnet_call),
                      ('pskreporter_call', cur.pskreporter_call),
-                     ('uploader_call', cur.uploader_call)):
+                     ('uploader_call', cur.uploader_call),
+                     ('designator', cur.designator)):
         if val:
             fields.append(f'{key} = "{val}"')
     if not fields:

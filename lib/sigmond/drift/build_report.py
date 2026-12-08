@@ -216,16 +216,15 @@ def build(station: str, *, readers: Readers) -> Report:
 # ---------------------------------------------------------------------------
 
 def station_name() -> str:
-    """The reporter id the station uploads under, else the hostname."""
+    """The station designator (coordination.station_designator): the
+    ``[station] designator``, else ``[heartbeat] station``, else the
+    hostname upper-cased.  Never a reporter id, which names a receiver."""
+    from sigmond import coordination
     try:
-        from sigmond.coordination import load_coordination
-        from sigmond.uploader_manifest import reporter_call
-        name = reporter_call(load_coordination())
-        if name:
-            return name
+        coord = coordination.load_coordination()
     except Exception:  # noqa: BLE001 - a name is never worth a failure
-        pass
-    return socket.gethostname()
+        coord = None
+    return coordination.station_designator(coord)
 
 
 def topology_enabled() -> dict:

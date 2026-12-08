@@ -21,7 +21,7 @@ from unittest import mock
 import pytest
 
 from sigmond import align
-from sigmond.coordination import Coordination, Host, Radiod
+from sigmond.coordination import Coordination, Host, Radiod, Station
 from sigmond.drift import build_report as br
 from sigmond.drift import exceptions as drift_exceptions
 from sigmond.drift import publish
@@ -88,6 +88,8 @@ def tree(tmp_path, monkeypatch):
         "sigmond.coordination.load_coordination",
         lambda *a, **k: Coordination(
             host=Host(call="N0CALL", grid="AA00aa", lat=0.0, lon=0.0),
+            # The report names the station by its designator (schema 2).
+            station=Station(designator="N0CALL"),
             radiods={"x-status.local": Radiod(id="x-status.local")}))
     monkeypatch.setattr("sigmond.receivers.load_receivers", lambda *a, **k: [])
     # The station's name reads its running instances through systemctl.
