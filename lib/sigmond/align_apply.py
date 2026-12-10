@@ -208,6 +208,15 @@ def foreign_git_files_hint(repo, limit: int = 3) -> str:
             f"repair: sudo chown -R --reference={repo} {gitdir}")
 
 
+# A fetch may take as long as it keeps moving.  KC4AAA-1 (South Pole,
+# 2026-12-09) pulled a 108 MB pack over its satellite link and hit a fixed
+# 300 s cap twice, so the release never landed.  Now git aborts a fetch that
+# runs under 1000 B/s for 120 s, and the wall clock allows an hour.  No
+# shallow fetch: the ancestry checks below need the history.
+FETCH_TIMEOUT_S = 3600
+FETCH_STALL_CONFIG = ("-c", "http.lowSpeedLimit=1000", "-c", "http.lowSpeedTime=120")
+
+
 def fetch(repo, owner, *, run: Callable = subprocess.run,
           as_owner: Callable = _default_as_owner) -> Optional[int]:
     """git fetch --tags --force by ref (never a SHA) as the checkout's owner.
@@ -219,8 +228,9 @@ def fetch(repo, owner, *, run: Callable = subprocess.run,
 
     stdin closed and GIT_TERMINAL_PROMPT=0: a remote that asks for
     credentials fails at once instead of hanging a root-run --apply."""
-    argv = as_owner(owner, git(repo, "fetch", "--tags", "--force", "--progress", "origin"))
-    r = _run(run, argv, repo, "fetch", 300, stdin=subprocess.DEVNULL,
+    argv = as_owner(owner, git(repo, *FETCH_STALL_CONFIG,
+                               "fetch", "--tags", "--force", "--progress", "origin"))
+    r = _run(run, argv, repo, "fetch", FETCH_TIMEOUT_S, stdin=subprocess.DEVNULL,
              env={**os.environ, "GIT_TERMINAL_PROMPT": "0"})
     if r.returncode != 0:
         raise ApplyError(f"{repo}: git fetch failed: {(r.stderr or '').strip()}"

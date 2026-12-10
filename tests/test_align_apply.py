@@ -1137,6 +1137,22 @@ class FinalReviewMoveTests(unittest.TestCase):
             steps = self._one(base, git)
             self.assertEqual(steps[0].outcome, "failed")
 
+    def test_fetch_lets_a_slow_link_finish_but_stops_a_stall(self):
+        """KC4AAA-1, 2026-12-09: a 108 MB fetch over the South Pole satellite
+        link hit the fixed 300 s cap twice.  A fetch that keeps moving may run
+        up to an hour; git itself aborts one that stalls."""
+        seen = {}
+
+        def run(argv, **kw):
+            seen["argv"], seen["timeout"] = list(argv), kw.get("timeout")
+            return types.SimpleNamespace(returncode=0, stdout="", stderr="")
+        align_apply.fetch("/repo", "sigmond", run=run, as_owner=lambda o, a: a)
+        argv = seen["argv"]
+        self.assertGreaterEqual(seen["timeout"], 3600)
+        i = argv.index("fetch")
+        self.assertIn("http.lowSpeedLimit=1000", argv[:i])
+        self.assertIn("http.lowSpeedTime=120", argv[:i])
+
     def test_fetch_never_waits_on_a_credential_prompt(self):
         seen = {}
 

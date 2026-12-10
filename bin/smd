@@ -10828,6 +10828,14 @@ def _align_start_timers(*, rc: int, no_restart: bool,
             print(f'  could not enable {_ALIGN_LOCATION_TIMER}: '
                   f'{(r.stderr or "").strip()}')
         elif not start:
+            # Ask systemd first: an already running timer is not "not started"
+            # (KC4AAA-1, 2026-12-09: the timer fired every 10 min meanwhile).
+            live = _align_run(['systemctl', 'is-active', _ALIGN_LOCATION_TIMER],
+                              run=run, timeout=30,
+                              action=f'systemctl is-active {_ALIGN_LOCATION_TIMER}')
+            if (live.stdout or '').strip() in _ALIGN_RUNNING_STATES:
+                print(f'  {_ALIGN_LOCATION_TIMER} already running; align left it running')
+                return
             why = '--no-restart' if no_restart else 'align did not finish cleanly'
             print(f'  {_ALIGN_LOCATION_TIMER} enabled but not started ({why}): '
                   f'it can restart recorders; it starts at the next boot, or '
