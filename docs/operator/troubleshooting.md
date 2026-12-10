@@ -711,6 +711,26 @@ latched without its SuperSpeed link, asks for the replug at once. To see what
 the helper learned, run `sudo sigmond-sdr-recover --probe` `[VM]`; the line
 reads `power=usb2-only`, `data-only`, `unverified` or `both`.
 
+**A dock that keeps power on while any port is on.** Some docks (the Lenovo
+USB-C dock, VIA `17ef:1039` and `17ef:103a`, at WX3G and the South Pole) keep 5 V
+on every port while any one of their user ports stays on. Cutting only the
+RX888's port, or every empty port, then never powers the card off. When that
+per-port reset leaves the card off the bus, `sigmond-sdr-recover` tries one more
+step before it asks for a replug: it switches every user port on both halves of
+the dock off for 15 s, then on, SuperSpeed half first. It does this only when
+every other device on the dock is on a short safe list (today the Pololu USB-to-I2C
+adapter of the magnetometer), and it restarts the services of whatever it
+dropped. A GPSDO on the dock blocks the step unless you allow it, because a
+GPSDO takes minutes to lock again:
+
+```toml
+[radiod]
+recover_whole_hub = true
+```
+
+The step runs once per outage, then at most once an hour while the card stays
+missing. It never runs while the card is on the bus.
+
 **An inline power switch.** Most hubs that claim to switch port power cut
 only the data link, so a card that needs a real power cycle stays dark until
 someone replugs it. A small inline switch fixes that. It sits in the RX888's
