@@ -484,7 +484,7 @@ environment variable on the trim unit overrides it:
 
 | Table | Keeps | Override |
 |---|---|---|
-| `psk.spots` | 1 hour | `PSK_RETENTION_MIN` |
+| `psk.spots` | 24 hours | `PSK_RETENTION_MIN` |
 | `wspr.spots`, `wspr.noise` | 24 hours | `WSPR_RETENTION_MIN` |
 | `superdarn.detections` | 30 days | `SUPERDARN_RETENTION_MIN` |
 | `hfdl.spots` | 7 days | `HFDL_RETENTION_MIN` |

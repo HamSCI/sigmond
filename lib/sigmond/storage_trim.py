@@ -76,10 +76,11 @@ class RetentionTooShort(ValueError):
 # bump any of these by setting the matching env var; the floor still
 # applies post-resolution.
 #
-#   psk.spots   — FT8/FT4 spots from psk-recorder.  60 min keeps a full
-#                 cycle of decoders' worth of data around for the wsprdaemon
-#                 tar transport's next pickup + a buffer for the
-#                 forthcoming smd admin verifier report to inspect lost spots.
+#   psk.spots   — FT8/FT4 spots from psk-recorder.  24 h, as wspr.  The
+#                 uploader ships psk rows with the wspr cycle and deletes
+#                 each row once the server acks it, so a row still here is
+#                 unsent.  The old 60-min default deleted every spot of a
+#                 link outage longer than an hour (KC4AAA-2, 2026-12-10).
 #   wspr.spots  — WSPR spots from wspr-recorder.  Longer (24h) because
 #                 the verifier's cross-server diff currently needs that
 #                 window to catch wd20-style backlog catch-ups.
@@ -107,7 +108,7 @@ class RetentionTooShort(ValueError):
 #                 archive.  Operators choose how long to keep before
 #                 truncating.
 _DEFAULT_RETENTION_MINUTES: Dict[Tuple[str, str], int] = {
-    ("psk",  "spots"):  60,
+    ("psk",  "spots"):  24 * 60,
     ("wspr", "spots"):  24 * 60,
     ("wspr", "noise"):  24 * 60,
     ("superdarn", "detections"):  30 * 24 * 60,
