@@ -340,13 +340,21 @@ except ImportError:
 # update could even say "pull failed".  Low-speed limit + time turns a dead
 # link into a failure in ~30 s; the subprocess timeout is the hard ceiling.
 _GIT_NET_TIMEOUT_S = 120
+# A bulk download (an install's clone, a native source's fetch) moves the
+# whole history, 100 MB or more.  Over a satellite link that outlasts two
+# minutes while bytes keep moving (KC4AAA, 2026-12-09).  So a bulk download
+# stops when it STALLS -- under 1 kB/s for 120 s -- and the wall clock only
+# backstops a link that trickles forever.  Same rule as align's fetch
+# (align_apply.FETCH_STALL_CONFIG).
+_GIT_BULK_TIMEOUT_S = 3600
+_GIT_BULK_STALL_S = 120
 UPDATE_LOG_DIR = Path('/var/log/sigmond')
 
 
-def _git_net_env() -> dict:
+def _git_net_env(stall_s: int = 30) -> dict:
     env = dict(os.environ)
     env.setdefault('GIT_HTTP_LOW_SPEED_LIMIT', '1000')
-    env.setdefault('GIT_HTTP_LOW_SPEED_TIME', '30')
+    env.setdefault('GIT_HTTP_LOW_SPEED_TIME', str(stall_s))
     env.setdefault('GIT_TERMINAL_PROMPT', '0')
     env.setdefault('GIT_OPTIONAL_LOCKS', '0')
     return env
@@ -400,18 +408,26 @@ def _git_checkout_branch_as_owner(repo_dir: Path, owner: str,
                           capture_output=True, text=True)
 
 
-def _run_git_net(git_cmd: list, verb: str) -> subprocess.CompletedProcess:
+def _run_git_net(git_cmd: list, verb: str, *,
+                 bulk: bool = False) -> subprocess.CompletedProcess:
     """subprocess.run for a git command that talks to the network: bounded,
     non-interactive, and a timeout comes back as a FAILED result (returncode
-    124, stderr says so) rather than an exception the caller forgets."""
+    124, stderr says so) rather than an exception the caller forgets.
+
+    bulk=True for a download that moves a whole history (a clone, a native
+    source's fetch): it runs until it stalls, not until 120 s pass."""
+    if bulk:
+        timeout, env = _GIT_BULK_TIMEOUT_S, _git_net_env(_GIT_BULK_STALL_S)
+    else:
+        timeout, env = _GIT_NET_TIMEOUT_S, _git_net_env()
     try:
         return subprocess.run(git_cmd, stdin=subprocess.DEVNULL,
                               capture_output=True, text=True,
-                              timeout=_GIT_NET_TIMEOUT_S, env=_git_net_env())
+                              timeout=timeout, env=env)
     except subprocess.TimeoutExpired:
         return subprocess.CompletedProcess(
             git_cmd, 124, '',
-            f'git {verb} timed out after {_GIT_NET_TIMEOUT_S}s (network unreachable or stalled)')
+            f'git {verb} timed out after {timeout}s (network unreachable or stalled)')
 
 
 def _git_pull_as_owner(repo_dir: Path) -> subprocess.CompletedProcess:
@@ -1694,7 +1710,7 @@ def _native_git(src: Path, *args: str) -> subprocess.CompletedProcess:
     cmd = prefix + ['git', '-c', f'safe.directory={src}', '-C', str(src),
                     *args]
     if args and args[0] == 'fetch':
-        return _run_git_net(cmd, 'fetch')
+        return _run_git_net(cmd, 'fetch', bulk=True)
     return _run(cmd)
 
 
@@ -1704,7 +1720,7 @@ def _native_clone(url: str, src: Path) -> subprocess.CompletedProcess:
     cmd = ['git', 'clone', url, str(src)]
     if os.geteuid() == 0 and _sigmond_user_exists():
         cmd = ['sudo', '-u', _NATIVE_SRC_OWNER, '-H', '--'] + cmd
-    return _run(cmd)
+    return _run_git_net(cmd, 'clone', bulk=True)
 
 
 def _native_repoint_origin(src: Path, url: str, *, git=None) -> bool:
@@ -5057,7 +5073,8 @@ def cmd_add(args) -> int:
     else:
         _info(f'{name}: cloning {url} → {repo_dir}')
         repo_dir.parent.mkdir(parents=True, exist_ok=True)
-        r = _run(['git', 'clone', url, str(repo_dir)])
+        r = _run_git_net(['git', 'clone', url, str(repo_dir)], 'clone',
+                         bulk=True)
         if r.returncode != 0:
             _err(f'{name}: clone failed: {r.stderr.strip()}')
             return 1
