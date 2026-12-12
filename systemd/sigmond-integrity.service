@@ -7,9 +7,17 @@ ConditionPathExistsGlob=/etc/radio/radiod@*.conf
 
 [Service]
 Type=oneshot
-# Root only to read radiod's journal; the sampler changes nothing.
-User=root
-Group=root
+# Not root: the code lives in a checkout the sigmond user can write, so root
+# would hand that user root.  The journal group is all the sampler needs.
+User=sigmond
+Group=sigmond
+SupplementaryGroups=systemd-journal
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/var/lib/sigmond/integrity
+PrivateTmp=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
 Nice=10
 IOWeight=10
 # numpy (via ka9q-python) starts a math thread per core on import: 1.48 s of

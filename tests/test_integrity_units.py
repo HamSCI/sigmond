@@ -19,10 +19,17 @@ def test_timer_every_minute_not_persistent():
     assert t["Install"]["WantedBy"] == "timers.target"
 
 
-def test_service_oneshot_root():
+def test_service_oneshot_unprivileged_and_sandboxed():
+    # Root would run code from a checkout the sigmond user can write; the
+    # sampler needs only the journal (security review, 12-12).
     s = unit("sigmond-integrity.service")
     assert s["Service"]["Type"] == "oneshot"
-    assert s["Service"]["User"] == "root"
+    assert s["Service"]["User"] == "sigmond"
+    assert s["Service"]["SupplementaryGroups"] == "systemd-journal"
+    assert s["Service"]["NoNewPrivileges"] == "yes"
+    assert s["Service"]["ProtectSystem"] == "strict"
+    assert s["Service"]["ReadWritePaths"] == "/var/lib/sigmond/integrity"
+    assert s["Service"]["PrivateTmp"] == "yes"
     assert s["Service"]["Nice"] == "10"
     assert s["Service"]["ExecStart"] == "/usr/local/sbin/sigmond-integrity"
     assert s["Unit"]["ConditionPathExistsGlob"] == "/etc/radio/radiod@*.conf"
@@ -32,7 +39,7 @@ def test_install_sh_wires_it():
     text = (ROOT / "install.sh").read_text()
     assert 'ln -sf "$REPO_DIR/scripts/sigmond-integrity"' in text
     assert "/usr/local/sbin/sigmond-integrity" in text
-    assert "install -d -m 0755 /var/lib/sigmond/integrity" in text
+    assert "install -d -m 0755 -o sigmond -g sigmond /var/lib/sigmond/integrity" in text
     assert "systemctl enable --now sigmond-integrity.timer" in text
 
 

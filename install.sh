@@ -915,7 +915,7 @@ info "Installing sigmond-integrity → /usr/local/sbin/"
 $SUDO chmod a+x "$REPO_DIR/scripts/sigmond-integrity"
 $SUDO ln -sf "$REPO_DIR/scripts/sigmond-integrity" \
         /usr/local/sbin/sigmond-integrity
-$SUDO install -d -m 0755 /var/lib/sigmond/integrity
+$SUDO install -d -m 0755 -o sigmond -g sigmond /var/lib/sigmond/integrity
 ok "sigmond-integrity symlink installed"
 
 # Helper daemon for sigmond-radiod-thread-pin.service.  systemd's CPUAffinity=
