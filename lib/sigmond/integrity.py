@@ -89,3 +89,103 @@ def parse_line(text) -> Optional[dict]:
                 "cumulative_samples": _int(m.group(6)),
                 "since_s": int(m.group(7))}
     return None
+
+
+# ---------------------------------------------------------------------------
+# A-level and the input floor
+# ---------------------------------------------------------------------------
+
+#: T-levels whose host clock holds well enough to measure a rate against.
+GOOD_HOST_T_LEVELS = ("T4", "T5", "T6")
+
+#: A governed RX888 against a disciplined host holds within this (ppm).
+A1_PPM_LIMIT = 0.1
+
+#: Fewest minutes of rate data before the measured A-level means anything.
+MIN_RATE_MINUTES = 10
+
+#: Freshness when a gpsdo-monitor report gives no probe interval.
+DEFAULT_GPSDO_FRESH_S = 60.0
+
+
+def _utc_epoch(text) -> Optional[float]:
+    from datetime import datetime, timezone
+    if not isinstance(text, str):
+        return None
+    for fmt in ("%Y-%m-%dT%H:%M:%SZ", "%Y-%m-%dT%H:%M:%S.%fZ"):
+        try:
+            return datetime.strptime(text, fmt).replace(
+                tzinfo=timezone.utc).timestamp()
+        except ValueError:
+            continue
+    try:
+        return datetime.fromisoformat(text.replace("Z", "+00:00")).timestamp()
+    except ValueError:
+        return None
+
+
+def declared_a_level(reports, radiod_id: str, now: float) -> dict:
+    """The A-level gpsdo-monitor declares for ``radiod_id``.
+
+    A report counts only when it is schema v1, fresh (under three probe
+    intervals old) and names this radiod in ``governs``.  No such report means
+    "not declared", never A0: absence of a GPSDO report is not evidence that the
+    RX888 runs on its crystal.
+    """
+    claims = []
+    for rep in reports or []:
+        if not isinstance(rep, dict) or rep.get("schema") != "v1":
+            continue
+        written = _utc_epoch(rep.get("written_utc"))
+        if written is None:
+            continue
+        interval = rep.get("probe_interval_sec")
+        fresh_s = (3.0 * float(interval) if isinstance(interval, (int, float))
+                   and interval > 0 else DEFAULT_GPSDO_FRESH_S)
+        if now - written > fresh_s:
+            continue
+        governs = rep.get("governs") or []
+        if not isinstance(governs, list):
+            continue
+        ids = {g.split(":", 1)[1] if g.startswith("radiod:") else g
+               for g in governs if isinstance(g, str)}
+        if radiod_id not in ids:
+            continue
+        device = rep.get("device") if isinstance(rep.get("device"), dict) else {}
+        claims.append((str(device.get("serial") or "?"), rep.get("a_level_hint")))
+    if not claims:
+        return {"a_level": None, "serial": None, "note": "not declared"}
+    if len(claims) > 1:
+        return {"a_level": None, "serial": None,
+                "note": "ambiguous: " + ", ".join(s for s, _ in claims)}
+    serial, hint = claims[0]
+    if hint not in ("A0", "A1"):
+        return {"a_level": None, "serial": serial,
+                "note": f"unrecognized hint {hint!r}"}
+    return {"a_level": hint, "serial": serial, "note": f"gpsdo {serial}"}
+
+
+def measured_a_level(ppm_values, t_level) -> dict:
+    """The A-level the RX888's own rate shows against the host clock.
+
+    Below T4 the host clock wanders as much as a crystal would, so the answer
+    there is "not measured", not a guess.
+    """
+    if t_level not in GOOD_HOST_T_LEVELS:
+        return {"a_level": None, "median_ppm": None,
+                "note": "not measured below T4"}
+    vals = sorted(float(v) for v in (ppm_values or []) if v is not None)
+    if len(vals) < MIN_RATE_MINUTES:
+        return {"a_level": None, "median_ppm": None, "note": "too few minutes"}
+    n = len(vals)
+    median = vals[n // 2] if n % 2 else (vals[n // 2 - 1] + vals[n // 2]) / 2
+    level = "A1" if abs(median) <= A1_PPM_LIMIT else "A0"
+    return {"a_level": level, "median_ppm": round(median, 4),
+            "note": f"median {median:+.3f} ppm over {n} min"}
+
+
+def input_floor(t_level, a_level) -> dict:
+    """The smallest input loss this station can see, and whether it can keep
+    a running total (A1 and T4 or better) or sees steps only."""
+    return {"floor_samples": TRANSFER_SAMPLES,
+            "total": a_level == "A1" and t_level in GOOD_HOST_T_LEVELS}
