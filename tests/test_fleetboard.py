@@ -1537,3 +1537,37 @@ def test_open_db_dedupes_existing_rows_before_adding_the_unique_index(db_path):
     assert (n, first) == (1, 1000.0)
     idx = [r[1] for r in conn.execute("pragma index_list(heartbeats)")]
     assert any("emitted" in i for i in idx)
+
+
+# --- sample integrity (plan Task 7) -------------------------------------------
+
+def test_timing_cell_shows_levels():
+    cell = fleetboard._verdict_cell(
+        {"verdict": "VALID",
+         "reason": "T6 · A1 (declared A1, measured A1), T6 active, sigma 40 ns, 1 witness(es)"},
+        name="timing")
+    assert ">T6 · A1<" in cell
+    assert "v-VALID" in cell
+
+
+def test_timing_cell_marks_an_undeclared_a_level():
+    cell = fleetboard._verdict_cell(
+        {"verdict": "VALID", "reason": "T6 · A1?, T6 active, sigma 40 ns"}, name="timing")
+    assert ">T6 · A1?<" in cell
+
+
+def test_timing_cell_old_reason_falls_back():
+    cell = fleetboard._verdict_cell(
+        {"verdict": "VALID", "reason": "T6 active, sigma 40 ns, 1 witness(es)"}, name="timing")
+    assert ">ok<" in cell
+
+
+def test_levels_label_only_on_the_timing_column():
+    cell = fleetboard._verdict_cell(
+        {"verdict": "VALID", "reason": "T6 · A1 looks like a label"}, name="gaps")
+    assert ">ok<" in cell
+
+
+def test_integrity_column_rendered():
+    html = fleetboard.render_html([], [], [], 0)
+    assert "<th>integrity</th>" in html

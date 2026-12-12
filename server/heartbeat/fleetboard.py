@@ -26,6 +26,7 @@ import argparse
 import html
 import json
 import os
+import re
 import sqlite3
 import sys
 import time
@@ -423,7 +424,13 @@ VERDICT_LABEL = {
 _CSS_SUFFIX = {NOT_CLAIMED: "NA"}
 
 
-def _verdict_cell(block, full=False):
+#: The timing block's reason leads with the station's two levels, e.g.
+#: "T6 · A1 (declared A1, measured A1), ...".  The board shows that token as
+#: the timing cell's label: words the station already sent, never ``data``.
+_LEVELS_RE = re.compile(r"^(T\d|T\?) · (A\d\??|A\?)(?=[ ,]|$)")
+
+
+def _verdict_cell(block, full=False, name=None):
     verdict = block.get("verdict") if isinstance(block, dict) else None
     if verdict not in heartbeat_schema.VERDICTS and verdict != NOT_CLAIMED:
         verdict = "INDETERMINATE"
@@ -435,8 +442,13 @@ def _verdict_cell(block, full=False):
     if full:
         return (f'<td class="verdict v-{css}">{_e(verdict)}'
                 f'<small>{_e(reason)}</small></td>')
+    label = VERDICT_LABEL[verdict]
+    if name == "timing":
+        m = _LEVELS_RE.match(reason)
+        if m:
+            label = f"{m.group(1)} · {m.group(2)}"
     return (f'<td class="verdict v-{css}" title="{_e(reason)}">'
-            f'{_e(VERDICT_LABEL[verdict])}</td>')
+            f'{_e(label)}</td>')
 
 
 def render_html(statuses, unexpected, rejects, generated_at):
@@ -507,7 +519,7 @@ def render_html(statuses, unexpected, rejects, generated_at):
                    f'</td>')
         blocks = status.get("blocks") or {}
         for name in heartbeat_schema.ALL_BLOCK_NAMES:
-            out.append(_verdict_cell(blocks.get(name) or {}))
+            out.append(_verdict_cell(blocks.get(name) or {}, name=name))
         out.append("</tr>")
     if not statuses:
         # 6 fixed columns (station, status, availability, silent for,
