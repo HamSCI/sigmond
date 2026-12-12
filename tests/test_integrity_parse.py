@@ -81,3 +81,13 @@ def test_journal_prefix_tolerated():
 def test_apostrophe_separators():
     r = parse_line(RATE.replace("4,096", "4'096"))
     assert r["missing_samples"] == 4096
+
+
+def test_rate_line_older_fork_form():
+    # AC0G-B4's radiod (slipfix fork), 12-12: "(zero-filled N samples)", no FX3 field.
+    line = ("RX888 measured sample rate: 129597402.8 Hz vs nominal 129600000.000000 Hz "
+            "(-20.04 ppm); USB xfers ok +29665 failed +0 short +0 (zero-filled 0 samples)")
+    r = parse_line(line)
+    assert r["kind"] == "rate" and r["ppm"] == -20.04
+    assert r["missing_samples"] == 0 and r["fx3_pib"] is None
+    assert r["xfers_ok"] == 29665
