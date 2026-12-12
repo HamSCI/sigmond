@@ -269,7 +269,12 @@ class Sources:
                 rec = json.loads(line)
             except ValueError:
                 continue
-            if isinstance(rec, dict) and (rec.get("opened") or 0) >= since:
+            if not isinstance(rec, dict):
+                continue
+            opened = rec.get("opened")
+            if isinstance(opened, str):                 # sdr_events writes ISO UTC
+                opened = integrity._utc_epoch(opened)
+            if isinstance(opened, (int, float)) and opened >= since:
                 kinds.extend(str(k) for k in rec.get("kinds") or [])
         return kinds
 
@@ -365,7 +370,11 @@ def sample_once(now: float, paths: dict, sources, write: bool = True) -> list:
             paths.get("raw_buffer", RAW_BUFFER), sidecar_since)
     except Exception:                                            # noqa: BLE001
         sidecars, sidecar_mtime = [], sidecar_since
-    events = sources.sdr_events_since(paths.get("sdr_events", SDR_EVENTS), since)
+    try:
+        events = sources.sdr_events_since(paths.get("sdr_events", SDR_EVENTS), since)
+    except Exception as exc:                                     # noqa: BLE001
+        events = []
+        errors.append(f"sdr-events: {exc.__class__.__name__}: {exc}")
     measured = {"a_level": None, "median_ppm": None, "note": MEASURED_A_NOTE}
 
     out = []

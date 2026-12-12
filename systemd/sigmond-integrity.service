@@ -12,6 +12,11 @@ User=root
 Group=root
 Nice=10
 IOWeight=10
+# numpy (via ka9q-python) starts a math thread per core on import: 1.48 s of
+# CPU per run on B4's 14 cores, 0.25 s with one thread.
+Environment=OPENBLAS_NUM_THREADS=1
+Environment=OMP_NUM_THREADS=1
+Environment=MKL_NUM_THREADS=1
 ExecStart=/usr/local/sbin/sigmond-integrity
 TimeoutStartSec=50
 

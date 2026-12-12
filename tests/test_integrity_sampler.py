@@ -221,3 +221,25 @@ def test_listing_failures_still_write_a_sampler_line(tmp_path):
     src.sample_once(NOW, paths(tmp_path), fake)
     got = lines(tmp_path)
     assert got[-1]["kind"] == "sampler" and "TimeoutExpired" in got[-1]["error"]
+
+
+def test_sdr_events_with_string_timestamps(tmp_path):
+    ev = tmp_path / "ev.jsonl"
+    ev.write_text(
+        '{"opened": "2026-12-12T18:00:00Z", "kinds": ["usb-remove"]}\n'
+        '{"opened": "2026-12-12T18:01:10Z", "kinds": ["power-cycle"]}\n'
+        '{"opened": 1797098490.0, "kinds": ["radiod-exit"]}\n'
+        'not json\n')
+    kinds = src.Sources().sdr_events_since(str(ev), epoch("2026-12-12T18:01:00Z"))
+    assert kinds == ["power-cycle", "radiod-exit"]
+
+
+def test_sdr_events_failure_is_not_fatal(tmp_path):
+    fake = Fake(radiods=(("b4", "b4-status.local"),))
+    def boom(path, since):
+        raise TypeError("bad record")
+    fake.sdr_events_since = boom
+    src.sample_once(NOW, paths(tmp_path), fake)
+    got = lines(tmp_path)
+    assert got[-1]["kind"] == "sampler" and "bad record" in got[-1]["error"]
+    assert any(l["kind"] == "radiod" for l in got)

@@ -34,3 +34,14 @@ def test_install_sh_wires_it():
     assert "/usr/local/sbin/sigmond-integrity" in text
     assert "install -d -m 0755 /var/lib/sigmond/integrity" in text
     assert "systemctl enable --now sigmond-integrity.timer" in text
+
+
+def test_service_holds_numpy_to_one_thread():
+    # numpy starts a math thread per core on import: 1.48 s CPU per run on B4
+    # (14 cores) against 0.25 s with one thread.
+    text = (ROOT / "systemd" / "sigmond-integrity.service").read_text()
+    for var in ("OPENBLAS_NUM_THREADS=1", "OMP_NUM_THREADS=1", "MKL_NUM_THREADS=1"):
+        assert f"Environment={var}" in text
+    wrapper = (ROOT / "scripts" / "sigmond-integrity").read_text()
+    assert '"OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS", "MKL_NUM_THREADS"' in wrapper
+    assert 'os.environ.setdefault(_var, "1")' in wrapper
