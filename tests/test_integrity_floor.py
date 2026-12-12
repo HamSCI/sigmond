@@ -101,3 +101,48 @@ def test_status_ruler_floor_is_five_ms_at_the_sample_rate():
 
 def test_floor_never_below_one_transfer():
     assert input_floor("T6", "A1", samprate=10_000_000.0)["floor_samples"] == 259_200
+
+
+# --- a radiod's reference declared in sigmond's own config (12-12) --------------
+
+from sigmond.integrity import config_a_level, combine_declared, reference_for
+
+
+def test_config_reference_gpsdo_is_a1():
+    r = config_a_level("gpsdo:9DC7A57146")
+    assert r["a_level"] == "A1" and "9DC7A57146" in r["note"]
+
+
+def test_config_reference_crystal_is_a0():
+    assert config_a_level("crystal")["a_level"] == "A0"
+
+
+def test_config_reference_absent_or_odd():
+    assert config_a_level("")["a_level"] is None
+    r = config_a_level("rubidium")
+    assert r["a_level"] is None and r["note"].startswith("unrecognized")
+
+
+def test_local_gpsdo_file_wins_and_disagreement_is_noted():
+    gps = {"a_level": "A1", "serial": "S1", "note": "gpsdo S1"}
+    cfg = {"a_level": "A0", "note": "config: crystal"}
+    r = combine_declared(gps, cfg)
+    assert r["a_level"] == "A1" and r["config_disagrees"] is True
+
+
+def test_config_fills_in_when_no_local_file():
+    none = {"a_level": None, "serial": None, "note": "not declared"}
+    cfg = {"a_level": "A1", "note": "config: gpsdo 9DC7A57146"}
+    r = combine_declared(none, cfg)
+    assert r["a_level"] == "A1" and r["note"] == "config: gpsdo 9DC7A57146"
+    assert r["config_disagrees"] is False
+
+
+def test_reference_found_by_id_status_name_or_conf():
+    refs = {"AC0G-B4-status.local": {"reference": "gpsdo:X", "radio_conf": "/etc/radio/radiod@AC0G-B4.conf"},
+            "KFS-NW": {"reference": "crystal", "radio_conf": ""}}
+    assert reference_for(refs, "KFS-NW", "KFS-NW-status.local") == "crystal"
+    assert reference_for(refs, "AC0G-B4", "AC0G-B4-status.local") == "gpsdo:X"
+    assert reference_for({"x": {"reference": "gpsdo:Y", "radio_conf": "/etc/radio/radiod@b1-a.conf"}},
+                         "b1-a", "b1a-status.local") == "gpsdo:Y"
+    assert reference_for(refs, "nope", "nope-status.local") == ""

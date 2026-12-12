@@ -215,3 +215,42 @@ def test_b4_trial_hour_without_loss_reads_no_input_loss():
     b = _map_integrity({"rows": rows, "now": NOW})
     assert b["data"]["radiods"]["b4"]["loss_minutes"] == 0
     assert b["verdict"] == "VALID"
+
+
+# --- Rob's running total joins the verdict (positive = loss; Rob, 12-12) ------------
+
+def _rob_rows(totals, total=True):
+    rows = hour(journal_source="rob", rob_xfers_failed=0, rob_xfers_short=0, total=total)
+    for r, t in zip(rows, totals):
+        r["input_total_samples"] = t
+    return rows
+
+
+def test_rob_total_step_of_two_transfers_is_loss():
+    totals = [0] * 30 + [518_400] * 30
+    b = _map_integrity({"rows": _rob_rows(totals), "now": NOW})
+    assert b["verdict"] == "INVALID"
+    d = b["data"]["radiods"]["b4"]
+    assert d["rob_loss_minutes"] == 1 and d["rob_lost_samples"] == 518_400
+
+
+def test_rob_total_wander_within_a_transfer_is_not_loss():
+    totals = [(-1) ** i * 100_000 for i in range(60)]
+    assert _map_integrity({"rows": _rob_rows(totals), "now": NOW})["verdict"] == "VALID"
+
+
+def test_rob_total_reset_by_a_restart_is_not_loss():
+    totals = [5_000_000] * 20 + [0] * 40
+    assert _map_integrity({"rows": _rob_rows(totals), "now": NOW})["verdict"] == "VALID"
+
+
+def test_rob_total_absent_reads_none():
+    b = _map_integrity({"rows": hour(), "now": NOW})
+    assert b["data"]["radiods"]["b4"]["rob_lost_samples"] is None
+
+
+def test_rob_total_steady_drift_on_a_steps_only_station_is_not_loss():
+    # A host clock on internet NTP walks the total slowly (AI6VN-1, Rob 12-12).
+    totals = [20_000 * i for i in range(60)]
+    b = _map_integrity({"rows": _rob_rows(totals, total=False), "now": NOW})
+    assert b["data"]["radiods"]["b4"]["rob_loss_minutes"] == 0

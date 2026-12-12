@@ -166,6 +166,51 @@ def declared_a_level(reports, radiod_id: str, now: float) -> dict:
     return {"a_level": hint, "serial": serial, "note": f"gpsdo {serial}"}
 
 
+def config_a_level(reference) -> dict:
+    """The A-level sigmond's own config declares for a radiod.
+
+    ``[radiod.<id>] reference`` in coordination.toml: "gpsdo:<serial>" for a
+    GPSDO this host's gpsdo-monitor cannot see (another host, a splitter), or
+    "crystal".  Health is not visible from here, so the note says whose word
+    it is."""
+    ref = (reference or "").strip()
+    if not ref:
+        return {"a_level": None, "note": "no config line"}
+    if ref == "crystal":
+        return {"a_level": "A0", "note": "config: crystal"}
+    if ref.startswith("gpsdo:") and len(ref) > len("gpsdo:"):
+        return {"a_level": "A1",
+                "note": f"config: gpsdo {ref[len('gpsdo:'):]} (health not visible here)"}
+    return {"a_level": None, "note": f"unrecognized config reference {ref!r}"}
+
+
+def combine_declared(gpsdo: dict, config: dict) -> dict:
+    """One declared A-level from the local gpsdo-monitor and the config line.
+
+    The local gpsdo-monitor wins: it sees the device's health.  The config
+    line fills in where no local file speaks.  A disagreement is reported,
+    never resolved silently."""
+    out = dict(gpsdo)
+    c = (config or {}).get("a_level")
+    g = gpsdo.get("a_level")
+    out["config_disagrees"] = bool(g and c and g != c)
+    if not g and c:
+        out["a_level"] = c
+        out["note"] = config["note"]
+    return out
+
+
+def reference_for(radiods: dict, radiod_id: str, status_addr: str) -> str:
+    """The config reference for a radiod, matched by id, status name, or the
+    radiod@<id>.conf it runs (coordination keys radiods either way)."""
+    conf = f"radiod@{radiod_id}.conf"
+    for key, r in (radiods or {}).items():
+        if (key == radiod_id or key == status_addr
+                or str(r.get("radio_conf", "")).endswith("/" + conf)):
+            return str(r.get("reference", "") or "")
+    return ""
+
+
 def measured_a_level(ppm_values, t_level) -> dict:
     """The A-level the RX888's own rate shows against the host clock.
 

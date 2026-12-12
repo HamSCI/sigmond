@@ -563,3 +563,13 @@ class UploadsPolicyTests(unittest.TestCase):
         coord = parse_coordination(tomllib.loads('[host]\ncall = "AC0G"\n'))
         self.assertTrue(coord.uploads.enabled)
         self.assertEqual(coord.uploads.reason, "")
+
+
+class RadiodReferenceTests(unittest.TestCase):
+    def test_reference_is_parsed(self):
+        c = parse_coordination({"radiod": {"KFS-NW": {"reference": "gpsdo:9DC7A57146"}}})
+        self.assertEqual(c.radiods["KFS-NW"].reference, "gpsdo:9DC7A57146")
+
+    def test_reference_defaults_empty(self):
+        c = parse_coordination({"radiod": {"KFS-NW": {}}})
+        self.assertEqual(c.radiods["KFS-NW"].reference, "")

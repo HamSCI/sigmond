@@ -34,6 +34,7 @@ SDR_EVENTS = "/var/lib/sigmond/sdr-events.jsonl"
 RADIO_CONF_DIR = "/etc/radio"
 GPSDO_RUN_DIR = "/run/gpsdo"
 AUTHORITY_PATH = "/run/hf-timestd/authority.json"
+COORDINATION_PATH = "/etc/sigmond/coordination.toml"
 AUTHORITY_FRESH_S = 300.0
 
 KEEP_DAYS = 30
@@ -300,6 +301,16 @@ class Sources:
         except (OSError, ValueError):
             return None
 
+    def radiod_references(self):
+        """{coordination key: {"reference", "radio_conf"}} from
+        /etc/sigmond/coordination.toml (stdlib TOML; no sigmond import)."""
+        import tomllib
+        with open(COORDINATION_PATH, "rb") as fh:
+            raw = tomllib.load(fh)
+        return {k: {"reference": str((v or {}).get("reference", "") or ""),
+                    "radio_conf": str((v or {}).get("radio_conf", "") or "")}
+                for k, v in (raw.get("radiod") or {}).items()}
+
     def gpsdo_reports(self):
         reports = []
         for path in glob.glob(os.path.join(GPSDO_RUN_DIR, "*.json")):
@@ -356,8 +367,13 @@ def sample_once(now: float, paths: dict, sources, write: bool = True) -> list:
 
     auth = sources.authority() or {}
     t_level = auth.get("t_level_active")
-    gpsdo = sources.gpsdo_reports()
     errors = []
+    gpsdo = sources.gpsdo_reports()
+    try:
+        refs = sources.radiod_references()
+    except Exception as exc:                                     # noqa: BLE001
+        refs = {}
+        errors.append(f"coordination: {exc.__class__.__name__}: {exc}")
     try:
         radiods = sources.configured_radiods()
     except Exception as exc:                                     # noqa: BLE001
@@ -384,7 +400,9 @@ def sample_once(now: float, paths: dict, sources, write: bool = True) -> list:
         if isinstance(prev, dict):
             prev = dict(prev, drops=_int_keys(prev.get("drops")))
         unit = f"radiod@{rid}.service"
-        declared = integrity.declared_a_level(gpsdo, rid, now)
+        declared = integrity.combine_declared(
+            integrity.declared_a_level(gpsdo, rid, now),
+            integrity.config_a_level(integrity.reference_for(refs, rid, addr)))
         mine = sidecars if len(radiods) == 1 else []
         cursor, new_n = rs.get("cursor"), rs.get("nrestarts")
         journal, status, drops = [], None, None
@@ -415,6 +433,7 @@ def sample_once(now: float, paths: dict, sources, write: bool = True) -> list:
             row["ruler_state"] = "down"
         row["status_addr"] = addr
         row["a_declared_note"] = declared["note"]
+        row["a_config_disagrees"] = declared.get("config_disagrees")
         row["a_measured_note"] = measured["note"]
         out.append(row)
         state[rid] = {"prev": new_prev, "cursor": cursor, "nrestarts": new_n}

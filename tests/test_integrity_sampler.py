@@ -62,6 +62,9 @@ class Fake:
     def gpsdo_reports(self):
         return []
 
+    def radiod_references(self):
+        return {}
+
 
 def lines(d, day="20261212"):
     return [json.loads(l) for l in (d / f"{day}.jsonl").read_text().splitlines()]
@@ -243,3 +246,26 @@ def test_sdr_events_failure_is_not_fatal(tmp_path):
     got = lines(tmp_path)
     assert got[-1]["kind"] == "sampler" and "bad record" in got[-1]["error"]
     assert any(l["kind"] == "radiod" for l in got)
+
+
+
+def test_config_reference_declares_the_a_level(tmp_path):
+    fake = Fake(radiods=(("KFS-NW", "KFS-NW-status.local"),))
+    fake.radiod_references = lambda: {"KFS-NW": {"reference": "gpsdo:9DC7A57146", "radio_conf": ""}}
+    src.sample_once(NOW, paths(tmp_path), fake)
+    row = [l for l in lines(tmp_path) if l["kind"] == "radiod"][0]
+    assert row["a_declared"] == "A1"
+    assert "config: gpsdo 9DC7A57146" in row["a_declared_note"]
+    assert row["a_config_disagrees"] is False
+    assert row["floor_total"] is True          # T6 + A1
+
+
+def test_unreadable_config_is_not_fatal(tmp_path):
+    fake = Fake(radiods=(("b4", "b4-status.local"),))
+    def boom():
+        raise PermissionError("coordination.toml")
+    fake.radiod_references = boom
+    src.sample_once(NOW, paths(tmp_path), fake)
+    got = lines(tmp_path)
+    assert any(l["kind"] == "radiod" for l in got)
+    assert "coordination.toml" in got[-1]["error"]
