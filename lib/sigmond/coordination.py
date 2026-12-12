@@ -87,6 +87,10 @@ class Radiod:
     # physical SDR is already named, and only prompt when a *new*
     # serial appears on the USB bus.
     sdr_serial: str = ""
+    # What clocks this radiod's SDR, when no gpsdo-monitor on THIS host says
+    # so: "gpsdo:<serial>" (a GPSDO on another host or behind a splitter) or
+    # "crystal".  The integrity sampler reads it as the declared A-level.
+    reference: str = ""
 
     @property
     def effective_status_dns(self) -> str:
@@ -301,6 +305,7 @@ def parse_coordination(raw: dict, source_path: Optional[Path] = None) -> Coordin
             cores=rcfg.get('cores', ''),
             radio_conf=rcfg.get('radio_conf', ''),
             sdr_serial=str(rcfg.get('sdr_serial', '') or '').strip(),
+            reference=str(rcfg.get('reference', '') or '').strip(),
         )
 
     cpu_raw = raw.get('cpu', {}) or {}

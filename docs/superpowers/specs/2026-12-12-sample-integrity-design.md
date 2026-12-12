@@ -149,3 +149,18 @@ from day one, but `rollup()` skips it until Michael sets the tolerable level.
 
 File layout inside sigmond, the journal cursor mechanics, how the sampler finds each radiod's status
 address (today's poll read it from `/etc/radio/radiod@<id>.conf`), and the exact JSON field names.
+
+## Changed after the B4 trial and Rob's 12-12 report
+
+- The status ruler's floor is 5 ms, not one transfer.  radiod stamps GPS_TIME when its status thread
+  answers, so each one-minute read lands up to a few ms late; an hour on B4 wandered ±3.5 ms with no
+  loss.  A 3-minute envelope with a 5 ms floor gave no false step there and caught injected 5 and
+  10 ms steps.  The one-transfer floor belongs to a check inside radiod (Rob's line, the fork's).
+- The measured A-level is deferred: the status ruler cannot resolve 0.1 ppm in an hour.  It returns
+  with a multi-hour method, calibrated on B4.
+- A radiod's reference can be declared in sigmond's own config, for a GPSDO this host's gpsdo-monitor
+  cannot see (KFS-MAIN's Mini drives four radiods on other hosts; B1's radios sit on a splitter):
+  `[radiod.<id>] reference = "gpsdo:<serial>"` or `"crystal"` in coordination.toml.  A local
+  gpsdo-monitor file still wins, because it sees the device's health; a disagreement is reported.
+- Rob's running total joins the hourly verdict (positive = samples lost, Rob 12-12), at a floor of one
+  transfer; on a steps-only station the hour's typical minute change is removed first.

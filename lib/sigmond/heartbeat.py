@@ -452,9 +452,24 @@ def _map_integrity(raw) -> dict:
             srt = sorted(ok)
             base = srt[len(srt) // 2]
         steps = _persistent_steps([s - base for s in ok], floor)
+        # Rob's running total (positive = samples lost, Rob 12-12): a check
+        # inside radiod, so its floor is one transfer.  Its minute-to-minute
+        # change is the series; a radiod restart re-bases it (a drop), which
+        # the envelope reads as a fall, never as loss.
+        rob = [r.get("input_total_samples") for r in rs
+               if r.get("input_total_samples") is not None]
+        rob_d = [b - a for a, b in zip(rob, rob[1:])]
+        if rob_d and not keeps_total:
+            # Steps only: take out the hour's typical minute (clock walk).
+            srt = sorted(rob_d)
+            rob_d = [d - srt[len(srt) // 2] for d in rob_d]
+        rob_steps = (_persistent_steps(rob_d, INTEGRITY_TRANSFER_SAMPLES)
+                     if len(rob) > 1 else None)
         d = {
             "minutes": len(rs), "ok_minutes": len(ok),
             "loss_minutes": len(steps),
+            "rob_loss_minutes": len(rob_steps) if rob_steps is not None else None,
+            "rob_lost_samples": sum(rob_steps) if rob_steps is not None else None,
             "input_lost_samples": sum(steps) if ok else None,
             "baseline_samples": base if ok else None,
             "usb_failed_samples": total(r.get("usb_failed_samples") for r in rs),
@@ -472,7 +487,7 @@ def _map_integrity(raw) -> dict:
             "causes": _unique(c for r in rs for c in r.get("causes") or [])[:10],
         }
         radiods[rid] = d
-        loss = bool(steps) or any((d[k] or 0) > 0 for k in (
+        loss = bool(steps) or bool(rob_steps) or any((d[k] or 0) > 0 for k in (
             "usb_failed_samples", "fx3_pib", "zero_blocks", "rob_xfers_failed",
             "client_fill_samples", "radiod_down_s"))
         any_loss = any_loss or loss
