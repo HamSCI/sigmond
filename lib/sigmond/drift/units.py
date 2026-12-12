@@ -57,6 +57,7 @@ INSTALL_ENABLED_TIMERS = (
     "sigmond-sdr-recover.timer",
     "sigmond-storage-trim-all.timer",
     "sigmond-gap-hourly.timer",
+    "sigmond-integrity.timer",
     "sigmond-drift.timer",
     "sigmond-location-check.timer",
     "sigmond-timing-reconcile.timer",

@@ -909,6 +909,15 @@ $SUDO ln -sf "$REPO_DIR/scripts/sigmond-gap-hourly" \
         /usr/local/sbin/sigmond-gap-hourly
 ok "sigmond-gap-hourly symlink installed"
 
+# Helper script invoked by sigmond-integrity.service (sample integrity, one row
+# per radiod per minute; docs/superpowers/specs/2026-12-12-sample-integrity-design.md).
+info "Installing sigmond-integrity → /usr/local/sbin/"
+$SUDO chmod a+x "$REPO_DIR/scripts/sigmond-integrity"
+$SUDO ln -sf "$REPO_DIR/scripts/sigmond-integrity" \
+        /usr/local/sbin/sigmond-integrity
+$SUDO install -d -m 0755 -o sigmond -g sigmond /var/lib/sigmond/integrity
+ok "sigmond-integrity symlink installed"
+
 # Helper daemon for sigmond-radiod-thread-pin.service.  systemd's CPUAffinity=
 # confines radiod to a SET of CPUs; inside that set the load balancer moves
 # threads around, and it does -- W3USR-06's fft thread changed cores twice in
@@ -1272,6 +1281,9 @@ $SUDO systemctl enable --now sigmond-storage-trim-all.timer
 # without hf-timestd, so it's safe to always enable (same reasoning as the
 # trim timer above re: greenfield-safe).
 $SUDO systemctl enable --now sigmond-gap-hourly.timer 2>/dev/null || true
+# Sample-integrity sampler: ConditionPathExistsGlob=/etc/radio/radiod@*.conf keeps
+# it inert on a host with no radiod, so it is safe to enable everywhere.
+$SUDO systemctl enable --now sigmond-integrity.timer 2>/dev/null || true
 # Daily drift report (smd align --report).  Enable only: the calendar starts it
 # (Persistent=true catches a missed run on the next boot).
 $SUDO systemctl enable sigmond-drift.timer 2>/dev/null || true

@@ -1,0 +1,217 @@
+"""The heartbeat's integrity block, kept out of the rollup; timing names its
+A-level (plan Task 6)."""
+import json
+from datetime import datetime, timezone
+
+import pytest
+
+from sigmond import heartbeat, heartbeat_schema
+from sigmond.heartbeat import (ReaderUnavailable, _map_integrity, _map_timing,
+                               _read_integrity, assemble, rollup)
+
+NOW = datetime(2026, 12, 12, 18, 30, 30, tzinfo=timezone.utc).timestamp()
+CONFIG = {"station": "AC0G-B4", "interval_sec": 300}
+
+
+def utc(t):
+    return datetime.fromtimestamp(t, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def rrow(t, rid="b4", shortfall=0, state="ok", total=True, **kw):
+    r = {"kind": "radiod", "utc": utc(t), "radiod": rid, "ruler": "status",
+         "ruler_state": state, "input_shortfall_samples": shortfall if state == "ok" else None,
+         "input_ppm": None, "input_total_samples": None, "usb_failed_samples": None,
+         "fx3_pib": None, "steps": [], "zero_blocks": 0, "client_fill_samples": None,
+         "client_fill_runs": None, "radiod_down_s": 0.0, "restarts": 0,
+         "status_error": None, "causes": [], "t_level": "T6", "a_declared": "A1",
+         "a_measured": "A1", "a_disagree": False, "floor_samples": 259_200,
+         "floor_total": total}
+    r.update(kw)
+    return r
+
+
+def hour(**kw):
+    return [rrow(NOW - 60 * i, **kw) for i in range(59, -1, -1)]
+
+
+def write(tmp_path, rows):
+    day = datetime.fromtimestamp(NOW, tz=timezone.utc).strftime("%Y%m%d")
+    (tmp_path / f"{day}.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
+
+
+def valid(reason="ok"):
+    return {"verdict": "VALID", "reason": reason}
+
+
+def test_integrity_is_a_station_block():
+    assert "integrity" in heartbeat_schema.BLOCK_NAMES
+    assert heartbeat_schema.BLOCK_NAMES.index("integrity") == \
+        heartbeat_schema.BLOCK_NAMES.index("gaps") + 1
+
+
+def test_integrity_not_in_rollup():
+    blocks = {n: valid() for n in heartbeat_schema.BLOCK_NAMES}
+    blocks["integrity"] = {"verdict": "INVALID", "reason": "b4: input 1 xfer"}
+    assert rollup(blocks)["verdict"] == "VALID"
+
+
+def test_integrity_block_validates():
+    readers = {n: (lambda: None) for n in heartbeat_schema.BLOCK_NAMES}
+    readers["integrity"] = lambda: {"rows": hour(), "now": NOW}
+    env = assemble(NOW, CONFIG, readers)
+    assert "integrity" in env["blocks"]
+    assert heartbeat_schema.validate(env) == []
+
+
+def test_integrity_stale_is_indeterminate(tmp_path):
+    write(tmp_path, [rrow(NOW - 200)])
+    with pytest.raises(ReaderUnavailable):
+        _read_integrity(str(tmp_path), now=NOW)
+
+
+def test_integrity_missing_dir_is_unavailable(tmp_path):
+    with pytest.raises(ReaderUnavailable):
+        _read_integrity(str(tmp_path / "absent"), now=NOW)
+
+
+def test_integrity_reads_last_hour_only(tmp_path):
+    write(tmp_path, [rrow(NOW - 4000)] + hour() + [{"kind": "sampler", "utc": utc(NOW - 30)}])
+    raw = _read_integrity(str(tmp_path), now=NOW)
+    assert len([r for r in raw["rows"] if r["kind"] == "radiod"]) == 60
+
+
+def test_integrity_clean_hour_valid():
+    b = _map_integrity({"rows": hour(), "now": NOW})
+    assert b["verdict"] == "VALID"
+    assert b["reason"] == "b4: input 0 smp (floor 1 xfer, total) · zeros 0 blk · down 0 s"
+
+
+def test_integrity_one_transfer_step_invalid():
+    rows = hour()
+    rows[30]["input_shortfall_samples"] = 300_000
+    b = _map_integrity({"rows": rows, "now": NOW})
+    assert b["verdict"] == "INVALID"
+    assert b["data"]["radiods"]["b4"]["loss_minutes"] == 1
+
+
+def test_integrity_jitter_within_floor_valid():
+    rows = hour()
+    rows[10]["input_shortfall_samples"] = 200_000
+    rows[11]["input_shortfall_samples"] = -200_000
+    assert _map_integrity({"rows": rows, "now": NOW})["verdict"] == "VALID"
+
+
+def test_integrity_steps_only_drift_is_not_loss():
+    b = _map_integrity({"rows": hour(shortfall=15_552, total=False), "now": NOW})
+    assert b["verdict"] == "VALID"
+    assert "steps" in b["reason"]
+
+
+def test_integrity_steps_only_step_is_loss():
+    rows = hour(shortfall=15_552, total=False)
+    rows[20]["input_shortfall_samples"] = 15_552 + 300_000
+    assert _map_integrity({"rows": rows, "now": NOW})["verdict"] == "INVALID"
+
+
+def test_integrity_zero_block_invalid():
+    rows = hour()
+    rows[5]["zero_blocks"] = 1
+    b = _map_integrity({"rows": rows, "now": NOW})
+    assert b["verdict"] == "INVALID" and "zeros 1 blk" in b["reason"]
+
+
+def test_integrity_no_status_radiod_indeterminate():
+    b = _map_integrity({"rows": hour(state="no-status"), "now": NOW})
+    assert b["verdict"] == "INDETERMINATE"
+
+
+def test_integrity_two_radiods_reason_joined():
+    rows = hour() + hour(rid="b1-b")
+    b = _map_integrity({"rows": rows, "now": NOW})
+    assert b["reason"].startswith("b1-b: ") and "; b4: " in b["reason"]
+
+
+def test_timing_reason_leads_with_levels():
+    raw = {"t_level_active": "T6", "sigma_ns": 40, "t_level_witnesses": ["T6"],
+           "disagreement_flags": [], "source": "hf-timestd-authority", "a_level": "A1",
+           "integrity_levels": {"a_declared": "A1", "a_measured": "A1"}}
+    b = _map_timing(raw)
+    assert b["reason"].startswith("T6 · A1 (declared A1, measured A1)")
+    assert b["data"]["a_level"] == "A1"
+
+
+def test_timing_reason_falls_back_to_authority():
+    raw = {"t_level_active": "T6", "sigma_ns": 40, "t_level_witnesses": ["T6"],
+           "disagreement_flags": [], "source": "hf-timestd-authority", "a_level": "A1",
+           "integrity_levels": None}
+    assert _map_timing(raw)["reason"].startswith("T6 · A1?")
+
+
+def test_timing_reason_unknown_a_level():
+    raw = {"t_level_active": "T2", "sigma_ns": None, "t_level_witnesses": ["T2"],
+           "disagreement_flags": [], "source": "hf-timestd-authority"}
+    assert _map_timing(raw)["reason"].startswith("T2 · A?")
+
+
+def test_default_readers_include_integrity():
+    assert "integrity" in heartbeat.default_readers()
+
+
+def test_transfer_samples_matches_the_sampler():
+    # heartbeat keeps its own copy so sigmond.integrity stays out of smd's
+    # preload closure; this pins the two together.
+    from sigmond import integrity
+    assert heartbeat.INTEGRITY_TRANSFER_SAMPLES == integrity.TRANSFER_SAMPLES
+
+
+# --- final-review fixes ---------------------------------------------------------
+
+def test_newest_minute_without_status_is_indeterminate():
+    rows = hour()
+    rows[-1]["ruler_state"] = "no-status"
+    rows[-1]["input_shortfall_samples"] = None
+    assert _map_integrity({"rows": rows, "now": NOW})["verdict"] == "INDETERMINATE"
+
+
+def test_one_sided_jitter_is_not_loss():
+    rows = hour()
+    rows[10]["input_shortfall_samples"] = 300_000
+    rows[11]["input_shortfall_samples"] = -300_000
+    assert _map_integrity({"rows": rows, "now": NOW})["verdict"] == "VALID"
+
+
+def test_step_in_the_last_two_minutes_waits_for_confirmation():
+    rows = hour()
+    rows[-1]["input_shortfall_samples"] = 300_000
+    assert _map_integrity({"rows": rows, "now": NOW})["verdict"] == "VALID"
+
+
+def test_down_radiod_is_invalid_with_its_downtime():
+    rows = hour()
+    rows[-1].update(ruler_state="down", input_shortfall_samples=None, radiod_down_s=60.0)
+    b = _map_integrity({"rows": rows, "now": NOW})
+    assert b["verdict"] == "INVALID" and "down 60 s" in b["reason"]
+
+
+def test_unmeasured_input_is_null_in_data():
+    b = _map_integrity({"rows": hour(state="no-status"), "now": NOW})
+    assert b["data"]["radiods"]["b4"]["input_lost_samples"] is None
+
+
+def test_rob_failed_transfers_are_loss():
+    rows = hour(journal_source="rob", rob_xfers_failed=0, rob_xfers_short=0)
+    rows[5]["rob_xfers_failed"] = 2
+    b = _map_integrity({"rows": rows, "now": NOW})
+    assert b["verdict"] == "INVALID" and b["data"]["radiods"]["b4"]["rob_xfers_failed"] == 2
+
+
+def test_b4_trial_hour_without_loss_reads_no_input_loss():
+    # B4 12-12 20:03-21:04Z: real per-minute shortfalls (status ruler), no loss.
+    import pathlib
+    sh = json.loads((pathlib.Path(__file__).parent / "fixtures" /
+                     "integrity_b4_trial_shortfalls.json").read_text())
+    rows = [rrow(NOW - 60 * (len(sh) - 1 - i), shortfall=s, floor_samples=648_000)
+            for i, s in enumerate(sh)]
+    b = _map_integrity({"rows": rows, "now": NOW})
+    assert b["data"]["radiods"]["b4"]["loss_minutes"] == 0
+    assert b["verdict"] == "VALID"

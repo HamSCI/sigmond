@@ -404,7 +404,7 @@ class TestPolicyFromEnv(unittest.TestCase):
         policies = policy_from_env(env={})
         by_target = {(p.target_db, p.target_table): p for p in policies}
         self.assertEqual(by_target[("psk",  "spots")].max_age_seconds,
-                         60 * 60)             # default 60 min
+                         24 * 60 * 60)        # default 24 h, as wspr
         self.assertEqual(by_target[("wspr", "spots")].max_age_seconds,
                          24 * 60 * 60)        # default 24 h
         self.assertEqual(by_target[("wspr", "noise")].max_age_seconds,
@@ -418,6 +418,18 @@ class TestPolicyFromEnv(unittest.TestCase):
                          7 * 24 * 60 * 60)    # default 7 days
         for p in policies:
             self.assertEqual(p.source, "default")
+
+    def test_psk_spots_outlast_a_link_outage_like_wspr(self):
+        # Under server-merge the uploader deletes a psk row once the
+        # server acks it, so any row still in the sink is unsent.  A
+        # 60-min trim deleted every FT8/FT4 spot of KC4AAA-2's 5-hour
+        # satellite gap on 2026-12-10.  psk must keep unsent spots as
+        # long as wspr does.
+        policies = policy_from_env(env={})
+        by_target = {(p.target_db, p.target_table): p for p in policies}
+        self.assertGreaterEqual(
+            by_target[("psk", "spots")].max_age_seconds,
+            by_target[("wspr", "spots")].max_age_seconds)
 
     def test_psk_env_override_applies(self):
         policies = policy_from_env(env={"PSK_RETENTION_MIN": "120"})
@@ -445,8 +457,8 @@ class TestPolicyFromEnv(unittest.TestCase):
         policies = policy_from_env(env={"PSK_RETENTION_MIN": "0"})
         psk = [p for p in policies if (p.target_db, p.target_table)
                == ("psk", "spots")][0]
-        # 0 means "use default" (60 min), which is above the floor.
-        self.assertEqual(psk.max_age_seconds, 60 * 60)
+        # 0 means "use default" (24 h), which is above the floor.
+        self.assertEqual(psk.max_age_seconds, 24 * 60 * 60)
 
     def test_superdarn_env_override_applies(self):
         policies = policy_from_env(env={"SUPERDARN_RETENTION_MIN": "1440"})
@@ -495,7 +507,7 @@ class TestPolicyFromEnv(unittest.TestCase):
         policies = policy_from_env(env={"PSK_RETENTION_MIN": "tomorrow"})
         psk = [p for p in policies if (p.target_db, p.target_table)
                == ("psk", "spots")][0]
-        self.assertEqual(psk.max_age_seconds, 60 * 60)
+        self.assertEqual(psk.max_age_seconds, 24 * 60 * 60)
 
 
 # ---- plan_trim_all + execute_trim_all (PR 4) -----------------------------
@@ -510,11 +522,14 @@ class TestPlanTrimAll(unittest.TestCase):
         self.now = datetime(2026, 5, 18, 12, 0, 0, tzinfo=timezone.utc)
         self.now_fn = lambda: self.now
         conn = _seed_db(self.db_path)
-        # Three psk rows: two old (3h ago, beyond 60min default), one fresh.
+        # Four psk rows: two old (30h, 26h: beyond the 24h default), one
+        # held through a 5-hour link outage (must survive), one fresh.
         _insert(conn, target_db="psk",  target_table="spots",
-                queued_at=self.now - timedelta(hours=3))
+                queued_at=self.now - timedelta(hours=30))
         _insert(conn, target_db="psk",  target_table="spots",
-                queued_at=self.now - timedelta(hours=2))
+                queued_at=self.now - timedelta(hours=26))
+        _insert(conn, target_db="psk",  target_table="spots",
+                queued_at=self.now - timedelta(hours=5))
         _insert(conn, target_db="psk",  target_table="spots",
                 queued_at=self.now - timedelta(minutes=10))
         # Two wspr rows: one old (48h, beyond 24h default), one fresh (1h).
@@ -528,8 +543,8 @@ class TestPlanTrimAll(unittest.TestCase):
         Path(self.db_path).unlink(missing_ok=True)
 
     def test_default_policies_plan_correct_per_target(self):
-        # With defaults: psk=60m, wspr=24h. Two psk rows are >60m old,
-        # one wspr row is >24h old.
+        # With defaults: psk=24h, wspr=24h. Two psk rows are >24h old
+        # (the 5h outage row stays), one wspr row is >24h old.
         plans = plan_trim_all(
             self.db_path,
             policies=policy_from_env(env={}),

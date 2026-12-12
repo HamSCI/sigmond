@@ -1,0 +1,33 @@
+# /etc/systemd/system/sigmond-integrity.service
+[Unit]
+Description=Sample integrity: one minute of each radiod's sample accounting
+Documentation=https://github.com/HamSCI/sigmond
+# Inert on a host with no radiod (a clients-only station has nothing to count).
+ConditionPathExistsGlob=/etc/radio/radiod@*.conf
+
+[Service]
+Type=oneshot
+# Not root: the code lives in a checkout the sigmond user can write, so root
+# would hand that user root.  The journal group is all the sampler needs.
+User=sigmond
+Group=sigmond
+SupplementaryGroups=systemd-journal
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/var/lib/sigmond/integrity
+PrivateTmp=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+Nice=10
+IOWeight=10
+# numpy (via ka9q-python) starts a math thread per core on import: 1.48 s of
+# CPU per run on B4's 14 cores, 0.25 s with one thread.
+Environment=OPENBLAS_NUM_THREADS=1
+Environment=OMP_NUM_THREADS=1
+Environment=MKL_NUM_THREADS=1
+ExecStart=/usr/local/sbin/sigmond-integrity
+TimeoutStartSec=50
+
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=sigmond-integrity

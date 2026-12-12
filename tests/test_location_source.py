@@ -152,6 +152,27 @@ def test_location_check_timer_not_started_after_a_failed_align(tmp_path):
     assert "align did not finish cleanly" in out
 
 
+def test_location_check_timer_already_running_is_not_called_unstarted(tmp_path):
+    """KC4AAA-1, 2026-12-09: an align that did not finish cleanly printed
+    "enabled but not started" while the timer was active and fired every
+    10 min.  Ask systemd before saying it."""
+    calls, unit_dir = _own_units(tmp_path)
+
+    def fake_run(argv, **k):
+        calls.append(list(argv))
+        out = "active\n" if argv[:2] == ["systemctl", "is-active"] else ""
+        return subprocess.CompletedProcess(argv, 0, out, "")
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out):
+        smd._align_start_timers(unit_dir=unit_dir, run=fake_run, rc=1,
+                                no_restart=False)
+    text = out.getvalue()
+    assert "not started" not in text
+    assert "sigmond-location-check.timer already running" in text
+    assert not any("--now" in c and "sigmond-location-check.timer" in c
+                   for c in calls)
+
+
 def test_location_check_service_inert_without_gpsdo():
     root = Path(__file__).resolve().parent.parent / "systemd"
     svc = (root / "sigmond-location-check.service").read_text().splitlines()

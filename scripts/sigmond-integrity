@@ -1,0 +1,36 @@
+#!/usr/bin/env python3
+"""Thin executable wrapper for sigmond.integrity_sources.
+
+Installed as /usr/local/sbin/sigmond-integrity (symlink from the repo, the
+gap-hourly pattern); run each minute by sigmond-integrity.service / .timer.
+It needs ka9q-python to read radiod's status, so it re-execs into sigmond's
+venv the way bin/smd does.
+"""
+import os
+import sys
+from pathlib import Path
+
+# One math thread: numpy (via ka9q-python) otherwise starts one per core on
+# import, which costs more CPU than the whole minute's work.
+for _var in ("OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS", "MKL_NUM_THREADS"):
+    os.environ.setdefault(_var, "1")
+
+_SCRIPT = Path(__file__).resolve()
+_VENV_ROOT = _SCRIPT.parent.parent / "venv"
+_VENV_PY = _VENV_ROOT / "bin" / "python"
+if (_VENV_PY.is_file()
+        and not Path(sys.prefix).is_relative_to(_VENV_ROOT)
+        and not os.environ.get("SIGMOND_NO_VENV_REEXEC")):
+    os.execv(str(_VENV_PY), [str(_VENV_PY), str(_SCRIPT), *sys.argv[1:]])
+
+for _candidate in (_SCRIPT.parent.parent / "lib",       # repo layout
+                   Path("/opt/sigmond/lib"),            # installed layout
+                   Path("/usr/local/lib/sigmond")):     # alt installed
+    if (_candidate / "sigmond" / "__init__.py").exists():
+        sys.path.insert(0, str(_candidate))
+        break
+
+from sigmond.integrity_sources import main
+
+if __name__ == "__main__":
+    sys.exit(main())

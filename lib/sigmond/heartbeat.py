@@ -53,10 +53,24 @@ AUTHORITY_PATH = "/run/hf-timestd/authority.json"
 AUTHORITY_FRESHNESS_SEC = 60.0
 
 GAP_TSV_PATH = "/var/log/gap-hourly.tsv"
+# The sample-integrity sampler's rows (sigmond.integrity_sources).
+INTEGRITY_DIR = "/var/lib/sigmond/integrity"
+# The sampler runs every minute; three minutes without a row means it stopped.
+INTEGRITY_MAX_AGE_SEC = 180
+INTEGRITY_WINDOW_SEC = 3600
+# One USB transfer, as sigmond.integrity.TRANSFER_SAMPLES (a test pins the
+# match).  Not imported: that module's closure would join smd's preload lists.
+INTEGRITY_TRANSFER_SAMPLES = 259_200
+# Blocks the board shows but the headline ignores.  `integrity` stays out
+# until Michael sets the tolerable loss level (12-12): with a zero threshold a
+# single zero block would turn most stations' headline INVALID for an hour.
+ROLLUP_EXCLUDED = ("integrity",)
 # 2x the sampler's hourly cadence: one missed run is a hiccup, two means
 # the sampler is not running and the last row is no longer evidence.
 GAP_ROW_MAX_AGE_SEC = 7200
 GAP_ROW_UTC_FORMAT = "%Y-%m-%dT%H:%MZ"
+# The integrity rows stamp to the second.
+GAP_ROW_UTC_FORMAT_S = "%Y-%m-%dT%H:%M:%SZ"
 
 WATERMARKS_DB = "/var/lib/hs-uploader/watermarks.db"
 HS_UPLOADER_SRC = "/opt/git/sigmond/hs-uploader/src"
@@ -103,6 +117,7 @@ class HeartbeatPaths:
     manifest_path: str = MANIFEST_PATH
     authority_json: str = AUTHORITY_PATH
     gap_tsv: str = GAP_TSV_PATH
+    integrity_dir: str = INTEGRITY_DIR
     watermarks_db: str = WATERMARKS_DB
     hs_uploader_src: str = HS_UPLOADER_SRC
     spool_dir: str = SPOOL_DIR
@@ -177,7 +192,8 @@ def rollup(blocks: dict) -> dict:
     declared order, so the same host state always produces the same
     headline rather than one that shuffles with dict iteration.
     """
-    present = [n for n in BLOCK_NAMES if isinstance(blocks.get(n), dict)]
+    present = [n for n in BLOCK_NAMES if isinstance(blocks.get(n), dict)
+               and n not in ROLLUP_EXCLUDED]
     if not present:
         return {"verdict": "INDETERMINATE", "reason": "no blocks assembled"}
     worst = max(_rank(blocks[n].get("verdict")) for n in present)
@@ -344,15 +360,19 @@ def _map_timing(raw) -> dict:
         "t3_unavailable_reason": raw.get("t3_unavailable_reason"),
         "snapshot_age_s": raw.get("snapshot_age_s"),
         "source": raw.get("source"),
+        "a_level": raw.get("a_level"),
+        "a_declared": (raw.get("integrity_levels") or {}).get("a_declared"),
+        "a_measured": (raw.get("integrity_levels") or {}).get("a_measured"),
     }
+    levels = _levels_text(data)
     if data["disagreement_flags"]:
         flags = ", ".join(str(f) for f in data["disagreement_flags"])
-        return _block("INVALID", f"timing sources disagree: {flags}", data)
+        return _block("INVALID", f"{levels}, timing sources disagree: {flags}", data)
     if data["source"] == "standalone-fallback":
         # Measured, but not conclusive: the clock is running unwitnessed.
         return _block(
             "INCONCLUSIVE",
-            "standalone fallback — no adjudicated timing authority", data)
+            f"{levels}, standalone fallback — no adjudicated timing authority", data)
     # hf-timestd really publishes a fully-formed authority.json with no
     # adjudicated tier and no witnesses while the bootstrap coordinator
     # has probing gated (authority_manager._build_bootstrap_pending_state:
@@ -367,7 +387,7 @@ def _map_timing(raw) -> dict:
         missing.append("no witnesses")
     if missing:
         return _block("INCONCLUSIVE",
-                      f"authority present but {' and '.join(missing)}", data)
+                      f"{levels}, authority present but {' and '.join(missing)}", data)
 
     sigma = data["sigma_ns"]
     sigma_txt = f"sigma {sigma} ns" if sigma is not None else "sigma unreported"
@@ -375,9 +395,142 @@ def _map_timing(raw) -> dict:
               if data["t3_unavailable_reason"] else "")
     return _block(
         "VALID",
-        f"{data['tier']} active, {sigma_txt}, "
+        f"{levels}, {data['tier']} active, {sigma_txt}, "
         f"{len(data['t_level_witnesses'])} witness(es){t3_txt}",
         data)
+
+
+def _levels_text(data: dict) -> str:
+    """``T6 · A1 (declared A1, measured A1)``: the board's timing label.
+
+    The A-level comes from gpsdo-monitor's declaration, else the sampler's
+    measurement, else hf-timestd's authority (marked ``?``: where no
+    gpsdo-monitor runs, that value is a config default, not evidence)."""
+    tier = data.get("tier") or "T?"
+    decl, meas = data.get("a_declared"), data.get("a_measured")
+    if decl or meas:
+        a = decl or meas
+        return (f"{tier} · {a} (declared {decl or 'none'}, "
+                f"measured {meas or 'none'})")
+    if data.get("a_level"):
+        return f"{tier} · {data['a_level']}?"
+    return f"{tier} · A?"
+
+
+def _map_integrity(raw) -> dict:
+    """An hour of sample-integrity rows -> one verdict.
+
+    A loss event: an input minute whose shortfall passes the floor (against
+    zero where the station keeps a running total, against the hour's median
+    where it sees steps only, so a crystal's steady drift is not loss), or any
+    failed transfer, FX3 overflow, zero block, client fill or radiod downtime.
+    """
+    rows = [r for r in (raw or {}).get("rows") or []
+            if isinstance(r, dict) and r.get("kind") == "radiod"]
+    if not rows:
+        return _block("INDETERMINATE", "no integrity rows in the last hour")
+    by = {}
+    for r in rows:
+        by.setdefault(str(r.get("radiod")), []).append(r)
+
+    def total(vals):
+        vals = [v for v in vals if v is not None]
+        return sum(vals) if vals else None
+
+    radiods, parts, any_loss, any_blind = {}, [], False, False
+    for rid in sorted(by):
+        rs = by[rid]
+        last = rs[-1]
+        floor = last.get("floor_samples") or INTEGRITY_TRANSFER_SAMPLES
+        keeps_total = bool(last.get("floor_total"))
+        ok = [r["input_shortfall_samples"] for r in rs
+              if r.get("ruler_state") == "ok"
+              and r.get("input_shortfall_samples") is not None]
+        if keeps_total or not ok:
+            base = 0
+        else:
+            srt = sorted(ok)
+            base = srt[len(srt) // 2]
+        steps = _persistent_steps([s - base for s in ok], floor)
+        d = {
+            "minutes": len(rs), "ok_minutes": len(ok),
+            "loss_minutes": len(steps),
+            "input_lost_samples": sum(steps) if ok else None,
+            "baseline_samples": base if ok else None,
+            "usb_failed_samples": total(r.get("usb_failed_samples") for r in rs),
+            "fx3_pib": total(r.get("fx3_pib") for r in rs),
+            "rob_xfers_failed": total(r.get("rob_xfers_failed") for r in rs),
+            "rob_xfers_short": total(r.get("rob_xfers_short") for r in rs),
+            "zero_blocks": total(r.get("zero_blocks") for r in rs),
+            "client_fill_samples": total(r.get("client_fill_samples") for r in rs),
+            "radiod_down_s": total(r.get("radiod_down_s") for r in rs),
+            "restarts": total(r.get("restarts") for r in rs),
+            "floor_samples": floor, "floor_total": keeps_total,
+            "ruler": last.get("ruler"),
+            "a_declared": last.get("a_declared"), "a_measured": last.get("a_measured"),
+            "a_disagree": last.get("a_disagree"),
+            "causes": _unique(c for r in rs for c in r.get("causes") or [])[:10],
+        }
+        radiods[rid] = d
+        loss = bool(steps) or any((d[k] or 0) > 0 for k in (
+            "usb_failed_samples", "fx3_pib", "zero_blocks", "rob_xfers_failed",
+            "client_fill_samples", "radiod_down_s"))
+        any_loss = any_loss or loss
+        # Blind when no minute measured, or when the newest minute could not
+        # read radiod's status (a radiod that just stopped answering).
+        any_blind = any_blind or not ok or last.get("ruler_state") == "no-status"
+
+        def show(v, fmt="{:g}"):
+            return "?" if v is None else fmt.format(v)
+        parts.append(
+            f"{rid}: input {show(d['input_lost_samples'] if ok else None)} smp "
+            f"(floor {_floor_text(last, floor)}, "
+            f"{'total' if keeps_total else 'steps'}) · "
+            f"zeros {show(d['zero_blocks'])} blk · "
+            f"down {show(d['radiod_down_s'], '{:.0f}')} s")
+    reason = "; ".join(parts)
+    data = {"radiods": radiods}
+    if any_loss:
+        return _block("INVALID", reason, data)
+    if any_blind:
+        return _block("INDETERMINATE", reason, data)
+    return _block("VALID", reason, data)
+
+
+#: Minutes a step must hold before it counts: a read that lands late by a
+#: millisecond or two reads as a shortfall, and gives it back the next minute.
+INTEGRITY_CONFIRM_MIN = 3
+
+
+def _floor_text(row: dict, floor) -> str:
+    """The floor as the reason shows it: ms when the row knows its rate."""
+    ms = row.get("floor_ms")
+    if isinstance(ms, (int, float)):
+        return f"{ms:g} ms"
+    return f"{floor / INTEGRITY_TRANSFER_SAMPLES:g} xfer"
+
+
+def _persistent_steps(excess, floor) -> list:
+    """Sizes of the input losses in a series of per-minute shortfalls.
+
+    A loss moves the running total up and keeps it there; jitter moves it and
+    gives it back.  So the cumulative series is read through a three-minute
+    lower envelope, and only a rise of that envelope larger than the floor
+    counts.  The last two minutes wait for the next heartbeat to confirm."""
+    total, cum = 0, []
+    for e in excess:
+        total += e
+        cum.append(total)
+    n = INTEGRITY_CONFIRM_MIN
+    env = [min(cum[i:i + n]) for i in range(0, len(cum) - n + 1)]
+    steps, level = [], 0
+    for e in env:
+        if e - level > floor:
+            steps.append(e - level)
+            level = e
+        elif e < level:
+            level = e
+    return steps
 
 
 def _map_gaps(raw) -> dict:
@@ -709,6 +862,7 @@ _MAPPERS = {
     "manifest": _map_manifest,
     "timing": _map_timing,
     "gaps": _map_gaps,
+    "integrity": _map_integrity,
     "uploads": _map_uploads,
     "doctor": _map_doctor,
     "resources": _map_resources,
@@ -839,8 +993,10 @@ def default_readers(paths: Optional[HeartbeatPaths] = None,
     return {
         "versions": lambda: _read_versions(paths),
         "manifest": lambda: _read_manifest(paths),
-        "timing": lambda: _read_authority(paths.authority_json),
+        "timing": lambda: _with_levels(_read_authority(paths.authority_json),
+                                       paths.integrity_dir),
         "gaps": lambda: _read_gap_tsv(paths.gap_tsv),
+        "integrity": lambda: _read_integrity(paths.integrity_dir),
         "uploads": _uploads,
         "doctor": doctor_reader or _doctor_not_wired,
         "resources": _read_resources,
@@ -1015,7 +1171,75 @@ def _read_authority(path: str = AUTHORITY_PATH,
         # is available and from older producers.
         "t3_unavailable_reason": data.get("t3_unavailable_reason"),
         "snapshot_age_s": age,
+        # hf-timestd's A-level.  Where gpsdo-monitor is absent it is a config
+        # default, so the timing label marks it with "?".
+        "a_level": data.get("a_level"),
     }
+
+
+def _integrity_rows(directory: str, now: float) -> list:
+    """Rows from the last INTEGRITY_WINDOW_SEC, from today's and yesterday's
+    files, oldest first."""
+    from datetime import timedelta
+    day = datetime.fromtimestamp(now, tz=timezone.utc)
+    names = [(day - timedelta(days=1)).strftime("%Y%m%d"), day.strftime("%Y%m%d")]
+    start = now - INTEGRITY_WINDOW_SEC
+    rows = []
+    for name in names:
+        try:
+            text = Path(directory, f"{name}.jsonl").read_text()
+        except FileNotFoundError:
+            continue
+        for line in text.splitlines():
+            try:
+                row = json.loads(line)
+            except ValueError:
+                continue
+            if not isinstance(row, dict):
+                continue
+            try:
+                t = datetime.strptime(row.get("utc", ""), GAP_ROW_UTC_FORMAT_S
+                                      ).replace(tzinfo=timezone.utc).timestamp()
+            except (TypeError, ValueError):
+                continue
+            if start < t <= now + 60:
+                row["_t"] = t
+                rows.append(row)
+    return rows
+
+
+def _read_integrity(directory: str = INTEGRITY_DIR,
+                    now: Optional[float] = None) -> dict:
+    now = time.time() if now is None else now
+    if not os.path.isdir(directory):
+        raise ReaderUnavailable(f"{directory} missing — integrity sampler never ran")
+    rows = [r for r in _integrity_rows(directory, now) if r.get("kind") == "radiod"]
+    newest = max((r["_t"] for r in rows), default=None)
+    if newest is None or now - newest > INTEGRITY_MAX_AGE_SEC:
+        raise ReaderUnavailable(
+            f"integrity sampler has no row in the last {INTEGRITY_MAX_AGE_SEC} s")
+    return {"rows": rows, "now": now}
+
+
+def _with_levels(raw, directory: str, now: Optional[float] = None):
+    """Add the sampler's newest declared and measured A-level to the timing
+    reader's result, so the timing label can lead with both levels."""
+    if not isinstance(raw, dict):
+        return raw
+    now = time.time() if now is None else now
+    levels = None
+    try:
+        rows = [r for r in _integrity_rows(directory, now)
+                if r.get("kind") == "radiod"
+                and now - r["_t"] <= INTEGRITY_MAX_AGE_SEC]
+    except OSError:
+        rows = []
+    for r in sorted(rows, key=lambda r: str(r.get("radiod"))):
+        if r.get("a_declared") or r.get("a_measured"):
+            levels = {"a_declared": r.get("a_declared"),
+                      "a_measured": r.get("a_measured")}
+            break
+    return dict(raw, integrity_levels=levels)
 
 
 def _read_gap_tsv(path: str = GAP_TSV_PATH, now: Optional[float] = None) -> dict:

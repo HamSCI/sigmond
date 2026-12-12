@@ -528,7 +528,7 @@ class NativeGitOwnershipTests(unittest.TestCase):
 
         for attr, fake in (("_run", fake_run),
                            ("_run_git_net",
-                            lambda cmd, verb: fake_run(cmd))):
+                            lambda cmd, verb, **kw: fake_run(cmd))):
             p = mock.patch.object(smd, attr, side_effect=fake)
             p.start()
             self.addCleanup(p.stop)
@@ -790,3 +790,82 @@ class InstallShMarkerTests(unittest.TestCase):
         self.assertNotIn("native-build-failed", self.block)
         self.assertNotIn("tee", self.block)
         self.assertNotIn(">", self.block.replace("2>/dev/null", ""))
+
+
+class InstallDownloadsLetASlowLinkFinishTests(unittest.TestCase):
+    """An install's clone or fetch moves the whole history, 100 MB or more.
+    Over a satellite link that takes longer than two minutes while bytes
+    keep moving (KC4AAA, 2026-12-09).  Such a download stops when it
+    stalls, not when a short wall clock runs out.  A status check's small
+    fetch keeps the short cap."""
+
+    def _capture(self):
+        seen = {}
+
+        def fake_run(cmd, **kw):
+            seen["timeout"] = kw.get("timeout")
+            seen["env"] = kw.get("env") or {}
+            return subprocess.CompletedProcess(cmd, 0, "", "")
+        p = mock.patch.object(smd.subprocess, "run", side_effect=fake_run)
+        p.start()
+        self.addCleanup(p.stop)
+        return seen
+
+    def test_a_bulk_download_gets_a_long_cap_and_a_stall_limit(self):
+        seen = self._capture()
+        with mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("GIT_HTTP_LOW_SPEED_TIME", None)
+            smd._run_git_net(["git", "fetch"], "fetch", bulk=True)
+        self.assertGreaterEqual(seen["timeout"], 3600)
+        self.assertEqual(seen["env"]["GIT_HTTP_LOW_SPEED_LIMIT"], "1000")
+        self.assertEqual(seen["env"]["GIT_HTTP_LOW_SPEED_TIME"], "120")
+
+    def test_a_status_fetch_keeps_the_short_cap(self):
+        seen = self._capture()
+        with mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("GIT_HTTP_LOW_SPEED_TIME", None)
+            smd._run_git_net(["git", "fetch"], "fetch")
+        self.assertEqual(seen["timeout"], smd._GIT_NET_TIMEOUT_S)
+        self.assertEqual(seen["env"]["GIT_HTTP_LOW_SPEED_TIME"], "30")
+
+    def _net(self):
+        p = mock.patch.object(smd, "_run_git_net",
+                              return_value=subprocess.CompletedProcess(
+                                  [], 0, "", ""))
+        net = p.start()
+        self.addCleanup(p.stop)
+        return net
+
+    def test_a_native_fetch_is_a_bulk_download(self):
+        net = self._net()
+        with tempfile.TemporaryDirectory() as d, \
+                mock.patch.object(smd, "_native_git_prefix", return_value=[]):
+            smd._native_git(Path(d), "fetch", "--quiet", "origin")
+        self.assertIs(net.call_args.kwargs.get("bulk"), True)
+
+    def test_a_native_clone_is_a_bulk_download(self):
+        net = self._net()
+        with mock.patch.object(smd.os, "geteuid", return_value=1000):
+            smd._native_clone("https://example/x.git", Path("/nonexistent/x"))
+        self.assertEqual(net.call_count, 1)
+        self.assertIn("clone", net.call_args.args[0])
+        self.assertIs(net.call_args.kwargs.get("bulk"), True)
+
+    def test_smd_add_clones_as_a_bulk_download(self):
+        net = self._net()
+        net.return_value = subprocess.CompletedProcess([], 1, "", "boom")
+        args = types.SimpleNamespace(url="https://example/newclient.git")
+        with tempfile.TemporaryDirectory() as d, \
+                mock.patch.object(smd, "Path",
+                                  side_effect=lambda p, *a: Path(d, *a)
+                                  if p == "/opt/git/sigmond" else Path(p, *a)), \
+                mock.patch.object(smd, "_need_root", return_value=False), \
+                mock.patch.object(smd, "_locally_managed",
+                                  return_value=set()), \
+                contextlib.redirect_stdout(io.StringIO()), \
+                contextlib.redirect_stderr(io.StringIO()):
+            rc = smd.cmd_add(args)
+        self.assertEqual(rc, 1)
+        self.assertEqual(net.call_count, 1)
+        self.assertIn("clone", net.call_args.args[0])
+        self.assertIs(net.call_args.kwargs.get("bulk"), True)
