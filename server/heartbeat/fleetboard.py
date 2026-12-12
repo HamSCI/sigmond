@@ -444,7 +444,7 @@ def _verdict_cell(block, full=False, name=None):
                 f'<small>{_e(reason)}</small></td>')
     label = VERDICT_LABEL[verdict]
     if name == "timing":
-        m = _LEVELS_RE.match(reason)
+        m = _LEVELS_RE.match(reason) if isinstance(reason, str) else None
         if m:
             label = f"{m.group(1)} · {m.group(2)}"
     return (f'<td class="verdict v-{css}" title="{_e(reason)}">'

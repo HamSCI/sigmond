@@ -1571,3 +1571,9 @@ def test_levels_label_only_on_the_timing_column():
 def test_integrity_column_rendered():
     html = fleetboard.render_html([], [], [], 0)
     assert "<th>integrity</th>" in html
+
+
+def test_timing_cell_survives_a_non_string_reason():
+    # A station controls the reason; a list there must not take the page down.
+    cell = fleetboard._verdict_cell({"verdict": "VALID", "reason": ["T6 · A1"]}, name="timing")
+    assert ">ok<" in cell
