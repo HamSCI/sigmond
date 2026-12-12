@@ -189,3 +189,154 @@ def input_floor(t_level, a_level) -> dict:
     a running total (A1 and T4 or better) or sees steps only."""
     return {"floor_samples": TRANSFER_SAMPLES,
             "total": a_level == "A1" and t_level in GOOD_HOST_T_LEVELS}
+
+
+# ---------------------------------------------------------------------------
+# The minute row
+# ---------------------------------------------------------------------------
+
+#: A gap between two status reads longer than this means radiod (or the
+#: sampler) was away; the ruler starts again instead of judging the gap.
+MAX_RULER_GAP_S = 600.0
+
+
+def _utc_text(now: float) -> str:
+    from datetime import datetime, timezone
+    return datetime.fromtimestamp(now, tz=timezone.utc).strftime(
+        "%Y-%m-%dT%H:%M:%SZ")
+
+
+def _drops_delta(old: dict, new: dict) -> int:
+    """Zero blocks since the last read, summed over channels.
+
+    A counter that went down means radiod recreated the channel: its new count
+    started from zero, so the whole new count is this interval's."""
+    total = 0
+    for ssrc, n in new.items():
+        if n is None:
+            continue
+        before = old.get(ssrc)
+        if before is None or n < before:
+            total += n
+        else:
+            total += n - before
+    return total
+
+
+def build_row(radiod_id, now, prev, status, drops, journal, sidecars,
+              downtime, t_level, declared, measured):
+    """One minute of one radiod, and the state the next minute needs.
+
+    ``status``  {"gps_time_ns", "input_samples", "samprate"} or None.
+    ``drops``   {ssrc: FILTER_DROPS} for every channel, or None this minute.
+    ``journal`` parsed lines (parse_line) from radiod's journal this minute.
+    ``sidecars`` hf-timestd sidecar dicts that closed this minute.
+    ``downtime`` {"radiod_down_s", "restarts", "causes", "status_error"?}.
+    """
+    prev = dict(prev) if isinstance(prev, dict) else None
+    downtime = downtime or {}
+    journal = [j for j in (journal or []) if isinstance(j, dict)]
+    rates = [j for j in journal if j.get("kind") == "rate"]
+    robs = [j for j in journal if j.get("kind") == "rob"]
+    steps = [j for j in journal if j.get("kind") == "stepped"]
+    fx3s = [j for j in journal if j.get("kind") == "fx3"]
+
+    # --- the status ruler: INPUT_SAMPLES against GPS_TIME -----------------
+    shortfall = ppm = None
+    if status is None:
+        ruler_state = "no-status"
+    elif prev is None or prev.get("gps_time_ns") is None:
+        ruler_state = "first"
+    else:
+        d_gps_s = (status["gps_time_ns"] - prev["gps_time_ns"]) / 1e9
+        d_samples = status["input_samples"] - prev["input_samples"]
+        if d_samples < 0 or d_gps_s <= 0 or d_gps_s > MAX_RULER_GAP_S:
+            ruler_state = "re-based"
+        else:
+            ruler_state = "ok"
+            expected = d_gps_s * status["samprate"]
+            shortfall = int(round(expected - d_samples))
+            ppm = -1e6 * shortfall / expected if expected else None
+
+    ruler = "rob" if robs else ("fork" if rates else "status")
+
+    # --- radiod's zero blocks ---------------------------------------------
+    old_drops = (prev or {}).get("drops") or {}
+    if drops is None:
+        zero_blocks = None
+        new_drops = old_drops
+    else:
+        zero_blocks = _drops_delta(old_drops, drops) if prev is not None else None
+        new_drops = dict(drops)
+
+    # --- client fills from hf-timestd sidecars ----------------------------
+    if sidecars:
+        fill = runs = 0
+        spans = []
+        for sc in sidecars:
+            for run in sc.get("fill_runs") or []:
+                if isinstance(run, (list, tuple)) and len(run) == 2:
+                    fill += int(run[1]) - int(run[0])
+                    runs += 1
+            start = sc.get("minute_boundary")
+            dur = sc.get("file_duration_sec")
+            if start is not None and dur is not None:
+                spans.append([int(start), int(start) + int(dur)])
+        client_fill, client_runs = fill, runs
+    else:
+        client_fill = client_runs = spans = None
+
+    a_decl = (declared or {}).get("a_level")
+    a_meas = (measured or {}).get("a_level")
+    a_disagree = (a_decl != a_meas) if (a_decl and a_meas) else None
+    floor = input_floor(t_level, a_decl or a_meas)
+
+    causes = list(downtime.get("causes") or [])
+    for s in steps:
+        causes.append("step %+.3f s (%s)" % (
+            s["move_s"], "usb failure" if s["usb_failures"] else "no usb failure"))
+    for f in fx3s:
+        if f.get("reset"):
+            causes.append("fx3 firmware reset")
+        if f.get("pib"):
+            causes.append(f"fx3 overflow +{f['pib']}")
+
+    row = {
+        "kind": "radiod",
+        "utc": _utc_text(now),
+        "radiod": radiod_id,
+        "ruler": ruler,
+        "ruler_state": ruler_state,
+        "input_shortfall_samples": shortfall,
+        "input_ppm": ppm,
+        "input_total_samples": robs[-1]["cumulative_samples"] if robs else None,
+        "usb_failed_samples": sum(r["missing_samples"] for r in rates) if rates else None,
+        "fx3_pib": (sum(r["fx3_pib"] for r in rates if r["fx3_pib"] is not None)
+                    if any(r["fx3_pib"] is not None for r in rates) else None),
+        "steps": steps,
+        "zero_blocks": zero_blocks,
+        "client_fill_samples": client_fill,
+        "client_fill_runs": client_runs,
+        "sidecar_spans": spans,
+        "radiod_down_s": downtime.get("radiod_down_s"),
+        "restarts": downtime.get("restarts"),
+        "status_error": downtime.get("status_error"),
+        "causes": causes,
+        "t_level": t_level,
+        "a_declared": a_decl,
+        "a_measured": a_meas,
+        "a_disagree": a_disagree,
+        "floor_samples": floor["floor_samples"],
+        "floor_total": floor["total"],
+    }
+    if status is not None:
+        new_prev = {"gps_time_ns": status["gps_time_ns"],
+                    "input_samples": status["input_samples"]}
+    else:
+        new_prev = {"gps_time_ns": (prev or {}).get("gps_time_ns"),
+                    "input_samples": (prev or {}).get("input_samples")}
+    new_prev["drops"] = new_drops
+    new_prev["rob_cumulative_samples"] = (
+        robs[-1]["cumulative_samples"] if robs
+        else (prev or {}).get("rob_cumulative_samples"))
+    return row, new_prev
