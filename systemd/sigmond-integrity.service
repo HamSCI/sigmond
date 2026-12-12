@@ -1,0 +1,20 @@
+# /etc/systemd/system/sigmond-integrity.service
+[Unit]
+Description=Sample integrity: one minute of each radiod's sample accounting
+Documentation=https://github.com/HamSCI/sigmond
+# Inert on a host with no radiod (a clients-only station has nothing to count).
+ConditionPathExistsGlob=/etc/radio/radiod@*.conf
+
+[Service]
+Type=oneshot
+# Root only to read radiod's journal; the sampler changes nothing.
+User=root
+Group=root
+Nice=10
+IOWeight=10
+ExecStart=/usr/local/sbin/sigmond-integrity
+TimeoutStartSec=50
+
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=sigmond-integrity

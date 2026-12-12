@@ -34,6 +34,7 @@ SDR_EVENTS = "/var/lib/sigmond/sdr-events.jsonl"
 RADIO_CONF_DIR = "/etc/radio"
 GPSDO_RUN_DIR = "/run/gpsdo"
 AUTHORITY_PATH = "/run/hf-timestd/authority.json"
+AUTHORITY_FRESH_S = 300.0
 
 KEEP_DAYS = 30
 #: Each minute polls one channel; on minutes divisible by this, all of them.
@@ -237,7 +238,11 @@ class Sources:
         return lines
 
     def authority(self):
+        # A stale snapshot says nothing about the T-level now; treat it as
+        # absent rather than let it claim a floor the station may have lost.
         try:
+            if time.time() - os.path.getmtime(AUTHORITY_PATH) > AUTHORITY_FRESH_S:
+                return None
             return json.loads(Path(AUTHORITY_PATH).read_text())
         except (OSError, ValueError):
             return None
