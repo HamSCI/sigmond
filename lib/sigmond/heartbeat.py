@@ -58,6 +58,9 @@ INTEGRITY_DIR = "/var/lib/sigmond/integrity"
 # The sampler runs every minute; three minutes without a row means it stopped.
 INTEGRITY_MAX_AGE_SEC = 180
 INTEGRITY_WINDOW_SEC = 3600
+# One USB transfer, as sigmond.integrity.TRANSFER_SAMPLES (a test pins the
+# match).  Not imported: that module's closure would join smd's preload lists.
+INTEGRITY_TRANSFER_SAMPLES = 259_200
 # Blocks the board shows but the headline ignores.  `integrity` stays out
 # until Michael sets the tolerable loss level (12-12): with a zero threshold a
 # single zero block would turn most stations' headline INVALID for an hour.
@@ -422,7 +425,6 @@ def _map_integrity(raw) -> dict:
     where it sees steps only, so a crystal's steady drift is not loss), or any
     failed transfer, FX3 overflow, zero block, client fill or radiod downtime.
     """
-    from .integrity import TRANSFER_SAMPLES
     rows = [r for r in (raw or {}).get("rows") or []
             if isinstance(r, dict) and r.get("kind") == "radiod"]
     if not rows:
@@ -439,7 +441,7 @@ def _map_integrity(raw) -> dict:
     for rid in sorted(by):
         rs = by[rid]
         last = rs[-1]
-        floor = last.get("floor_samples") or TRANSFER_SAMPLES
+        floor = last.get("floor_samples") or INTEGRITY_TRANSFER_SAMPLES
         keeps_total = bool(last.get("floor_total"))
         ok = [r["input_shortfall_samples"] for r in rs
               if r.get("ruler_state") == "ok"
@@ -477,7 +479,7 @@ def _map_integrity(raw) -> dict:
             return "?" if v is None else fmt.format(v)
         parts.append(
             f"{rid}: input {show(d['input_lost_samples'] if ok else None)} smp "
-            f"(floor {floor / TRANSFER_SAMPLES:g} xfer, "
+            f"(floor {floor / INTEGRITY_TRANSFER_SAMPLES:g} xfer, "
             f"{'total' if keeps_total else 'steps'}) · "
             f"zeros {show(d['zero_blocks'])} blk · "
             f"down {show(d['radiod_down_s'], '{:.0f}')} s")

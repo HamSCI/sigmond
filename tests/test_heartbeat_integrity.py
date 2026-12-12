@@ -155,3 +155,10 @@ def test_timing_reason_unknown_a_level():
 
 def test_default_readers_include_integrity():
     assert "integrity" in heartbeat.default_readers()
+
+
+def test_transfer_samples_matches_the_sampler():
+    # heartbeat keeps its own copy so sigmond.integrity stays out of smd's
+    # preload closure; this pins the two together.
+    from sigmond import integrity
+    assert heartbeat.INTEGRITY_TRANSFER_SAMPLES == integrity.TRANSFER_SAMPLES
