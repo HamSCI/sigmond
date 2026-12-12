@@ -61,6 +61,7 @@ BLOCK_NAMES = (
     "manifest",
     "timing",
     "gaps",
+    "integrity",
     "uploads",
     "doctor",
     "resources",

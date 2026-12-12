@@ -23,7 +23,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "lib"))
 
-from sigmond import heartbeat_schema
+from sigmond import heartbeat, heartbeat_schema
 from sigmond.heartbeat import (
     ReaderUnavailable,
     assemble,
@@ -75,6 +75,11 @@ def rich_readers(**overrides):
             "rate": 0.0,
             "row_age_s": 1200.0,
         },
+        "integrity": lambda: {"rows": [{
+            "kind": "radiod", "radiod": "b4", "ruler_state": "ok",
+            "input_shortfall_samples": 0, "zero_blocks": 0,
+            "radiod_down_s": 0.0, "floor_samples": 259_200,
+            "floor_total": True}]},
         "uploads": lambda: {
             "readable": True,
             "pipelines": [],
@@ -197,6 +202,10 @@ def test_any_reader_raising_makes_that_block_indeterminate(block):
     assert env["blocks"][block]["verdict"] == "INDETERMINATE"
     assert env["blocks"][block]["reason"] == (
         f"{block} reader raised RuntimeError: boom")
+    if block in heartbeat.ROLLUP_EXCLUDED:
+        # Shown on the board, kept out of the headline (Michael, 12-12).
+        assert env["rollup"]["verdict"] == "VALID"
+        return
     # "nothing measured" can never render healthy.
     assert env["rollup"]["verdict"] != "VALID"
     assert env["rollup"]["reason"].startswith(f"{block}: ")
@@ -1189,7 +1198,7 @@ def test_bootstrap_pending_authority_is_inconclusive_not_valid():
     block = env["blocks"]["timing"]
     assert block["verdict"] == "INCONCLUSIVE"
     assert block["reason"] == (
-        "authority present but no adjudicated tier and no witnesses")
+        "T? · A?, authority present but no adjudicated tier and no witnesses")
     assert env["rollup"]["verdict"] == "INCONCLUSIVE"
 
 
@@ -1198,7 +1207,7 @@ def test_tier_t0_is_inconclusive_not_valid():
         BOOTSTRAP_PENDING, t_level_active="T0", t_level_witnesses=["T3"])))
     block = env["blocks"]["timing"]
     assert block["verdict"] == "INCONCLUSIVE"
-    assert block["reason"] == "authority present but no adjudicated tier"
+    assert block["reason"] == "T0 · A?, authority present but no adjudicated tier"
 
 
 def test_tier_active_but_no_witnesses_is_inconclusive():
@@ -1207,7 +1216,7 @@ def test_tier_active_but_no_witnesses_is_inconclusive():
         t_level_witnesses=[])))
     block = env["blocks"]["timing"]
     assert block["verdict"] == "INCONCLUSIVE"
-    assert block["reason"] == "authority present but no witnesses"
+    assert block["reason"] == "T2 · A?, authority present but no witnesses"
     assert env["rollup"]["verdict"] != "VALID"
 
 
@@ -1216,7 +1225,7 @@ def test_a_witnessed_tier_is_still_valid():
     env = assemble(NOW, CONFIG, rich_readers())
     assert env["blocks"]["timing"]["verdict"] == "VALID"
     assert env["blocks"]["timing"]["reason"] == (
-        "T2 active, sigma 12000 ns, 2 witness(es)")
+        "T2 · A?, T2 active, sigma 12000 ns, 2 witness(es)")
 
 
 @pytest.mark.parametrize("bad", ["VALIID", "ok", "", None, 0, "valid"])
@@ -1361,7 +1370,7 @@ def test_the_stations_own_block_set_holds_no_host_block():
     assert not set(heartbeat_schema.HOST_BLOCK_NAMES) & set(heartbeat_schema.BLOCK_NAMES)
     assert heartbeat_schema.ALL_BLOCK_NAMES == (
         heartbeat_schema.BLOCK_NAMES + heartbeat_schema.HOST_BLOCK_NAMES)
-    assert len(heartbeat_schema.BLOCK_NAMES) == 7
+    assert len(heartbeat_schema.BLOCK_NAMES) == 8
 
 
 # --- sigmond#53: uploads policy -------------------------------------------
