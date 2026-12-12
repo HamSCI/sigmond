@@ -32,11 +32,12 @@ def _int(text: str) -> int:
 
 
 # The fork's per-minute line (ka9q-radio src/rx888.c, clock-step-logging +
-# clock-rate-log).
+# clock-rate-log).  The older fork (slipfix, on AC0G-B4) ends "(zero-filled N
+# samples)" with no FX3 field.
 _RATE = re.compile(
     rf"RX888 measured sample rate: ({_NUM}) Hz vs nominal ({_NUM}) Hz "
     rf"\(({_NUM}) ppm\); USB xfers ok \+(\d+) failed \+(\d+) short \+(\d+) "
-    rf"\(missing ({_NUM}) samples\); FX3 PIB errors (n/a|\+\d+)")
+    rf"\((?:missing|zero-filled) ({_NUM}) samples\)(?:; FX3 PIB errors (n/a|\+\d+))?")
 
 # The fork's step line: fires only above clock-step-threshold (default 50 ms).
 _STEPPED = re.compile(
@@ -62,7 +63,7 @@ def parse_line(text) -> Optional[dict]:
         return None
     m = _RATE.search(text)
     if m:
-        pib = m.group(8)
+        pib = m.group(8) or "n/a"          # the older fork form has no FX3 field
         return {"kind": "rate", "rate_hz": _num(m.group(1)),
                 "nominal_hz": _num(m.group(2)), "ppm": _num(m.group(3)),
                 "xfers_ok": int(m.group(4)), "xfers_failed": int(m.group(5)),
