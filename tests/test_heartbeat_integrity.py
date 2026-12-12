@@ -162,3 +162,44 @@ def test_transfer_samples_matches_the_sampler():
     # preload closure; this pins the two together.
     from sigmond import integrity
     assert heartbeat.INTEGRITY_TRANSFER_SAMPLES == integrity.TRANSFER_SAMPLES
+
+
+# --- final-review fixes ---------------------------------------------------------
+
+def test_newest_minute_without_status_is_indeterminate():
+    rows = hour()
+    rows[-1]["ruler_state"] = "no-status"
+    rows[-1]["input_shortfall_samples"] = None
+    assert _map_integrity({"rows": rows, "now": NOW})["verdict"] == "INDETERMINATE"
+
+
+def test_one_sided_jitter_is_not_loss():
+    rows = hour()
+    rows[10]["input_shortfall_samples"] = 300_000
+    rows[11]["input_shortfall_samples"] = -300_000
+    assert _map_integrity({"rows": rows, "now": NOW})["verdict"] == "VALID"
+
+
+def test_step_in_the_last_two_minutes_waits_for_confirmation():
+    rows = hour()
+    rows[-1]["input_shortfall_samples"] = 300_000
+    assert _map_integrity({"rows": rows, "now": NOW})["verdict"] == "VALID"
+
+
+def test_down_radiod_is_invalid_with_its_downtime():
+    rows = hour()
+    rows[-1].update(ruler_state="down", input_shortfall_samples=None, radiod_down_s=60.0)
+    b = _map_integrity({"rows": rows, "now": NOW})
+    assert b["verdict"] == "INVALID" and "down 60 s" in b["reason"]
+
+
+def test_unmeasured_input_is_null_in_data():
+    b = _map_integrity({"rows": hour(state="no-status"), "now": NOW})
+    assert b["data"]["radiods"]["b4"]["input_lost_samples"] is None
+
+
+def test_rob_failed_transfers_are_loss():
+    rows = hour(journal_source="rob", rob_xfers_failed=0, rob_xfers_short=0)
+    rows[5]["rob_xfers_failed"] = 2
+    b = _map_integrity({"rows": rows, "now": NOW})
+    assert b["verdict"] == "INVALID" and b["data"]["radiods"]["b4"]["rob_xfers_failed"] == 2

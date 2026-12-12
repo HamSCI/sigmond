@@ -206,21 +206,53 @@ def _utc_text(now: float) -> str:
         "%Y-%m-%dT%H:%M:%SZ")
 
 
-def _drops_delta(old: dict, new: dict) -> int:
-    """Zero blocks since the last read, summed over channels.
+def _drops_delta(old: dict, new: dict):
+    """Zero blocks since the last read, summed over the channels that have a
+    baseline; None when none has one.
 
-    A counter that went down means radiod recreated the channel: its new count
-    started from zero, so the whole new count is this interval's."""
-    total = 0
+    A channel with no baseline (first read, or newly seen) counts nothing: its
+    counter holds the channel's whole lifetime, not this minute.  A counter
+    that went down means radiod recreated that channel: its new count started
+    from zero, so the whole new count is this interval's."""
+    total, counted = 0, False
     for ssrc, n in new.items():
-        if n is None:
-            continue
         before = old.get(ssrc)
-        if before is None or n < before:
-            total += n
-        else:
-            total += n - before
-    return total
+        if n is None or before is None:
+            continue
+        counted = True
+        total += n if n < before else n - before
+    return total if counted else None
+
+
+def _sidecar_fill(sidecars):
+    """(fill samples, fill runs, spans, rejected) from hf-timestd sidecars.
+
+    A sidecar or run that does not parse is counted as rejected and skipped:
+    one malformed file must never stop the sampler."""
+    fill = runs = rejected = 0
+    spans = []
+    for sc in sidecars:
+        if not isinstance(sc, dict):
+            rejected += 1
+            continue
+        fr = sc.get("fill_runs") or []
+        if not isinstance(fr, list):
+            rejected += 1
+            fr = []
+        for run in fr:
+            try:
+                a, b = int(run[0]), int(run[1])
+            except (TypeError, ValueError, IndexError, KeyError):
+                rejected += 1
+                continue
+            fill += b - a
+            runs += 1
+        try:
+            start = int(sc.get("minute_boundary"))
+            spans.append([start, start + int(sc.get("file_duration_sec"))])
+        except (TypeError, ValueError):
+            pass
+    return fill, runs, spans, rejected
 
 
 def build_row(radiod_id, now, prev, status, drops, journal, sidecars,
@@ -243,10 +275,16 @@ def build_row(radiod_id, now, prev, status, drops, journal, sidecars,
 
     # --- the status ruler: INPUT_SAMPLES against GPS_TIME -----------------
     shortfall = ppm = None
+    restarted = bool(downtime.get("restarts")) or bool(downtime.get("radiod_down_s"))
     if status is None:
         ruler_state = "no-status"
     elif prev is None or prev.get("gps_time_ns") is None:
         ruler_state = "first"
+    elif restarted or (prev.get("ssrc") is not None
+                       and status.get("ssrc") != prev.get("ssrc")):
+        # A restart inside the minute, or a different reference channel: the
+        # two reads do not share a sample count, whatever their difference.
+        ruler_state = "re-based"
     else:
         d_gps_s = (status["gps_time_ns"] - prev["gps_time_ns"]) / 1e9
         d_samples = status["input_samples"] - prev["input_samples"]
@@ -258,33 +296,25 @@ def build_row(radiod_id, now, prev, status, drops, journal, sidecars,
             shortfall = int(round(expected - d_samples))
             ppm = -1e6 * shortfall / expected if expected else None
 
-    ruler = "rob" if robs else ("fork" if rates else "status")
+    ruler = "status"
+    journal_source = "rob" if robs else ("fork" if rates else None)
 
     # --- radiod's zero blocks ---------------------------------------------
     old_drops = (prev or {}).get("drops") or {}
     if drops is None:
         zero_blocks = None
-        new_drops = old_drops
+        new_drops = dict(old_drops)
     else:
-        zero_blocks = _drops_delta(old_drops, drops) if prev is not None else None
-        new_drops = dict(drops)
+        zero_blocks = _drops_delta(old_drops, drops)
+        # Merge: a channel missing from this read keeps its baseline.
+        new_drops = {**old_drops, **{k: v for k, v in drops.items() if v is not None}}
 
     # --- client fills from hf-timestd sidecars ----------------------------
     if sidecars:
-        fill = runs = 0
-        spans = []
-        for sc in sidecars:
-            for run in sc.get("fill_runs") or []:
-                if isinstance(run, (list, tuple)) and len(run) == 2:
-                    fill += int(run[1]) - int(run[0])
-                    runs += 1
-            start = sc.get("minute_boundary")
-            dur = sc.get("file_duration_sec")
-            if start is not None and dur is not None:
-                spans.append([int(start), int(start) + int(dur)])
-        client_fill, client_runs = fill, runs
+        client_fill, client_runs, spans, rejected = _sidecar_fill(sidecars)
     else:
         client_fill = client_runs = spans = None
+        rejected = 0
 
     a_decl = (declared or {}).get("a_level")
     a_meas = (measured or {}).get("a_level")
@@ -306,10 +336,13 @@ def build_row(radiod_id, now, prev, status, drops, journal, sidecars,
         "utc": _utc_text(now),
         "radiod": radiod_id,
         "ruler": ruler,
+        "journal_source": journal_source,
         "ruler_state": ruler_state,
         "input_shortfall_samples": shortfall,
         "input_ppm": ppm,
         "input_total_samples": robs[-1]["cumulative_samples"] if robs else None,
+        "rob_xfers_failed": sum(r["xfers_failed"] for r in robs) if robs else None,
+        "rob_xfers_short": sum(r["xfers_short"] for r in robs) if robs else None,
         "usb_failed_samples": sum(r["missing_samples"] for r in rates) if rates else None,
         "fx3_pib": (sum(r["fx3_pib"] for r in rates if r["fx3_pib"] is not None)
                     if any(r["fx3_pib"] is not None for r in rates) else None),
@@ -318,6 +351,7 @@ def build_row(radiod_id, now, prev, status, drops, journal, sidecars,
         "client_fill_samples": client_fill,
         "client_fill_runs": client_runs,
         "sidecar_spans": spans,
+        "sidecars_rejected": rejected,
         "radiod_down_s": downtime.get("radiod_down_s"),
         "restarts": downtime.get("restarts"),
         "status_error": downtime.get("status_error"),
@@ -331,10 +365,12 @@ def build_row(radiod_id, now, prev, status, drops, journal, sidecars,
     }
     if status is not None:
         new_prev = {"gps_time_ns": status["gps_time_ns"],
-                    "input_samples": status["input_samples"]}
+                    "input_samples": status["input_samples"],
+                    "ssrc": status.get("ssrc")}
     else:
         new_prev = {"gps_time_ns": (prev or {}).get("gps_time_ns"),
-                    "input_samples": (prev or {}).get("input_samples")}
+                    "input_samples": (prev or {}).get("input_samples"),
+                    "ssrc": (prev or {}).get("ssrc")}
     new_prev["drops"] = new_drops
     new_prev["rob_cumulative_samples"] = (
         robs[-1]["cumulative_samples"] if robs

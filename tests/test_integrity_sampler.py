@@ -20,27 +20,28 @@ class Fake:
     """Two radiods; status advances exactly one minute of samples per call."""
 
     def __init__(self, radiods=(("b4", "b4-status.local"), ("b1-b", "b1b-status.local")),
-                 poll_error=None):
+                 poll_error=None, inactive=()):
         self.radiods = list(radiods)
+        self.inactive = set(inactive)
         self.poll_error = poll_error
         self.polls = []
         self.t = {r: (1_000 * 10**9, 10**12) for r, _ in radiods}
 
-    def running_radiods(self):
-        return self.radiods
+    def configured_radiods(self):
+        return [(r, a, r not in self.inactive) for r, a in self.radiods]
 
     def journal_since(self, unit, cursor):
         return [], "cursor-" + unit
 
-    def poll_status(self, addr, ssrcs, all_channels):
-        self.polls.append((addr, all_channels))
+    def snapshot(self, addr, listen_s):
+        self.polls.append(addr)
         if self.poll_error:
-            return None, None, self.poll_error, ssrcs
+            return None, None, self.poll_error
         rid = [r for r, a in self.radiods if a == addr][0]
         gps, n = self.t[rid]
         self.t[rid] = (gps + 60 * 10**9, n + int(60 * RATE))
-        st = {"gps_time_ns": gps, "input_samples": n, "samprate": RATE}
-        return st, ({1: 0, 2: 0} if all_channels else None), None, [1, 2]
+        st = {"gps_time_ns": gps, "input_samples": n, "samprate": RATE, "ssrc": 1}
+        return st, {1: 0, 2: 0}, None
 
     def closed_sidecars(self, base, since_mtime):
         return [], since_mtime
@@ -97,11 +98,62 @@ def test_corrupt_state_file_is_first_run(tmp_path):
     assert rows and all(r["ruler_state"] == "first" for r in rows)
 
 
-def test_all_channels_polled_on_fifth_minute(tmp_path):
+def test_sources_never_name_a_channel():
+    # Polling a named SSRC makes radiod create it if absent (review, Critical 1).
+    assert not hasattr(src.Sources, "poll_status")
+    assert hasattr(src.Sources, "snapshot")
+
+
+def test_status_from_packets_picks_lowest_ssrc_and_all_drops():
+    pk = [{"ssrc": 7, "gps_time": 5, "input_samples": 10, "input_samprate": 64.8e6, "filter_drops": 2},
+          {"ssrc": 3, "gps_time": 6, "input_samples": 11, "input_samprate": 64.8e6, "filter_drops": 0},
+          {"ssrc": 9, "gps_time": None, "input_samples": None, "input_samprate": None, "filter_drops": 1}]
+    st, drops = src.status_from_packets(pk)
+    assert st == {"gps_time_ns": 6, "input_samples": 11, "samprate": 64.8e6, "ssrc": 3}
+    assert drops == {7: 2, 3: 0, 9: 1}
+    assert src.status_from_packets([]) == (None, None)
+
+
+def test_stopped_radiod_still_gets_a_row(tmp_path):
+    fake = Fake(inactive=("b1-b",))
+    fake.unit_downtime = lambda unit, since, now: {
+        "radiod_down_s": 60.0 if "b1-b" in unit else 0.0, "nrestarts": 0}
+    src.sample_once(NOW, paths(tmp_path), fake)
+    rows = {l["radiod"]: l for l in lines(tmp_path) if l["kind"] == "radiod"}
+    assert rows["b1-b"]["ruler_state"] == "down"
+    assert rows["b1-b"]["radiod_down_s"] == 60.0
+    assert "b1b-status.local" not in fake.polls
+
+
+def test_one_broken_radiod_does_not_cost_the_others_their_rows(tmp_path):
+    fake = Fake()
+    real = fake.journal_since
+    def journal(unit, cursor):
+        if "b1-b" in unit:
+            raise RuntimeError("journal wedged")
+        return real(unit, cursor)
+    fake.journal_since = journal
+    src.sample_once(NOW, paths(tmp_path), fake)
+    rows = {l["radiod"]: l for l in lines(tmp_path) if l["kind"] == "radiod"}
+    assert rows["b4"]["ruler_state"] == "first"
+    assert "journal wedged" in rows["b1-b"]["status_error"]
+
+
+def test_deadline_skips_the_rest(tmp_path, monkeypatch):
+    fake = Fake()
+    monkeypatch.setattr(src, "RUN_DEADLINE_S", -1.0)
+    src.sample_once(NOW, paths(tmp_path), fake)
+    rows = [l for l in lines(tmp_path) if l["kind"] == "radiod"]
+    assert len(rows) == 2 and all("deadline" in r["status_error"] for r in rows)
+    assert fake.polls == []
+
+
+def test_bad_sidecar_does_not_stop_the_run(tmp_path):
     fake = Fake(radiods=(("b4", "b4-status.local"),))
-    src.sample_once(epoch("2026-12-12T18:05:30Z"), paths(tmp_path), fake)
-    src.sample_once(epoch("2026-12-12T18:06:30Z"), paths(tmp_path), fake)
-    assert [a for _, a in fake.polls] == [True, False]
+    fake.closed_sidecars = lambda base, since: ([{"fill_runs": [[0, None]], "minute_boundary": "x"}], since + 1)
+    src.sample_once(NOW, paths(tmp_path), fake)
+    rows = [l for l in lines(tmp_path) if l["kind"] == "radiod"]
+    assert rows[0]["sidecars_rejected"] == 1
 
 
 def test_prunes_files_older_than_30_days(tmp_path):
@@ -157,3 +209,15 @@ def test_systemctl_show_parsing():
     idle = src.downtime_from_show("ActiveState=failed\nInactiveEnterTimestamp=@1797098450\nNRestarts=4\n",
                                   since=1797098430.0, now=1797098490.0)
     assert idle["radiod_down_s"] == 40.0
+
+
+def test_listing_failures_still_write_a_sampler_line(tmp_path):
+    import subprocess
+    fake = Fake()
+    def boom(*a, **k):
+        raise subprocess.TimeoutExpired("systemctl", 20)
+    fake.configured_radiods = boom
+    fake.client_lines = boom
+    src.sample_once(NOW, paths(tmp_path), fake)
+    got = lines(tmp_path)
+    assert got[-1]["kind"] == "sampler" and "TimeoutExpired" in got[-1]["error"]

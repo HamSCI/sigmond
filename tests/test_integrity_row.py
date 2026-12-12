@@ -78,7 +78,7 @@ def test_no_status():
 
 def test_drops_delta_and_recreated_channel():
     r, nxt = row(prev({1: 5, 2: 9}), status(7_776_000_000), drops={1: 7, 2: 1, 3: 4})
-    assert r["zero_blocks"] == 2 + 1 + 4
+    assert r["zero_blocks"] == 2 + 1 + 0     # ch 3 has no baseline yet
     assert nxt["drops"] == {1: 7, 2: 1, 3: 4}
 
 
@@ -91,7 +91,7 @@ def test_drops_not_read_this_minute():
 def test_rob_and_fork_both_present():
     r, nxt = row(prev(), status(7_776_000_000),
                  journal=[parse_line(ROB), parse_line(RATE)])
-    assert r["ruler"] == "rob"
+    assert r["ruler"] == "status" and r["journal_source"] == "rob"
     assert r["input_total_samples"] == -34889
     assert r["usb_failed_samples"] == 4096
     assert r["fx3_pib"] == 2
@@ -101,7 +101,7 @@ def test_rob_and_fork_both_present():
 
 def test_fork_rate_line_sets_ruler_fork():
     r, _ = row(prev(), status(7_776_000_000), journal=[parse_line(RATE)])
-    assert r["ruler"] == "fork"
+    assert r["journal_source"] == "fork"
 
 
 def test_no_journal_lines_leaves_fork_fields_unmeasured():
@@ -140,3 +140,57 @@ def test_row_carries_identity_and_downtime():
     assert r["radiod_down_s"] == 4.0 and r["restarts"] == 1
     assert "radiod-exit" in r["causes"]
     assert r["t_level"] == "T6"
+
+
+# --- final-review fixes ---------------------------------------------------------
+
+def test_missing_drops_baseline_counts_nothing():
+    # First all-channel read after deploy: lifetime counters are not this minute's.
+    r, nxt = row(prev({}), status(7_776_000_000), drops={1: 5000, 2: 7000})
+    assert r["zero_blocks"] is None
+    assert nxt["drops"] == {1: 5000, 2: 7000}
+
+
+def test_channel_missing_this_minute_keeps_its_baseline():
+    r, nxt = row(prev({1: 7000, 2: 3}), status(7_776_000_000), drops={2: 4})
+    assert r["zero_blocks"] == 1
+    assert nxt["drops"] == {1: 7000, 2: 4}
+    r2, _ = row(dict(nxt, gps_time_ns=T0_NS, input_samples=S0), status(7_776_000_000),
+                drops={1: 7001, 2: 4})
+    assert r2["zero_blocks"] == 1
+
+
+def test_new_channel_beside_known_ones_counts_nothing_for_itself():
+    r, nxt = row(prev({1: 5}), status(7_776_000_000), drops={1: 6, 9: 400})
+    assert r["zero_blocks"] == 1 and nxt["drops"][9] == 400
+
+
+def test_restart_within_the_minute_rebases_even_if_samples_grew():
+    r, _ = row(prev(), status(7_776_000_000 - 5_184_000_000),
+               downtime={"radiod_down_s": 0.0, "restarts": 1, "causes": []})
+    assert r["ruler_state"] == "re-based" and r["input_shortfall_samples"] is None
+    r2, _ = row(prev(), status(7_776_000_000 - 5_184_000_000),
+                downtime={"radiod_down_s": 3.0, "restarts": 0, "causes": []})
+    assert r2["ruler_state"] == "re-based"
+
+
+def test_reference_channel_change_rebases():
+    p = dict(prev(), ssrc=1)
+    st = dict(status(7_776_000_000), ssrc=2)
+    r, nxt = row(p, st)
+    assert r["ruler_state"] == "re-based" and nxt["ssrc"] == 2
+
+
+def test_malformed_sidecar_is_rejected_not_fatal():
+    sc = [{"fill_runs": [[0, None], ["a", 5], [0, 480]], "minute_boundary": "x",
+           "file_duration_sec": 600},
+          {"fill_runs": "junk", "minute_boundary": 1, "file_duration_sec": None}]
+    r, _ = row(prev(), status(7_776_000_000), sidecars=sc)
+    assert r["client_fill_samples"] == 480 and r["client_fill_runs"] == 1
+    assert r["sidecars_rejected"] >= 1
+
+
+def test_ruler_names_the_status_source_and_journal_source_separately():
+    r, _ = row(prev(), status(7_776_000_000), journal=[parse_line(ROB)])
+    assert r["ruler"] == "status" and r["journal_source"] == "rob"
+    assert r["rob_xfers_failed"] == 0 and r["rob_xfers_short"] == 0

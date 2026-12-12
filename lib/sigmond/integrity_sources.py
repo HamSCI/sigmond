@@ -37,10 +37,18 @@ AUTHORITY_PATH = "/run/hf-timestd/authority.json"
 AUTHORITY_FRESH_S = 300.0
 
 KEEP_DAYS = 30
-#: Each minute polls one channel; on minutes divisible by this, all of them.
-ALL_CHANNELS_EVERY_MIN = 5
-#: Rate values kept for the measured A-level.
-PPM_HISTORY = 60
+#: Seconds to listen for radiod's status reports after asking for all of them.
+STATUS_LISTEN_S = 1.5
+#: Stop starting work on further radiods after this many seconds, well inside
+#: the unit's TimeoutStartSec=50, so a wedged radiod costs only its own row.
+RUN_DEADLINE_S = 35.0
+#: radiod's "every channel" SSRC: asking for it creates nothing and extends no
+#: channel's life (ka9q-radio radio_status.c), unlike a poll naming one SSRC.
+ALL_CHANNELS_SSRC = 0xFFFFFFFF
+#: The status ruler cannot resolve 0.1 ppm in an hour (USB and thread jitter
+#: of a millisecond or two per read), so the measured A-level waits for a
+#: multi-hour method and a dry-run calibration (final review, item 7).
+MEASURED_A_NOTE = "not measured yet (status ruler too coarse for 0.1 ppm)"
 #: Client units that read radiod's streams.
 CLIENT_UNIT_PATTERNS = ("timestd-core-recorder.service", "*-recorder@*.service")
 
@@ -117,6 +125,25 @@ def downtime_from_show(text: str, since: float, now: float) -> dict:
     return {"radiod_down_s": down, "nrestarts": nrestarts}
 
 
+def status_from_packets(packets):
+    """Decoded status reports -> (input status from the lowest SSRC that
+    carries one, {ssrc: FILTER_DROPS} for every channel heard)."""
+    status, drops = None, {}
+    for p in sorted((p for p in packets or [] if p.get("ssrc") is not None),
+                    key=lambda p: p["ssrc"]):
+        if p.get("filter_drops") is not None:
+            drops[int(p["ssrc"])] = int(p["filter_drops"])
+        if (status is None and p.get("gps_time") is not None
+                and p.get("input_samples") is not None and p.get("input_samprate")):
+            status = {"gps_time_ns": int(p["gps_time"]),
+                      "input_samples": int(p["input_samples"]),
+                      "samprate": float(p["input_samprate"]),
+                      "ssrc": int(p["ssrc"])}
+    if status is None and not drops:
+        return None, None
+    return status, drops
+
+
 # ---------------------------------------------------------------------------
 # production sources
 # ---------------------------------------------------------------------------
@@ -128,65 +155,86 @@ def _run(cmd, timeout=20):
 class Sources:
     """The station, read-only.  Tests pass an object with the same methods."""
 
-    def running_radiods(self):
+    def configured_radiods(self):
+        """Every radiod instance this host is configured for, running or not,
+        so a stopped radiod reports its downtime instead of vanishing."""
+        ids = set()
+        for path in glob.glob(os.path.join(RADIO_CONF_DIR, "radiod@*.conf")):
+            ids.add(os.path.basename(path)[len("radiod@"):-len(".conf")])
         out = _run(["systemctl", "list-units", "--plain", "--no-legend",
-                    "--state=running", "radiod@*"]).stdout
-        ids = []
+                    "--all", "radiod@*"]).stdout
         for word in out.split():
             if word.startswith("radiod@") and word.endswith(".service"):
-                ids.append(word[len("radiod@"):-len(".service")])
-        return [(rid, status_address(rid)) for rid in sorted(set(ids))]
+                ids.add(word[len("radiod@"):-len(".service")])
+        result = []
+        for rid in sorted(ids):
+            active = _run(["systemctl", "is-active", f"radiod@{rid}.service"]
+                          ).stdout.strip() == "active"
+            result.append((rid, status_address(rid), active))
+        return result
 
     def journal_since(self, unit, cursor):
         cmd = ["journalctl", "-u", unit, "-o", "json", "--no-pager"]
         cmd += ["--after-cursor", cursor] if cursor else ["--since", "-70s"]
-        return parse_journal_json(_run(cmd, timeout=30).stdout)
+        return parse_journal_json(_run(cmd, timeout=10).stdout)
 
-    def poll_status(self, addr, ssrcs, all_channels):
+    def snapshot(self, addr, listen_s):
+        """Ask radiod for every channel's status and listen passively.
+
+        Never names a channel: a command naming an SSRC makes radiod create
+        that channel from its template if it is gone, with no expiry."""
+        import select
+        import socket
         try:
-            from ka9q import RadiodControl, discover_channels
+            from ka9q.discovery import _create_status_listener_socket
+            from ka9q.status import decode_status_packet
+            from ka9q.utils import resolve_multicast_address
         except Exception as exc:                                 # noqa: BLE001
-            return None, None, f"ka9q-python not importable: {exc}", ssrcs
-        ssrcs = list(ssrcs or [])
-        if not ssrcs:
-            try:
-                ssrcs = sorted(discover_channels(addr, listen_duration=3.0))
-            except Exception as exc:                             # noqa: BLE001
-                return None, None, f"discover: {exc}", []
-            if not ssrcs:
-                return None, None, "no channels", []
-        ctl = None
+            return None, None, f"ka9q-python not importable: {exc}"
+        sock = None
         try:
-            ctl = RadiodControl(addr)
-            st = None
-            drops = {} if all_channels else None
-            for i, ssrc in enumerate(ssrcs if all_channels else ssrcs[:1]):
+            group = resolve_multicast_address(addr, timeout=2.0)
+            sock = _create_status_listener_socket(group)
+            try:    # only this group's reports, not every radiod's on the host
+                sock.setsockopt(socket.IPPROTO_IP, getattr(socket, "IP_MULTICAST_ALL", 49), 0)
+            except OSError:
+                pass
+            cmd = bytearray([1, 1, 4]) + os.urandom(4)            # CMD, COMMAND_TAG
+            cmd += bytes([18, 4]) + ALL_CHANNELS_SSRC.to_bytes(4, "big")
+            cmd += bytes([0, 0])
+            sock.sendto(bytes(cmd), (group, 5006))
+            packets, end = [], time.monotonic() + listen_s
+            while (left := end - time.monotonic()) > 0:
+                ready, _, _ = select.select([sock], [], [], min(left, 0.25))
+                if not ready:
+                    continue
                 try:
-                    r = ctl.poll_status(ssrc, 2.0)
+                    buf, _ = sock.recvfrom(8192)
+                except OSError:
+                    continue
+                if not buf or buf[0] != 0:
+                    continue
+                try:
+                    st = decode_status_packet(buf)
                 except Exception:                                # noqa: BLE001
                     continue
                 if st is None:
-                    fe = getattr(r, "frontend", None)
-                    gps = getattr(r, "gps_time", None)
-                    n = getattr(fe, "input_samples", None)
-                    rate = getattr(fe, "input_samprate", None)
-                    if gps is not None and n is not None and rate:
-                        st = {"gps_time_ns": int(gps), "input_samples": int(n),
-                              "samprate": float(rate)}
-                if drops is not None and getattr(r, "filter_drops", None) is not None:
-                    drops[ssrc] = int(r.filter_drops)
-            if st is None:
-                # The cached channel list may be stale; rediscover next minute.
-                return None, drops, "status did not answer", []
-            return st, drops, None, ssrcs
+                    continue
+                fe = getattr(st, "frontend", None)
+                packets.append({"ssrc": getattr(st, "ssrc", None),
+                                "gps_time": getattr(st, "gps_time", None),
+                                "input_samples": getattr(fe, "input_samples", None),
+                                "input_samprate": getattr(fe, "input_samprate", None),
+                                "filter_drops": getattr(st, "filter_drops", None)})
+            status, drops = status_from_packets(packets)
+            if status is None:
+                return None, drops, "no status report heard"
+            return status, drops, None
         except Exception as exc:                                 # noqa: BLE001
-            return None, None, f"status: {exc}", []
+            return None, None, f"status: {exc}"
         finally:
-            if ctl is not None:
-                try:
-                    ctl.close()
-                except Exception:                                # noqa: BLE001
-                    pass
+            if sock is not None:
+                sock.close()
 
     def closed_sidecars(self, base, since_mtime):
         found, newest = [], since_mtime
@@ -293,69 +341,91 @@ def _prune(directory: Path, now: float) -> None:
 def sample_once(now: float, paths: dict, sources, write: bool = True) -> list:
     """Sample every running radiod once.  Returns the lines it wrote."""
     cpu0 = time.process_time()
+    t0 = time.monotonic()
     directory = Path(paths.get("integrity_dir", INTEGRITY_DIR))
     directory.mkdir(parents=True, exist_ok=True)
     state_path = directory / "state.json"
     state = _load_state(state_path)
     last_run = state.get("_last_run")
     since = float(last_run) if isinstance(last_run, (int, float)) else now - 60.0
-    minute = int(now // 60)
-    all_channels = minute % ALL_CHANNELS_EVERY_MIN == 0
 
     auth = sources.authority() or {}
     t_level = auth.get("t_level_active")
     gpsdo = sources.gpsdo_reports()
-    radiods = sources.running_radiods()
+    errors = []
+    try:
+        radiods = sources.configured_radiods()
+    except Exception as exc:                                     # noqa: BLE001
+        radiods = []
+        errors.append(f"radiods: {exc.__class__.__name__}: {exc}")
 
     sidecar_since = float(state.get("_sidecar_mtime") or (now - 60.0))
-    sidecars, sidecar_mtime = sources.closed_sidecars(
-        paths.get("raw_buffer", RAW_BUFFER), sidecar_since)
+    try:
+        sidecars, sidecar_mtime = sources.closed_sidecars(
+            paths.get("raw_buffer", RAW_BUFFER), sidecar_since)
+    except Exception:                                            # noqa: BLE001
+        sidecars, sidecar_mtime = [], sidecar_since
     events = sources.sdr_events_since(paths.get("sdr_events", SDR_EVENTS), since)
+    measured = {"a_level": None, "median_ppm": None, "note": MEASURED_A_NOTE}
 
     out = []
-    for rid, addr in radiods:
+    for rid, addr, active in radiods:
         rs = state.get(rid) if isinstance(state.get(rid), dict) else {}
         prev = rs.get("prev")
         if isinstance(prev, dict):
             prev = dict(prev, drops=_int_keys(prev.get("drops")))
         unit = f"radiod@{rid}.service"
-        journal, cursor = sources.journal_since(unit, rs.get("cursor"))
-        status, drops, error, ssrcs = sources.poll_status(
-            addr, rs.get("channels") or [], all_channels)
-        dt = sources.unit_downtime(unit, since, now)
-        old_n = rs.get("nrestarts")
-        new_n = dt.get("nrestarts")
-        restarts = (new_n - old_n) if isinstance(old_n, int) and isinstance(new_n, int) else None
-        downtime = {"radiod_down_s": dt.get("radiod_down_s"), "restarts": restarts,
-                    "causes": list(events)}
-        if error:
-            downtime["status_error"] = error
         declared = integrity.declared_a_level(gpsdo, rid, now)
-        ppm_hist = [p for p in rs.get("ppm") or [] if p is not None]
-        measured = integrity.measured_a_level(ppm_hist, t_level)
-        # Sidecars carry no radiod id; they belong to a radiod only when the
-        # host has exactly one.
         mine = sidecars if len(radiods) == 1 else []
+        cursor, new_n = rs.get("cursor"), rs.get("nrestarts")
+        journal, status, drops = [], None, None
+        downtime = {"radiod_down_s": None, "restarts": None, "causes": list(events)}
+        try:
+            if time.monotonic() - t0 > RUN_DEADLINE_S:
+                raise TimeoutError("run deadline passed before this radiod")
+            dt = sources.unit_downtime(unit, since, now)
+            new_n = dt.get("nrestarts")
+            old_n = rs.get("nrestarts")
+            downtime["radiod_down_s"] = dt.get("radiod_down_s")
+            downtime["restarts"] = ((new_n - old_n) if isinstance(old_n, int)
+                                    and isinstance(new_n, int) else None)
+            journal, cursor = sources.journal_since(unit, rs.get("cursor"))
+            cursor = cursor or rs.get("cursor")
+            if active:
+                status, drops, error = sources.snapshot(addr, STATUS_LISTEN_S)
+                if error:
+                    downtime["status_error"] = error
+            else:
+                downtime["status_error"] = "radiod not running"
+        except Exception as exc:                                 # noqa: BLE001
+            downtime["status_error"] = f"{exc.__class__.__name__}: {exc}"
         row, new_prev = integrity.build_row(
             rid, now, prev, status, drops, journal, mine, downtime, t_level,
             declared, measured)
+        if not active:
+            row["ruler_state"] = "down"
         row["status_addr"] = addr
         row["a_declared_note"] = declared["note"]
         row["a_measured_note"] = measured["note"]
         out.append(row)
-        ppm_hist = (ppm_hist + [row["input_ppm"]])[-PPM_HISTORY:]
-        state[rid] = {"prev": new_prev, "cursor": cursor or rs.get("cursor"),
-                      "channels": ssrcs, "ppm": ppm_hist, "nrestarts": new_n}
+        state[rid] = {"prev": new_prev, "cursor": cursor, "nrestarts": new_n}
 
     if len(radiods) != 1 and sidecars:
         fill = sum(int(r[1]) - int(r[0]) for sc in sidecars
                    for r in sc.get("fill_runs") or [] if len(r) == 2)
         out.append({"kind": "timestd", "utc": integrity._utc_text(now),
                     "client_fill_samples": fill, "sidecars": len(sidecars)})
-    out.extend(sources.client_lines(now, since))
-    out.append({"kind": "sampler", "utc": integrity._utc_text(now),
-                "radiods": len(radiods),
-                "cpu_s": round(time.process_time() - cpu0, 4)})
+    try:
+        out.extend(sources.client_lines(now, since))
+    except Exception as exc:                                     # noqa: BLE001
+        errors.append(f"clients: {exc.__class__.__name__}: {exc}")
+    sampler = {"kind": "sampler", "utc": integrity._utc_text(now),
+               "radiods": len(radiods),
+               "cpu_s": round(time.process_time() - cpu0, 4),
+               "wall_s": round(time.monotonic() - t0, 3)}
+    if errors:
+        sampler["error"] = "; ".join(errors)
+    out.append(sampler)
 
     if write:
         day = datetime.fromtimestamp(now, tz=timezone.utc).strftime("%Y%m%d")

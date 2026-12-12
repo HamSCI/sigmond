@@ -451,13 +451,16 @@ def _map_integrity(raw) -> dict:
         else:
             srt = sorted(ok)
             base = srt[len(srt) // 2]
-        excess = [s - base for s in ok if s - base > floor]
+        steps = _persistent_steps([s - base for s in ok], floor)
         d = {
             "minutes": len(rs), "ok_minutes": len(ok),
-            "loss_minutes": len(excess), "input_lost_samples": sum(excess),
-            "baseline_samples": base,
+            "loss_minutes": len(steps),
+            "input_lost_samples": sum(steps) if ok else None,
+            "baseline_samples": base if ok else None,
             "usb_failed_samples": total(r.get("usb_failed_samples") for r in rs),
             "fx3_pib": total(r.get("fx3_pib") for r in rs),
+            "rob_xfers_failed": total(r.get("rob_xfers_failed") for r in rs),
+            "rob_xfers_short": total(r.get("rob_xfers_short") for r in rs),
             "zero_blocks": total(r.get("zero_blocks") for r in rs),
             "client_fill_samples": total(r.get("client_fill_samples") for r in rs),
             "radiod_down_s": total(r.get("radiod_down_s") for r in rs),
@@ -469,11 +472,13 @@ def _map_integrity(raw) -> dict:
             "causes": _unique(c for r in rs for c in r.get("causes") or [])[:10],
         }
         radiods[rid] = d
-        loss = bool(excess) or any((d[k] or 0) > 0 for k in (
-            "usb_failed_samples", "fx3_pib", "zero_blocks",
+        loss = bool(steps) or any((d[k] or 0) > 0 for k in (
+            "usb_failed_samples", "fx3_pib", "zero_blocks", "rob_xfers_failed",
             "client_fill_samples", "radiod_down_s"))
         any_loss = any_loss or loss
-        any_blind = any_blind or not ok
+        # Blind when no minute measured, or when the newest minute could not
+        # read radiod's status (a radiod that just stopped answering).
+        any_blind = any_blind or not ok or last.get("ruler_state") == "no-status"
 
         def show(v, fmt="{:g}"):
             return "?" if v is None else fmt.format(v)
@@ -490,6 +495,34 @@ def _map_integrity(raw) -> dict:
     if any_blind:
         return _block("INDETERMINATE", reason, data)
     return _block("VALID", reason, data)
+
+
+#: Minutes a step must hold before it counts: a read that lands late by a
+#: millisecond or two reads as a shortfall, and gives it back the next minute.
+INTEGRITY_CONFIRM_MIN = 3
+
+
+def _persistent_steps(excess, floor) -> list:
+    """Sizes of the input losses in a series of per-minute shortfalls.
+
+    A loss moves the running total up and keeps it there; jitter moves it and
+    gives it back.  So the cumulative series is read through a three-minute
+    lower envelope, and only a rise of that envelope larger than the floor
+    counts.  The last two minutes wait for the next heartbeat to confirm."""
+    total, cum = 0, []
+    for e in excess:
+        total += e
+        cum.append(total)
+    n = INTEGRITY_CONFIRM_MIN
+    env = [min(cum[i:i + n]) for i in range(0, len(cum) - n + 1)]
+    steps, level = [], 0
+    for e in env:
+        if e - level > floor:
+            steps.append(e - level)
+            level = e
+        elif e < level:
+            level = e
+    return steps
 
 
 def _map_gaps(raw) -> dict:
