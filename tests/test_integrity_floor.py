@@ -90,3 +90,14 @@ def test_floor_steps_only_t3():
 
 def test_floor_unknown():
     assert input_floor(None, None) == {"floor_samples": 259200, "total": False}
+
+
+# --- status-ruler floor measured on B4 (12-12 trial) ------------------------------
+
+def test_status_ruler_floor_is_five_ms_at_the_sample_rate():
+    f = input_floor("T6", "A1", samprate=129_600_000.0)
+    assert f["floor_samples"] == 648_000 and f["floor_ms"] == 5.0 and f["total"] is True
+
+
+def test_floor_never_below_one_transfer():
+    assert input_floor("T6", "A1", samprate=10_000_000.0)["floor_samples"] == 259_200

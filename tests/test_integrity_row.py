@@ -37,7 +37,8 @@ def test_clean_minute_zero_shortfall():
     r, nxt = row(prev(), status(7_776_000_000))
     assert r["input_shortfall_samples"] == 0
     assert r["ruler"] == "status" and r["ruler_state"] == "ok"
-    assert r["floor_samples"] == 259_200 and r["floor_total"] is True
+    assert r["floor_samples"] == 648_000 and r["floor_ms"] == 5.0   # status ruler, 5 ms
+    assert r["floor_total"] is True
     assert nxt["input_samples"] == S0 + 7_776_000_000
 
 

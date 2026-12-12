@@ -184,11 +184,27 @@ def measured_a_level(ppm_values, t_level) -> dict:
             "note": f"median {median:+.3f} ppm over {n} min"}
 
 
-def input_floor(t_level, a_level) -> dict:
+#: The status ruler's floor, measured on B4 (12-12, an hour of one-minute
+#: reads): radiod stamps GPS_TIME when its status thread answers, so each read
+#: lands up to a few ms late.  A 3-minute envelope with a 5 ms floor gave no
+#: false step in that hour and caught injected 5 and 10 ms steps.  Finer
+#: floors need a ruler inside radiod (the fork's rate line, Rob's line).
+STATUS_RULER_FLOOR_S = 0.005
+
+
+def input_floor(t_level, a_level, samprate=None) -> dict:
     """The smallest input loss this station can see, and whether it can keep
-    a running total (A1 and T4 or better) or sees steps only."""
-    return {"floor_samples": TRANSFER_SAMPLES,
-            "total": a_level == "A1" and t_level in GOOD_HOST_T_LEVELS}
+    a running total (A1 and T4 or better) or sees steps only.
+
+    With the sample rate known, the floor is the status ruler's (5 ms), never
+    below one USB transfer."""
+    out = {"floor_samples": TRANSFER_SAMPLES,
+           "total": a_level == "A1" and t_level in GOOD_HOST_T_LEVELS}
+    if samprate:
+        out["floor_samples"] = max(TRANSFER_SAMPLES,
+                                   int(round(STATUS_RULER_FLOOR_S * samprate)))
+        out["floor_ms"] = round(1000.0 * out["floor_samples"] / samprate, 3)
+    return out
 
 
 # ---------------------------------------------------------------------------
@@ -319,7 +335,8 @@ def build_row(radiod_id, now, prev, status, drops, journal, sidecars,
     a_decl = (declared or {}).get("a_level")
     a_meas = (measured or {}).get("a_level")
     a_disagree = (a_decl != a_meas) if (a_decl and a_meas) else None
-    floor = input_floor(t_level, a_decl or a_meas)
+    samprate = (status or {}).get("samprate") or (prev or {}).get("samprate")
+    floor = input_floor(t_level, a_decl or a_meas, samprate)
 
     causes = list(downtime.get("causes") or [])
     for s in steps:
@@ -362,15 +379,18 @@ def build_row(radiod_id, now, prev, status, drops, journal, sidecars,
         "a_disagree": a_disagree,
         "floor_samples": floor["floor_samples"],
         "floor_total": floor["total"],
+        "floor_ms": floor.get("floor_ms"),
     }
     if status is not None:
         new_prev = {"gps_time_ns": status["gps_time_ns"],
                     "input_samples": status["input_samples"],
-                    "ssrc": status.get("ssrc")}
+                    "ssrc": status.get("ssrc"),
+                    "samprate": status.get("samprate")}
     else:
         new_prev = {"gps_time_ns": (prev or {}).get("gps_time_ns"),
                     "input_samples": (prev or {}).get("input_samples"),
-                    "ssrc": (prev or {}).get("ssrc")}
+                    "ssrc": (prev or {}).get("ssrc"),
+                    "samprate": (prev or {}).get("samprate")}
     new_prev["drops"] = new_drops
     new_prev["rob_cumulative_samples"] = (
         robs[-1]["cumulative_samples"] if robs

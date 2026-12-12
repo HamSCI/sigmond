@@ -484,7 +484,7 @@ def _map_integrity(raw) -> dict:
             return "?" if v is None else fmt.format(v)
         parts.append(
             f"{rid}: input {show(d['input_lost_samples'] if ok else None)} smp "
-            f"(floor {floor / INTEGRITY_TRANSFER_SAMPLES:g} xfer, "
+            f"(floor {_floor_text(last, floor)}, "
             f"{'total' if keeps_total else 'steps'}) · "
             f"zeros {show(d['zero_blocks'])} blk · "
             f"down {show(d['radiod_down_s'], '{:.0f}')} s")
@@ -500,6 +500,14 @@ def _map_integrity(raw) -> dict:
 #: Minutes a step must hold before it counts: a read that lands late by a
 #: millisecond or two reads as a shortfall, and gives it back the next minute.
 INTEGRITY_CONFIRM_MIN = 3
+
+
+def _floor_text(row: dict, floor) -> str:
+    """The floor as the reason shows it: ms when the row knows its rate."""
+    ms = row.get("floor_ms")
+    if isinstance(ms, (int, float)):
+        return f"{ms:g} ms"
+    return f"{floor / INTEGRITY_TRANSFER_SAMPLES:g} xfer"
 
 
 def _persistent_steps(excess, floor) -> list:

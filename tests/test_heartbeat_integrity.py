@@ -203,3 +203,15 @@ def test_rob_failed_transfers_are_loss():
     rows[5]["rob_xfers_failed"] = 2
     b = _map_integrity({"rows": rows, "now": NOW})
     assert b["verdict"] == "INVALID" and b["data"]["radiods"]["b4"]["rob_xfers_failed"] == 2
+
+
+def test_b4_trial_hour_without_loss_reads_no_input_loss():
+    # B4 12-12 20:03-21:04Z: real per-minute shortfalls (status ruler), no loss.
+    import pathlib
+    sh = json.loads((pathlib.Path(__file__).parent / "fixtures" /
+                     "integrity_b4_trial_shortfalls.json").read_text())
+    rows = [rrow(NOW - 60 * (len(sh) - 1 - i), shortfall=s, floor_samples=648_000)
+            for i, s in enumerate(sh)]
+    b = _map_integrity({"rows": rows, "now": NOW})
+    assert b["data"]["radiods"]["b4"]["loss_minutes"] == 0
+    assert b["verdict"] == "VALID"
