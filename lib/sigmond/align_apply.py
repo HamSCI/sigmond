@@ -238,6 +238,36 @@ def fetch(repo, owner, *, run: Callable = subprocess.run,
     return parse_fetch_bytes(r.stderr)
 
 
+def has_commit(repo, sha, *, run: Callable = subprocess.run) -> bool:
+    """Whether ``sha`` names a commit present in the checkout's object store."""
+    try:
+        r = _run(run, git(repo, "cat-file", "-e", f"{sha}^{{commit}}"), repo, "cat-file", 30)
+    except ApplyError:
+        return False
+    return r.returncode == 0
+
+
+def widen_single_branch(repo, owner, *, run: Callable = subprocess.run,
+                        as_owner: Callable = _default_as_owner) -> bool:
+    """Make a single-branch clone fetch every branch of origin; True when it changed.
+
+    install.sh cloned with ``--depth 1`` before sigmond#13, and git makes such a
+    clone single-branch.  Unshallowing leaves remote.origin.fetch naming main
+    alone, so a pin on any other branch never arrives: v3.97 pins the
+    ka9q-radio fork's fleet build (branch fleet-v397), and AC0G-B4's align
+    refused it "ancestry unknown" (2026-12-13).  A clone that already fetches
+    ``refs/heads/*`` is left alone."""
+    r = _run(run, git(repo, "config", "--get-all", "remote.origin.fetch"), repo, "config", 30)
+    specs = (r.stdout or "").split()
+    if any("refs/heads/*" in s for s in specs):
+        return False
+    argv = as_owner(owner, git(repo, "remote", "set-branches", "origin", "*"))
+    r = _run(run, argv, repo, "remote set-branches", 30)
+    if r.returncode != 0:
+        raise ApplyError(f"{repo}: git remote set-branches failed: {(r.stderr or '').strip()}")
+    return True
+
+
 def resolve(repo, sha, *, run: Callable = subprocess.run) -> str:
     """The full 40-char SHA a ref resolves to, or ApplyError naming it."""
     argv = git(repo, "rev-parse", "--verify", "--quiet", "--end-of-options", f"{sha}^{{commit}}")

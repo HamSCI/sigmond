@@ -9038,6 +9038,24 @@ def _align_ancestry(base, prefetched, max_bytes, say, skipped):
                 say(f'{component}: fetch failed: {exc}')
                 failed.add(component)
                 return None
+            # A single-branch clone (an old --depth 1 install) never fetches a
+            # pin that lives off main, and git cannot answer the ancestry:
+            # widen the clone and fetch once more (AC0G-B4, v3.97 canary,
+            # ka9q-radio fork pin on fleet-v397).
+            if align_apply.is_ancestor(repo, a, b, run=subprocess.run) is None:
+                try:
+                    if align_apply.widen_single_branch(repo, owner, run=subprocess.run,
+                                                       as_owner=_runuser):
+                        say(f'{component}: the clone fetched one branch only; '
+                            f'it now fetches every branch of origin')
+                        more = align_apply.fetch(repo, owner, run=subprocess.run,
+                                                 as_owner=_runuser)
+                        if more:
+                            fetched = (fetched or 0) + more
+                except align_apply.ApplyError as exc:
+                    say(f'{component}: fetch failed: {exc}')
+                    failed.add(component)
+                    return None
             prefetched[component] = fetched
             if fetched:
                 total += fetched
