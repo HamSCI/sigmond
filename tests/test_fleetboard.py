@@ -1550,6 +1550,17 @@ def test_timing_cell_shows_levels():
     assert "v-VALID" in cell
 
 
+def test_timing_cell_reads_levels_through_a_u_suffix():
+    cell = fleetboard._verdict_cell(
+        {"verdict": "VALID",
+         "reason": "T6 · A1 (declared A1, measured A1) · U 180 ns, T6 active, sigma 40 ns"},
+        name="timing")
+    assert ">T6 · A1<" in cell
+    cell = fleetboard._verdict_cell(
+        {"verdict": "VALID", "reason": "T6 · A1? · U 180 ns, T6 active"}, name="timing")
+    assert ">T6 · A1?<" in cell
+
+
 def test_timing_cell_marks_an_undeclared_a_level():
     cell = fleetboard._verdict_cell(
         {"verdict": "VALID", "reason": "T6 · A1?, T6 active, sigma 40 ns"}, name="timing")

@@ -254,3 +254,46 @@ def test_rob_total_steady_drift_on_a_steps_only_station_is_not_loss():
     totals = [20_000 * i for i in range(60)]
     b = _map_integrity({"rows": _rob_rows(totals, total=False), "now": NOW})
     assert b["data"]["radiods"]["b4"]["rob_loss_minutes"] == 0
+
+
+# --- standard timing fields (hf-timestd 2026-12-13): the label shows U --------
+
+from sigmond.heartbeat import _levels_text  # noqa: E402
+
+
+def test_levels_text_shows_u():
+    assert _levels_text({"tier": "T6", "a_level": "A1", "time_uncertainty_ns": 180}).endswith("· U 180 ns")
+    assert _levels_text({"tier": "T4", "a_level": "A1", "time_uncertainty_ns": 2_000_000}).endswith("· U 2 ms")
+    assert _levels_text({"tier": "T5", "a_level": "A1", "time_uncertainty_ns": 1_500}).endswith("· U 1.5 µs")
+    assert _levels_text({"tier": "T2", "a_level": "A1", "time_uncertainty_ns": 50_000_000}).endswith("· U 50 ms")
+    assert _levels_text({"tier": "T6", "a_declared": "A1", "a_measured": "A1",
+                         "time_uncertainty_ns": 180}) == \
+        "T6 · A1 (declared A1, measured A1) · U 180 ns"
+
+
+def test_levels_text_without_u_is_unchanged():
+    assert _levels_text({"tier": "T6", "a_level": "A1"}) == "T6 · A1?"
+    assert _levels_text({"tier": "T6", "a_level": "A1", "time_uncertainty_ns": None}) == "T6 · A1?"
+    assert _levels_text({"tier": "T6", "a_level": "A1", "time_uncertainty_ns": True}) == "T6 · A1?"
+
+
+def test_map_timing_passes_the_fields_through():
+    raw = {"t_level_active": "T6", "sigma_ns": 40, "t_level_witnesses": ["T6"],
+           "disagreement_flags": [], "source": "hf-timestd-authority", "a_level": "A1",
+           "time_uncertainty_ns": 180, "time_coverage_factor": 2, "time_source": "GNSS",
+           "clock_state": "locked", "time_method": "hamsci:injected-pulse-calibration",
+           "frequency_source": "GNSS", "frequency_provenance": "observed",
+           "time_floor_source": "chain-delay", "traceability_ref": None}
+    b = _map_timing(raw)
+    for k in ("time_uncertainty_ns", "time_source", "clock_state", "time_method",
+              "frequency_provenance"):
+        assert b["data"][k] == raw[k]
+    assert b["reason"].startswith("T6 · A1? · U 180 ns, T6 active")
+
+
+def test_map_timing_from_an_older_producer_reads_as_today():
+    raw = {"t_level_active": "T6", "sigma_ns": 40, "t_level_witnesses": ["T6"],
+           "disagreement_flags": [], "source": "hf-timestd-authority", "a_level": "A1"}
+    b = _map_timing(raw)
+    assert b["reason"] == "T6 · A1?, T6 active, sigma 40 ns, 1 witness(es)"
+    assert b["data"]["time_uncertainty_ns"] is None

@@ -363,6 +363,14 @@ def _map_timing(raw) -> dict:
         "a_level": raw.get("a_level"),
         "a_declared": (raw.get("integrity_levels") or {}).get("a_declared"),
         "a_measured": (raw.get("integrity_levels") or {}).get("a_measured"),
+        # hf-timestd 2026-12-13: standard timing fields beside the T/A
+        # labels.  U is the expanded uncertainty at k = 2.  None from an
+        # older producer.
+        "time_uncertainty_ns": raw.get("time_uncertainty_ns"),
+        "time_source": raw.get("time_source"),
+        "clock_state": raw.get("clock_state"),
+        "time_method": raw.get("time_method"),
+        "frequency_provenance": raw.get("frequency_provenance"),
     }
     levels = _levels_text(data)
     if data["disagreement_flags"]:
@@ -401,20 +409,34 @@ def _map_timing(raw) -> dict:
 
 
 def _levels_text(data: dict) -> str:
-    """``T6 · A1 (declared A1, measured A1)``: the board's timing label.
+    """``T6 · A1 (declared A1, measured A1) · U 180 ns``: the board's timing label.
 
     The A-level comes from gpsdo-monitor's declaration, else the sampler's
     measurement, else hf-timestd's authority (marked ``?``: where no
-    gpsdo-monitor runs, that value is a config default, not evidence)."""
+    gpsdo-monitor runs, that value is a config default, not evidence).
+    ``U`` is how far off the time could be (k = 2), when hf-timestd says."""
     tier = data.get("tier") or "T?"
     decl, meas = data.get("a_declared"), data.get("a_measured")
     if decl or meas:
         a = decl or meas
-        return (f"{tier} · {a} (declared {decl or 'none'}, "
+        text = (f"{tier} · {a} (declared {decl or 'none'}, "
                 f"measured {meas or 'none'})")
-    if data.get("a_level"):
-        return f"{tier} · {data['a_level']}?"
-    return f"{tier} · A?"
+    elif data.get("a_level"):
+        text = f"{tier} · {data['a_level']}?"
+    else:
+        text = f"{tier} · A?"
+    u = data.get("time_uncertainty_ns")
+    if isinstance(u, (int, float)) and not isinstance(u, bool):
+        text += f" · U {_u_text(u)}"
+    return text
+
+
+def _u_text(ns: float) -> str:
+    """180 ns, 1.5 µs, 2 ms: at most one decimal, no trailing ``.0``."""
+    if ns < 1_000:
+        return f"{int(round(ns))} ns"
+    value, unit = (ns / 1_000, "µs") if ns < 1_000_000 else (ns / 1_000_000, "ms")
+    return f"{value:.1f}".removesuffix(".0") + f" {unit}"
 
 
 def _map_integrity(raw) -> dict:
