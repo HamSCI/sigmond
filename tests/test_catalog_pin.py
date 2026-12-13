@@ -58,3 +58,20 @@ def test_ka9q_radio_is_NOT_catalog_pinned():
     assert not cfg['client']['ka9q-radio'].get('pin'), (
         "ka9q-radio must NOT be pinned here — ka9q-python's "
         "ka9q_radio_compat owns that pin; two authorities will diverge")
+
+
+def test_ka9q_radio_builds_from_the_hamsci_fleet_fork():
+    """v3.97 (Michael, 2026-12-13): radiod builds from HamSCI/ka9q-radio,
+    whose fleet build is Phil's main plus the PRs still waiting on him
+    (slip-fix, pilot-v2, dechirp, block-skip, spectrum-prio).  Every
+    station's clone still names ka9q/ka9q-radio as origin, so the catalog
+    lists it in `replaces` and `smd align` repoints the clone before its
+    fetch (the ka9q-web pattern); without that the origin check refuses
+    the pin.  Flip both back when Phil has merged the PRs."""
+    from pathlib import Path
+    import tomllib
+    root = Path(__file__).resolve().parents[1]
+    entry = tomllib.loads((root / 'etc' / 'catalog.toml').read_text())['client']['ka9q-radio']
+
+    assert entry['repo'] == 'https://github.com/HamSCI/ka9q-radio'
+    assert entry['replaces'] == ['https://github.com/ka9q/ka9q-radio']

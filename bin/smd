@@ -1173,7 +1173,7 @@ def _ensure_venv(venv_dir: Path) -> bool:
     return True
 
 
-_KA9Q_RADIO_REPO = 'https://github.com/ka9q/ka9q-radio'
+_KA9Q_RADIO_REPO = 'https://github.com/HamSCI/ka9q-radio'   # v3.97: the fleet fork (catalog)
 
 
 def _ka9q_radio_pin() -> Optional[str]:
@@ -1317,7 +1317,7 @@ def _build_ka9q_radio(src_dir: Path, force: bool = False) -> bool:
     _write_build_manifest('ka9q-radio', [
         {'name': 'ka9q-radio', 'ref': 'ka9q-python-pin' if _pin else 'main',
          'pin': _pin,
-         'url': _git_remote_url(src_dir) or 'https://github.com/ka9q/ka9q-radio',
+         'url': _git_remote_url(src_dir) or _KA9Q_RADIO_REPO,
          'sha': _git_head(src_dir)},
     ], builder='_build_ka9q_radio')
     return True

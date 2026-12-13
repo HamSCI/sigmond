@@ -31,7 +31,10 @@
 [client.ka9q-radio]
 kind            = "server"
 description     = "ka9q-radio SDR daemon — receives and multicasts RF channels"
-repo            = "https://github.com/ka9q/ka9q-radio"
+repo            = "https://github.com/HamSCI/ka9q-radio"
+replaces        = ["https://github.com/ka9q/ka9q-radio"]  # smd align repoints old clones; flip both back once Phil merges the PRs
+# v3.97 (2026-12-13): the HamSCI fork's fleet build, Phil's main plus our
+# pending PRs (hamsci/FLEET.md in that repo).
 # NOT pinned here.  ka9q-radio's version is owned by ka9q-python's
 # `ka9q_radio_compat` (and its importable twin `ka9q.compat.KA9Q_RADIO_COMMIT`),
 # which `_install_radiod_native()` reads and checks out.  That pin means
