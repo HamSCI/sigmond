@@ -524,7 +524,9 @@ def _map_integrity(raw) -> dict:
             f"(floor {_floor_text(last, floor)}, "
             f"{'total' if keeps_total else 'steps'}) · "
             f"zeros {show(d['zero_blocks'])} blk · "
-            f"down {show(d['radiod_down_s'], '{:.0f}')} s")
+            f"down {show(d['radiod_down_s'], '{:.0f}')} s"
+            + "".join(f" · {word} {d[k]:g}{unit}" for k, word, unit in _EXTRA_LOSS
+                      if (d[k] or 0) > 0))
     reason = "; ".join(parts)
     data = {"radiods": radiods}
     if any_loss:
@@ -532,6 +534,17 @@ def _map_integrity(raw) -> dict:
     if any_blind:
         return _block("INDETERMINATE", reason, data)
     return _block("VALID", reason, data)
+
+
+#: Loss terms the reason prints only when nonzero, so an INVALID hour always
+#: names its cause: (data key, word, unit).
+_EXTRA_LOSS = (
+    ("rob_lost_samples", "rob total", " smp"),
+    ("usb_failed_samples", "usb failed", " smp"),
+    ("fx3_pib", "fx3 overflow", ""),
+    ("rob_xfers_failed", "xfers failed", ""),
+    ("client_fill_samples", "client fill", " smp"),
+)
 
 
 #: Minutes a step must hold before it counts: a read that lands late by a

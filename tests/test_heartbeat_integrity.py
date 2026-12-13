@@ -297,3 +297,26 @@ def test_map_timing_from_an_older_producer_reads_as_today():
     b = _map_timing(raw)
     assert b["reason"] == "T6 · A1?, T6 active, sigma 40 ns, 1 witness(es)"
     assert b["data"]["time_uncertainty_ns"] is None
+
+
+# --- the reason names whatever made the hour INVALID (12-13 board finding) -----
+
+def test_an_invalid_hour_names_its_cause_in_the_reason():
+    """B4 showed INVALID with "input 0 smp · zeros 0 blk · down 0 s": the loss
+    came from a counter the reason did not print."""
+    totals = [0] * 30 + [518_400] * 30
+    b = _map_integrity({"rows": _rob_rows(totals), "now": NOW})
+    assert b["verdict"] == "INVALID" and "rob total 518400 smp" in b["reason"]
+    for key, word in (("client_fill_samples", "client fill 4800 smp"),
+                      ("usb_failed_samples", "usb failed 4800 smp"),
+                      ("fx3_pib", "fx3 overflow 4800"),
+                      ("rob_xfers_failed", "xfers failed 4800")):
+        rows = hour()
+        rows[-1][key] = 4800
+        b = _map_integrity({"rows": rows, "now": NOW})
+        assert b["verdict"] == "INVALID" and word in b["reason"], (key, b["reason"])
+
+
+def test_a_clean_hour_reason_is_unchanged():
+    b = _map_integrity({"rows": hour(), "now": NOW})
+    assert b["reason"] == "b4: input 0 smp (floor 1 xfer, total) · zeros 0 blk · down 0 s"
