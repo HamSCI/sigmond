@@ -148,7 +148,8 @@ class RealCheckoutTests(unittest.TestCase):
             os.environ.pop("PYTHONPATH", None)
             self.assertEqual(um.hs_uploader_features(self.py),
                              frozenset({"gate", "pipelines.d", "send-log-v3",
-                                        "sender-key", "sigmondb-scout",
+                                        "sender-key", "sigmondb-hfdl-probe",
+                                        "sigmondb-scout",
                                         "sigmondb-station-drift",
                                         "sigmondb-tar",
                                         "switch-files"}))
