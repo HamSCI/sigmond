@@ -1550,14 +1550,24 @@ def test_timing_cell_shows_levels():
     assert "v-VALID" in cell
 
 
-def test_timing_cell_reads_levels_through_a_u_suffix():
+def test_timing_cell_shows_u():
+    """Michael 12-13: the cell shows U beside the levels."""
     cell = fleetboard._verdict_cell(
         {"verdict": "VALID",
          "reason": "T6 · A1 (declared A1, measured A1) · U 180 ns, T6 active, sigma 40 ns"},
         name="timing")
-    assert ">T6 · A1<" in cell
+    assert ">T6 · A1 · U 180 ns<" in cell
     cell = fleetboard._verdict_cell(
-        {"verdict": "VALID", "reason": "T6 · A1? · U 180 ns, T6 active"}, name="timing")
+        {"verdict": "VALID", "reason": "T4 · A1? · U 2 ms, T4 active"}, name="timing")
+    assert ">T4 · A1? · U 2 ms<" in cell
+    cell = fleetboard._verdict_cell(
+        {"verdict": "VALID", "reason": "T5 · A1? · U 1.5 µs, T5 active"}, name="timing")
+    assert ">T5 · A1? · U 1.5 µs<" in cell
+
+
+def test_timing_cell_without_u_reads_as_before():
+    cell = fleetboard._verdict_cell(
+        {"verdict": "VALID", "reason": "T6 · A1?, T6 active, sigma 40 ns"}, name="timing")
     assert ">T6 · A1?<" in cell
 
 

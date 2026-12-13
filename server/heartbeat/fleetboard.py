@@ -428,6 +428,9 @@ _CSS_SUFFIX = {NOT_CLAIMED: "NA"}
 #: "T6 · A1 (declared A1, measured A1), ...".  The board shows that token as
 #: the timing cell's label: words the station already sent, never ``data``.
 _LEVELS_RE = re.compile(r"^(T\d|T\?) · (A\d\??|A\?)(?=[ ,]|$)")
+#: The expanded uncertainty the label carries after the levels (and after any
+#: "(declared …, measured …)" note), e.g. "· U 180 ns", up to the first comma.
+_U_RE = re.compile(r"^(?:[^,(]|\([^)]*\))*? · U ([\d.]+ (?:ns|µs|ms))(?=[ ,]|$)")
 
 
 def _verdict_cell(block, full=False, name=None):
@@ -447,6 +450,9 @@ def _verdict_cell(block, full=False, name=None):
         m = _LEVELS_RE.match(reason) if isinstance(reason, str) else None
         if m:
             label = f"{m.group(1)} · {m.group(2)}"
+            u = _U_RE.match(reason)
+            if u:
+                label += f" · U {u.group(1)}"
     return (f'<td class="verdict v-{css}" title="{_e(reason)}">'
             f'{_e(label)}</td>')
 
