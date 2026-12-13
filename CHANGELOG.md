@@ -12,6 +12,32 @@ what has run on real hardware.  A release that no station has yet installed says
 
 ## sigmond v3.97 (draft)
 
+### What moves, and why
+
+- **ka9q-radio builds from the HamSCI fork** (`[client.ka9q-radio]` repo HamSCI/ka9q-radio,
+  `replaces` ka9q/ka9q-radio, so `smd align` repoints old clones).  The pin, 3eb5c76b, holds
+  Phil's main at d6fde79d, his linear AGC rewrite included, plus our open PRs #267 (input count
+  in step with the A/D, losses reported), #268 (TS-1 pilot detector, anchor pair), #303 (sweep
+  dechirp channels), #304 (a lagging channel keeps its RTP time) and #318 (spectrum threads
+  below the demods).  Every station rebuilds and restarts radiod.  We return to Phil's repo
+  once he merges them.
+- **ka9q-python 6aa9fec:** pilot decode, a fix that kept later status fields from being read
+  after a pilot battery, and the compat pin resolved against the fork.
+- **Standard timing fields** (hf-timestd 98aa9ff3, hamsci-dsp 0.18.0): authority.json
+  publishes U, the expanded uncertainty at k = 2, with the time source, clock state, method,
+  frequency source and provenance, and where the floor comes from (`chain-delay`,
+  `chain-model`, `placeholder`, `method`).  The heartbeat's timing label and the fleet board's
+  timing cell show U.  A T6 station without a chain record carries a 100 ns placeholder.
+- **The station report v2 and sample integrity** (sigmond): the drift report's schema 2, the
+  station designator, a per-minute integrity sampler, and the heartbeat's `integrity` block,
+  which names the counter behind any INVALID hour.  `integrity` stays out of the rollup.
+- **Uploads:** hs-uploader 726514a ships psk rows from a window with no WSPR rows.
+- **Recorders:** chirp-recorder a0b8d9d (scout step 1, 192 kS/s cost row), hfdl-recorder
+  481191b (fine-timing fit, library and replay tools; the live path unchanged),
+  wspr-recorder 4ea7983, meteor-scatter 4b72103, gpsdo-monitor 49a787c (a lone GPSDO governs
+  the host's only radiod), sigmond-proxmox 299efa4.
+
+
 ### Stations on a point release
 
 - **The `smd align` dry run says what the apply will do with a point release.**  v3.96's
