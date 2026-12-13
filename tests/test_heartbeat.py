@@ -1690,3 +1690,28 @@ def test_the_timer_check_asks_systemctl_and_fails_to_absent():
     def boom(argv, **kw):
         raise OSError("no systemctl")
     assert _storage_timer_enabled(run=boom) is False
+
+
+def test_read_authority_carries_the_standard_timing_fields_to_the_label(tmp_path):
+    """AC0G-B4 and SIGMA, v3.97 canary 2026-12-13: authority.json carried
+    time_uncertainty_ns = 2017, but the board's timing cell read "T6 · A1"
+    with no U.  _read_authority copied a fixed list of keys and dropped the
+    five standard fields that _map_timing reads.  Through the real reader,
+    the label must end in " · U 2.0 µs"."""
+    path = tmp_path / "authority.json"
+    path.write_text(json.dumps(dict(
+        AUTHORITY_V1, t_level_active="T6", t_level_witnesses=["T5", "T4"],
+        time_uncertainty_ns=2017, time_coverage_factor=2, time_source="GNSS",
+        clock_state="locked", time_method="ts1-pps-injection",
+        frequency_source="GNSS", frequency_provenance="measured",
+        time_floor_source="placeholder")))
+    now = time.time()
+    os.utime(path, (now - 5, now - 5))
+    out = _read_authority(str(path), now=now)
+    for key in ("time_uncertainty_ns", "time_source", "clock_state",
+                "time_method", "frequency_provenance"):
+        assert key in out, key
+    env = assemble(NOW, CONFIG, rich_readers(timing=lambda: out))
+    timing = env["blocks"]["timing"]
+    assert timing["data"]["time_uncertainty_ns"] == 2017
+    assert " · U " in timing["reason"], timing["reason"]

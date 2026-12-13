@@ -1224,6 +1224,14 @@ def _read_authority(path: str = AUTHORITY_PATH,
         # hf-timestd's A-level.  Where gpsdo-monitor is absent it is a config
         # default, so the timing label marks it with "?".
         "a_level": data.get("a_level"),
+        # hf-timestd 2026-12-13: the standard timing fields _map_timing
+        # reads (U at k = 2 and its sources).  Absent from older producers.
+        # Dropped here before the v3.97 canary, which hid U on the board.
+        "time_uncertainty_ns": data.get("time_uncertainty_ns"),
+        "time_source": data.get("time_source"),
+        "clock_state": data.get("clock_state"),
+        "time_method": data.get("time_method"),
+        "frequency_provenance": data.get("frequency_provenance"),
     }
 
 
