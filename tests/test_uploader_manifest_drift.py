@@ -30,7 +30,7 @@ class DriftPipelineRenders(unittest.TestCase):
         self.assertEqual(p["source"]["database"], "sigmondb")
         self.assertEqual(p["source"]["table"], "station_drift")
         self.assertEqual(p["source"]["producer"], "sigmond")
-        self.assertEqual(p["source"]["accepted_schema_versions"], [1])
+        self.assertEqual(p["source"]["accepted_schema_versions"], [1, 2])
         t = p["transport"]
         self.assertEqual(t["type"], "wsprdaemon_tar")
         self.assertEqual(t["primary_table_name"], "sigmondb.station_drift")

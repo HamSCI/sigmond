@@ -376,7 +376,13 @@ def test_a_local_radiod_plan_is_unchanged(monkeypatch):
     # from 697ad90).  A local-radiod profile never discovers and never binds.
     want = json.loads((FIXTURES / 'bringup_dasi2_local_plan.json').read_text())
     p = build_plan(_dasi2(), local_radiod=True, reporter='AC0G/S')
-    got = [[s.stage, s.kind, s.label, s.argv] for s in p.steps]
+    # The sink step's argv changed on purpose (2026-12-08 security review:
+    # bringup.provision_sink replaced the shell); compare it as the base had it.
+    from sigmond.bringup import SINK_PROVISION_ARGV
+    from tests.test_bringup_plan_snapshot import _BASE_SINK_ARGV
+    got = [[s.stage, s.kind, s.label,
+            _BASE_SINK_ARGV if s.argv == SINK_PROVISION_ARGV else s.argv]
+           for s in p.steps]
     assert got == want
 
     import sigmond.sources as sources

@@ -19,7 +19,8 @@ from sigmond.drift.model import Item
 
 _DECODER_OK = {"ubersdr", "wsjtx"}
 # Checkouts sigmond itself clones (bin/smd native sources) or is.
-_KNOWN_CHECKOUTS = {"onion", "wsjtx", "ubersdr_wsprd", "ka9q-radio", "sigmond"}
+_KNOWN_CHECKOUTS = {"onion", "wsjtx", "ubersdr_wsprd", "ka9q-radio", "sigmond",
+                    "ft8_lib"}
 _ESCAPED_EQ = "\\x3d"
 
 

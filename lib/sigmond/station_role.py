@@ -14,7 +14,10 @@ ROLE_PATH = Path(os.environ.get('SIGMOND_STATION_ROLE_PATH')
 RADIOD_ONLY = 'radiod-only'
 FULL = 'full'
 # gpsdo-monitor: monitoring runs on every station, radiod-only included (Rob 2026-11-18).
-ALLOWED_ON_RADIOD_ONLY = frozenset({'ka9q-radio', 'igmp-querier', 'ka9q-web', 'gpsdo-monitor'})
+# hs-uploader: every station carries its own report (design 2026-12-06); on a
+# radiod-only host it ships sigmond's pipelines and nothing else.
+ALLOWED_ON_RADIOD_ONLY = frozenset({'ka9q-radio', 'igmp-querier', 'ka9q-web',
+                                    'gpsdo-monitor', 'hs-uploader'})
 
 
 def role(path: Optional[Path] = None) -> str:

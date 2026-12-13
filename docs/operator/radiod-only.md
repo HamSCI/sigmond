@@ -10,7 +10,13 @@ RX888s, turns each into a set of channels, and publishes them on the local
 network. It also runs `gpsdo-monitor`, because every station monitors its
 clock; with no GPSDO attached, sigmond skips that unit and prints a warning. Another station on the same LAN, the *decoder host*, records,
 decodes and uploads them, and serves their ka9q-web pages. The radiod-only
-station uploads nothing and shows no web pages of its own.
+station uploads no client data and shows no web pages of its own. It does
+send one thing: its own daily station report (its software versions,
+instruments and health), which hs-uploader carries to the fleet board under
+the station's designator. `smd align --apply` installs hs-uploader for that
+and writes a manifest that holds sigmond's own pipelines only. Set the name
+with `smd config station --designator AC0G-B1`; `--participate off` keeps
+the report on the station.
 
 Unfamiliar words are in the [glossary](glossary.md). Commands tagged `[host]`
 run on the Proxmox host, `[VM]` inside a VM, and `[radiod]` / `[decoder]` on
@@ -59,8 +65,8 @@ Check it:
 [radiod] smd check
 ```
 
-You should see one line per radiod (`radiod <id>`), and no upload lines,
-because a radiod-only station uploads nothing.
+You should see one line per radiod (`radiod <id>`), and no client upload
+lines, because a radiod-only station decodes nothing.
 
 ### The sample rate: 64.8 Msps when every channel is below 32 MHz
 

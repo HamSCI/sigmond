@@ -384,8 +384,14 @@ class Item:
 # get in.  Enabled in topology, it installs like anything else.
 NEVER_IMPLICIT = ("sigmond-rac",)
 
+# Installed wherever it is missing, whatever topology says: every sigmond
+# station, a radiod-only host included, carries its own report through
+# hs-uploader (design 2026-12-06, plan 2026-12-08 B6).
+ALWAYS_INSTALL = ("hs-uploader",)
 
-def missing_decision(name: str, *, enabled, install_missing: bool) -> tuple:
+
+def missing_decision(name: str, *, enabled, install_missing: bool,
+                     participate: bool = True) -> tuple:
     """(install, reason) for a release component with no checkout here.
 
     `smd align --apply` used to install every such component: on KJ6MKI
@@ -396,6 +402,11 @@ def missing_decision(name: str, *, enabled, install_missing: bool) -> tuple:
     asks with --install-missing (sigmond-rac excepted)."""
     if name in set(enabled or ()):
         return True, "would install (enabled in topology, not on this station)"
+    # Only for a station in the fleet: one that opted out ([fleet]
+    # participate = false) ships no report, so needs no hs-uploader for it.
+    if name in ALWAYS_INSTALL and participate:
+        return True, ("would install (not on this station; every station "
+                      "carries its own report through it)")
     if name in NEVER_IMPLICIT:
         return False, ("would skip: not on this station — never installed "
                        "implicitly (enable it in topology to install)")

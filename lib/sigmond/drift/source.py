@@ -38,6 +38,19 @@ def baseline_of(aligned_record: Optional[dict]) -> tuple:
     return rel, ("candidate" if aligned_record.get("candidate") else "blessed")
 
 
+def followed_manifest(aligned_record: Optional[dict]) -> Optional[str]:
+    """The candidate manifest a station aligned to a candidate follows, or
+    None.  A blessed station follows the published releases; a candidate
+    whose manifest file has gone falls back to them too."""
+    import os
+    if not isinstance(aligned_record, dict) or not aligned_record.get("candidate"):
+        return None
+    path = aligned_record.get("manifest_file")
+    if not isinstance(path, str) or not path or not os.path.isfile(path):
+        return None
+    return path
+
+
 def source_items(plan: list, *, baseline: str) -> list:
     """One Item per align.Item that is not current.
 

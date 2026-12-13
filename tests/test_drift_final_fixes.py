@@ -21,7 +21,7 @@ from unittest import mock
 import pytest
 
 from sigmond import align
-from sigmond.coordination import Coordination, Host, Radiod
+from sigmond.coordination import Coordination, Host, Radiod, Station
 from sigmond.drift import build_report as br
 from sigmond.drift import exceptions as drift_exceptions
 from sigmond.drift import publish
@@ -81,13 +81,20 @@ def tree(tmp_path, monkeypatch):
     mid.write_text("0123456789abcdef0123456789abcdef\n")
     monkeypatch.setattr(publish, "DRIFT_JSON", drift_json)
     monkeypatch.setattr(publish, "MACHINE_ID", mid)
-    monkeypatch.setattr(publish, "make_writer", lambda: writer)
+    monkeypatch.setattr(publish, "make_writer", lambda **kw: writer)
+    # The installed manifest accepts schema 2 (publish.row_schema).
+    _man = tmp_path / "pipelines.toml"
+    _man.write_text('[[pipeline]]\nname = "d"\n[pipeline.source]\n'
+                    'table = "station_drift"\naccepted_schema_versions = [1, 2]\n')
+    monkeypatch.setattr(publish, "manifest_files", lambda: [_man])
     monkeypatch.setattr("sigmond.site_profile.SITE_PROFILE_PATH",
                         tmp_path / "no-site-profile.toml")
     monkeypatch.setattr(
         "sigmond.coordination.load_coordination",
         lambda *a, **k: Coordination(
             host=Host(call="N0CALL", grid="AA00aa", lat=0.0, lon=0.0),
+            # The report names the station by its designator (schema 2).
+            station=Station(designator="N0CALL"),
             radiods={"x-status.local": Radiod(id="x-status.local")}))
     monkeypatch.setattr("sigmond.receivers.load_receivers", lambda *a, **k: [])
     # The station's name reads its running instances through systemctl.

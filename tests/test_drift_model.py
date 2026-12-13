@@ -40,7 +40,8 @@ def test_to_json_is_ascii_and_round_trips():
     r = _report([Item("build", "fault", "x", "café → bad", "fix")])
     d = r.to_json()
     assert set(d) == {"station", "release", "baseline", "generated_at",
-                      "counts", "items", "accepted", "reminders"}
+                      "counts", "items", "accepted", "reminders",
+                      "following"}
     text = json.dumps(d, ensure_ascii=True)
     assert text.isascii()
     assert json.loads(text) == d

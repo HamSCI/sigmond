@@ -50,6 +50,26 @@ class Report:
     items: list = field(default_factory=list)
     accepted: list = field(default_factory=list)
     reminders: list = field(default_factory=list)
+    # The release the report compared against: {"release", "candidate",
+    # "components": {name: full sha}}.  None when no target was read.
+    following: Optional[dict] = None
+
+    def sorted_items(self) -> list:
+        """Faults first, then by kind (the order render_text prints)."""
+        return sorted(self.items, key=lambda i: (
+            0 if i.severity == "fault" else 1, KINDS.index(i.kind)))
+
+    def actions(self) -> list:
+        """One ``{"fix", "subjects", "count"}`` per distinct fix, in the
+        order of sorted_items: what to run, and what it puts right."""
+        groups: dict = {}
+        for it in self.sorted_items():
+            g = groups.setdefault(it.fix, {"fix": it.fix, "subjects": [],
+                                           "count": 0})
+            g["count"] += 1
+            if it.subject not in g["subjects"]:
+                g["subjects"].append(it.subject)
+        return list(groups.values())
 
     def counts(self) -> dict:
         out: dict = {}
@@ -71,6 +91,9 @@ class Report:
             "items": [dict(asdict(i), key=i.key) for i in self.items],
             "accepted": list(self.accepted),
             "reminders": list(self.reminders),
+            "following": ({"release": self.following.get("release"),
+                           "candidate": bool(self.following.get("candidate"))}
+                          if self.following else None),
         }
 
 

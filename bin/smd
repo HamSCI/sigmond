@@ -121,7 +121,7 @@ try:
     from sigmond.commands.timing      import cmd_timing
     from sigmond.commands.timing_show import cmd_timing_show
     from sigmond.commands.ka9q_watch  import cmd_ka9q_watch
-    from sigmond.commands.config      import cmd_config_show, cmd_config_migrate, cmd_config_identity, cmd_config_refresh, cmd_config_render, cmd_config_psws, cmd_config_reporters, cmd_config_upload, cmd_config_location, cmd_config_uploads, cmd_config_profile_install
+    from sigmond.commands.config      import cmd_config_show, cmd_config_migrate, cmd_config_identity, cmd_config_refresh, cmd_config_render, cmd_config_psws, cmd_config_reporters, cmd_config_station, cmd_config_upload, cmd_config_location, cmd_config_uploads, cmd_config_profile_install
     from sigmond.commands.client_config import cmd_config_init, cmd_config_edit_client
     from sigmond.commands.environment import (
         cmd_environment_list,
@@ -7093,7 +7093,7 @@ _PRELOAD_MODULES = {
                          # uploader_manifest's own lazy imports
                          'sigmond.catalog', 'sigmond.component_state',
                          'sigmond.discover', 'sigmond.inprocess_senders', 'sigmond.instance',
-                         'sigmond.lifecycle',
+                         'sigmond.lifecycle', 'sigmond.station_role',
                          # ...and its merge_into checks, which read the
                          # [[receiver]] list
                          'sigmond.site_profile', 'sigmond.receivers',
@@ -11313,11 +11313,13 @@ def _align_missing_notes(plan, args) -> tuple:
     except Exception:          # an unreadable topology enables nothing
         enabled = set()
     flag = bool(getattr(args, 'install_missing', False))
+    participate = _station_participates()
     out, skip = [], set()
     for it in plan:
         if it.status == 'missing':
             install, why = align.missing_decision(it.component, enabled=enabled,
-                                                  install_missing=flag)
+                                                  install_missing=flag,
+                                                  participate=participate)
             if not install:
                 skip.add(it.component)
             it = dataclasses.replace(it, note=why)
@@ -11367,8 +11369,10 @@ def _align_drift_report(rel, plan, files, base):
     from sigmond.drift import build_report as br
     from sigmond.drift.source import baseline_of
     release, baseline = baseline_of(_align_json_file(align_apply.ALIGNED_RECORD))
+    following = {'release': rel.tag, 'candidate': bool(getattr(rel, 'candidate', False)),
+                 'components': dict(rel.components or {})}
     readers = br.station_readers(
-        plan=plan, release=release, baseline=baseline,
+        plan=plan, release=release, baseline=baseline, following=following,
         host_record=_align_json_file(
             Path('/etc/sigmond-appliance/host-aligned.json')),
         file_drift=files, manifest=dict(rel.components or {}),
@@ -11427,13 +11431,22 @@ _ALIGN_DRY_OFF = {'apply': False, 'verify': False, 'json': False,
 def _align_dry_args(args):
     """A copy of ``args`` fit for the plain dry run: the target (--release,
     --manifest), --base, --no-cost and --install-missing carry over; every
-    mode and apply-only flag is off."""
+    mode and apply-only flag is off.  With no target named, a station whose
+    aligned.json records a candidate follows that candidate's manifest."""
     import copy
     dry = copy.copy(args)
     for k, v in _ALIGN_DRY_OFF.items():
         setattr(dry, k, v)
     if hasattr(dry, '_drift_sink'):
         del dry._drift_sink
+    # A station aligned to a candidate follows that candidate: the report
+    # compares against its manifest, not the latest blessed release.
+    if not getattr(dry, 'manifest', None) and not getattr(dry, 'release', None):
+        from sigmond import align_apply
+        from sigmond.drift.source import followed_manifest
+        path = followed_manifest(_align_json_file(align_apply.ALIGNED_RECORD))
+        if path:
+            dry.manifest = path
     return dry
 
 
@@ -11591,7 +11604,9 @@ def cmd_align(args) -> int:
     if getattr(args, 'verify', False):
         return _align_verify(args)
     if getattr(args, 'apply', False):
+        _align_station_sink()
         rc = _align_apply(args)
+        _align_station_uploader()
         _align_refresh_drift(args)
         return rc
     from sigmond import align
@@ -17155,21 +17170,82 @@ def _ensure_usbfs_memory(dry_run: bool = False) -> bool:
     return changed
 
 
+def _station_participates() -> bool:
+    """coordination.toml ``[fleet] participate`` (default true); an
+    unreadable file reads true, as an absent one does."""
+    try:
+        from sigmond import coordination
+        return bool(coordination.load_coordination().fleet.participate)
+    except Exception:  # noqa: BLE001
+        return True
+
+
 def _apply_uploads_step(dry_run: bool) -> bool:
     """The uploads step of `smd apply`; True when skipped or successful.
 
-    A radiod-only host has no decoder and so nothing to upload; it must not
-    gain an enabled hs-uploader.
+    A radiod-only host has no decoder, so no client data to upload, but it
+    reports for itself: its manifest holds sigmond's own pipelines only
+    (uploader_manifest.generate).  A station that opted out of the fleet
+    ([fleet] participate = false) has nothing to ship there.
     """
     if dry_run or not _HAS_SIGMOND_LIB:
         return True
     if station_role.role(station_role.ROLE_PATH) == station_role.RADIOD_ONLY:
-        _info('uploads: radiod-only host — nothing to upload')
-        return True
+        if not _station_participates():
+            # Rewrite, never skip: a manifest rendered before the opt-out
+            # would keep shipping the report.  The render now holds no
+            # sigmond pipeline; the daemon is left as it is, not enabled.
+            _info('uploads: radiod-only host, [fleet] participate = false — '
+                  'rewriting the manifest without the station report')
+            return bool(_apply_uploader_manifest(enable=False))
+        _info('uploads: radiod-only host — the station report only')
     return bool(_apply_uploader_manifest())
 
 
-def _apply_uploader_manifest() -> bool:
+def _align_station_sink() -> None:
+    """Before `smd align --apply` on a radiod-only host that lacks
+    hs-uploader: provision the shared sink (bringup.SINK_PROVISION_ARGV) so
+    hs-uploader's install.sh names it in /etc/hs-uploader/sink.toml and
+    both the report's writer (root) and the daemon (group sigmond) can use
+    it.  Best effort: a failure says one line."""
+    if (os.geteuid() != 0 or not _is_radiod_only_host()
+            or not _station_participates()):
+        return
+    from sigmond.uploader_manifest import hs_uploader_installed
+    if hs_uploader_installed():
+        return
+    from sigmond.bringup import provision_sink
+    ok, msg = provision_sink()
+    if not ok:
+        _warn(f'station report: shared sink not provisioned: {msg}; '
+              'the report stays in drift.json until it exists')
+
+
+def _align_station_uploader() -> None:
+    """After `smd align --apply` on a radiod-only host: write the uploader
+    manifest (sigmond's pipelines only) and enable hs-uploader, so the
+    station's report leaves it.  A full station's manifest stays `smd
+    apply`'s job.  Best effort."""
+    if not _is_radiod_only_host():
+        return
+    participate = _station_participates()
+    try:
+        from sigmond.uploader_manifest import hs_uploader_installed
+        if not hs_uploader_installed():
+            if participate:
+                _info('station report: hs-uploader not installed; the report '
+                      'stays in drift.json')
+            return
+        # Opted out: rewrite so an older manifest stops shipping the report.
+        if participate:
+            _apply_uploader_manifest()
+        else:
+            _apply_uploader_manifest(enable=False)
+    except Exception as exc:  # noqa: BLE001
+        _warn(f'station report: uploader manifest skipped ({exc})')
+
+
+def _apply_uploader_manifest(enable: bool = True) -> bool:
     """`smd apply`'s uploader manifest step (`--write --enable`).  Returns
     False, after saying so, when the step exits non-zero: a failed probe
     or migrate keeps the old manifest beside the old keys (tasks/spec-key-
@@ -17191,7 +17267,7 @@ def _apply_uploader_manifest() -> bool:
 
         class _A:  # minimal args shim: write + enable/refresh
             write = True
-            enable = True
+        _A.enable = enable
         rc = cmd_uploader_manifest(_A())
     except Exception as exc:
         _warn(f'uploader manifest: skipped ({exc})')
@@ -36017,6 +36093,20 @@ def _build_parser() -> argparse.ArgumentParser:
     p.add_argument('--dry-run', action='store_true',
                    help='print the profile that would be written')
 
+    p = config_sub.add_parser('station',
+                              help='name this station (its designator, e.g. '
+                                   'AC0G-B1) and whether it takes part in '
+                                   'the fleet')
+    p.add_argument('--designator', metavar='NAME',
+                   help='the name this sigmond install reports under (letters, '
+                        'digits and -); empty string clears it so it is '
+                        'derived again')
+    p.add_argument('--participate', choices=['on', 'off'],
+                   help='[fleet] participate: off keeps the station report on '
+                        'the station (default on)')
+    p.add_argument('--dry-run', action='store_true',
+                   help='say what would be written')
+
     p = config_sub.add_parser('profile-install',
                               help='install a new site-profile.toml (the wizard writes '
                                    'it beside the old one), keeping a site sink switch '
@@ -37049,6 +37139,10 @@ def main() -> int:
             if not getattr(args, 'dry_run', False) and _need_root('config reporters'):
                 return 1
             return cmd_config_reporters(args)
+        if sub_cmd == 'station':
+            if not getattr(args, 'dry_run', False) and _need_root('config station'):
+                return 1
+            return cmd_config_station(args)
         if sub_cmd == 'render':
             # --dry-run / --init(scaffold) read-only-ish; writing path needs root.
             writing = not getattr(args, 'dry_run', False)
