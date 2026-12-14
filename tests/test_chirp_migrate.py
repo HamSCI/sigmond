@@ -172,11 +172,13 @@ def test_steps_run_in_the_briefs_order(tmp_root, fake_run):
                        "--by", "smd admin chirp convert"]
     assert argv[3] == []                           # topology, in process
     assert argv[4] == ["smd", "admin", "uploader", "manifest", "--write"]
-    assert argv[5] == ["systemctl", "enable", "--now",
+    assert argv[5] == []                           # pin, in process
+    assert argv[6] == ["systemctl", "enable", "--now",
                        "chirp-recorder@AC0G-B4.service"]
-    assert len(argv) == 7 and argv[6] == []        # the state file
+    assert len(argv) == 8 and argv[7] == []        # the state file
     assert [s.phase for s in convert_steps(t)] == [
-        "config", "validate", "sink", "topology", "manifest", "start", "state"]
+        "config", "validate", "sink", "topology", "manifest", "pin", "start",
+        "state"]
 
 
 def test_convert_writes_the_state_file_and_leaves_codar_alone(tmp_root, fake_run):
@@ -1246,3 +1248,135 @@ def test_verb_parses_check_night():  # M6
     smd = _load_smd()
     assert _args(smd, 'check', 'AC0G-B4', '--night', '2026-11-21').night == '2026-11-21'
     assert _args(smd, 'check', 'AC0G-B4').night is None
+
+
+# -- AC0G-B4 2026-12-13: convert started chirp-recorder@ unpinned ------------
+#
+# AFFINITY_UNITS lists chirp-recorder@.service as 'other', but convert never
+# wrote its smd-cpu-affinity.conf, so the unit ran on every CPU, radiod's
+# fenced pair included.  Convert now pins the template before it starts the
+# unit, through the writer `smd apply` uses, and reloads systemd.
+
+class Pinner:
+    def __init__(self, status="wrote", detail="other -> CPUs 0-11"):
+        self.status, self.detail = status, detail
+        self.calls: list = []
+
+    def __call__(self, unit):
+        self.calls.append(unit)
+        return self.status, self.detail
+
+
+def _phases(fake_run):
+    return [c[:2] for c in fake_run.calls]
+
+
+def test_convert_pins_the_unit_before_it_starts(tmp_root, fake_run):
+    _b4(tmp_root)
+    pin = Pinner()
+    assert apply_convert(tmp_root, run=fake_run, pin=pin) == 0
+    assert pin.calls == ["chirp-recorder@AC0G-B4.service"]
+    calls = fake_run.calls
+    reload = calls.index(["systemctl", "daemon-reload"])
+    start = calls.index(["systemctl", "enable", "--now",
+                         "chirp-recorder@AC0G-B4.service"])
+    assert reload < start
+    assert "0-11" in fake_run.output
+
+
+def test_an_unchanged_pin_needs_no_reload(tmp_root, fake_run):
+    _b4(tmp_root)
+    assert apply_convert(tmp_root, run=fake_run, pin=Pinner("noop")) == 0
+    assert ["systemctl", "daemon-reload"] not in fake_run.calls
+    assert ["systemctl", "enable", "--now",
+            "chirp-recorder@AC0G-B4.service"] in fake_run.calls
+
+
+def test_a_failed_pin_starts_nothing_and_rolls_back(tmp_root, fake_run):
+    _b4(tmp_root)
+    pin = Pinner("error", "cannot write the drop-in")
+    assert apply_convert(tmp_root, run=fake_run, pin=pin) == 1
+    assert not any(c[:2] == ["systemctl", "enable"] for c in fake_run.calls)
+    assert not (tmp_root / "etc/chirp-recorder/AC0G-B4.toml").exists()
+    assert not state_path(tmp_root / "etc", "AC0G-B4").exists()
+    assert "cannot write the drop-in" in fake_run.output
+
+
+def test_a_host_with_no_radiod_fence_starts_unpinned_and_says_so(tmp_root, fake_run):
+    _b4(tmp_root)
+    pin = Pinner("skip", "no local radiod: no cores to keep it off")
+    assert apply_convert(tmp_root, run=fake_run, pin=pin) == 0
+    assert ["systemctl", "daemon-reload"] not in fake_run.calls
+    assert "no local radiod" in fake_run.output
+
+
+def test_the_dry_run_names_the_pin(tmp_root, fake_run):
+    _b4(tmp_root)
+    pin = Pinner()
+    apply_convert(tmp_root, run=fake_run, dry_run=True, pin=pin)
+    assert pin.calls == [] and fake_run.calls == []
+    assert "smd-cpu-affinity.conf" in fake_run.output
+
+
+def test_the_verb_passes_smds_pinner(tmp_root, fake_run, monkeypatch):
+    _b4(tmp_root)
+    smd = _load_smd()
+    seen = []
+    monkeypatch.setattr(smd, "_pin_service_units",
+                        lambda units, **kw: (seen.append(list(units)) or
+                                             ("wrote", "other -> CPUs 0-11")))
+    a = _args(smd, 'convert', 'AC0G-B4')
+    assert smd.cmd_chirp_convert(a, run=fake_run, root=tmp_root,
+                                 pin=smd._chirp_pin) == 0
+    assert seen == [["chirp-recorder@AC0G-B4.service"]]
+
+
+def _plan(radiod, other):
+    from sigmond.cpu import AffinityPlan
+    return AffinityPlan(radiod=radiod, other_cpus=set(other))
+
+
+def test_pin_service_units_writes_the_template_drop_in(monkeypatch):
+    smd = _load_smd()
+    wrote = []
+    monkeypatch.setattr(smd, "_compute_affinity_plan",
+                        lambda ca=None: _plan({"radiod@b4.service": {12, 13}},
+                                              range(12)))
+    monkeypatch.setattr(smd, "_write_affinity_drop_in",
+                        lambda unit, cpus, label: wrote.append((unit, cpus)) or "wrote")
+    status, detail = smd._pin_service_units(["chirp-recorder@AC0G-B4.service"])
+    assert status == "wrote"
+    assert wrote == [("chirp-recorder@.service", set(range(12)))]
+    assert "0-11" in detail
+
+
+def test_pin_service_units_refuses_a_unit_outside_the_map(monkeypatch):
+    smd = _load_smd()
+    monkeypatch.setattr(smd, "_compute_affinity_plan",
+                        lambda ca=None: _plan({"radiod@b4.service": {12, 13}},
+                                              range(12)))
+    monkeypatch.setattr(smd, "_write_affinity_drop_in",
+                        lambda *a: pytest.fail("wrote a drop-in"))
+    status, detail = smd._pin_service_units(["nosuch@X.service"])
+    assert status == "error" and "AFFINITY_UNITS" in detail
+
+
+def test_pin_service_units_skips_without_a_local_radiod(monkeypatch):
+    smd = _load_smd()
+    monkeypatch.setattr(smd, "_compute_affinity_plan",
+                        lambda ca=None: _plan({}, range(14)))
+    monkeypatch.setattr(smd, "_write_affinity_drop_in",
+                        lambda *a: pytest.fail("wrote a drop-in"))
+    status, _ = smd._pin_service_units(["chirp-recorder@AC0G-B4.service"])
+    assert status == "skip"
+
+
+def test_pin_service_units_refuses_a_radiod_with_no_core(monkeypatch):
+    smd = _load_smd()
+    monkeypatch.setattr(smd, "_compute_affinity_plan",
+                        lambda ca=None: _plan({"radiod@b4.service": set()},
+                                              range(14)))
+    monkeypatch.setattr(smd, "_write_affinity_drop_in",
+                        lambda *a: pytest.fail("wrote a drop-in"))
+    status, _ = smd._pin_service_units(["chirp-recorder@AC0G-B4.service"])
+    assert status == "error"

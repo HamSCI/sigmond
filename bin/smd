@@ -18948,6 +18948,44 @@ def _write_affinity_drop_in(unit: str, cpus: set, label: str,
     return 'wrote'
 
 
+def _pin_service_units(units, *, topology_cpu_affinity=None) -> tuple:
+    """Keep each named service off radiod's CPUs before something starts it.
+
+    Writes the standard ``smd-cpu-affinity.conf`` for the ``AFFINITY_UNITS``
+    entry each unit falls under (its template for an instance), with the
+    same plan and writer `smd apply` uses.  The caller runs
+    ``systemctl daemon-reload`` when this returns "wrote".
+
+    Returns (status, detail): "wrote" or "noop" with the CPU set; "skip"
+    when no local radiod holds cores (nothing to keep off); "error" for a
+    unit outside the map, a radiod the plan gives no core, or a failed
+    write.  Added after AC0G-B4, 2026-12-13: `smd admin chirp convert`
+    started chirp-recorder@ with no drop-in, so it ran on radiod's pair.
+    """
+    from sigmond.cpu import _template_name as _tmpl, _cpus_to_range_str
+    keys = []
+    for unit in units:
+        key = unit if unit in _AFFINITY_UNITS else _tmpl(unit)
+        if key not in _AFFINITY_UNITS:
+            return 'error', (f'{unit} is not in AFFINITY_UNITS '
+                             '(lib/sigmond/cpu.py); nothing pins it')
+        if key not in keys:
+            keys.append(key)
+    plan = _compute_affinity_plan(topology_cpu_affinity)
+    if not plan.radiod:
+        return 'skip', 'no local radiod on this host, so no cores to keep it off'
+    starved = sorted(u for u, cpus in plan.radiod.items() if not cpus)
+    if starved or not plan.other_cpus:
+        return 'error', (f'the CPU plan gives {", ".join(starved) or "the services"} '
+                         'no cores of its own; see `smd admin diag cpu-affinity`')
+    label = f'other → CPUs {_cpu_list_str(plan.other_cpus)}'
+    results = [_write_affinity_drop_in(k, plan.other_cpus, label) for k in keys]
+    if 'error' in results:
+        return 'error', f'could not write the drop-in for {", ".join(keys)}'
+    return ('wrote' if 'wrote' in results else 'noop'), \
+        f'{", ".join(keys)}: CPUs {_cpus_to_range_str(sorted(plan.other_cpus))}'
+
+
 def _remove_foreign_affinity_drop_ins() -> list:
     """Remove cpu-affinity drop-ins written by hf-timestd and wd-ctl."""
     results = []
@@ -32139,14 +32177,26 @@ def _chirp_locked(verb: str, dry: bool, root, fn) -> int:
         return 1
 
 
-def cmd_chirp_convert(args, *, run=None, root=None) -> int:
+def _chirp_pin(unit: str) -> tuple:
+    """chirp convert's pinner (`chirp_migrate.Pinner`): `_pin_service_units`
+    with topology's [cpu_affinity]."""
+    topo = _load_topology(TOPOLOGY_PATH) or {}
+    return _pin_service_units([unit],
+                              topology_cpu_affinity=topo.get('cpu_affinity'))
+
+
+def cmd_chirp_convert(args, *, run=None, root=None, pin=None) -> int:
     """`smd admin chirp convert [KEY] [--dry-run]`: start chirp-recorder
     beside each receiver's codar-sounder instance, on the channels
     codar-sounder records (plan Task 21; `chirp_migrate.py`).  codar-sounder
     keeps running; `smd admin chirp retire` stops it after the comparison
-    passes.  ``run`` and ``root`` are for tests."""
+    passes.  Before it starts the unit it pins chirp-recorder@.service off
+    radiod's CPUs (`_chirp_pin`).  ``run``, ``root`` and ``pin`` are for
+    tests; a test's scratch ``root`` pins nothing unless it passes ``pin``."""
     from sigmond import chirp_migrate as _cm
     dry = bool(getattr(args, 'dry_run', False))
+    if pin is None and root is None:
+        pin = _chirp_pin
     if not dry and run is None and _need_root('admin chirp convert'):
         return 1
     key = getattr(args, 'key', None)
@@ -32156,7 +32206,7 @@ def cmd_chirp_convert(args, *, run=None, root=None) -> int:
     def go() -> int:
         return _cm.apply_convert(Path(root) if root else Path('/'), key=key,
                                  run=run or _cm.default_run, dry_run=dry,
-                                 say=_chirp_say)
+                                 say=_chirp_say, pin=pin)
     try:
         rc = _chirp_locked('convert', dry, root, go)
     except _cm.MigrateRefused as exc:

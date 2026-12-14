@@ -28,15 +28,23 @@ Convert takes these steps, in order:
    itself (not through `smd enable`, which would also enable at boot every
    chirp-recorder unit it finds), and `smd admin uploader manifest --write`
    renders the pipelines of the clients topology enables.
-6. `systemctl enable --now chirp-recorder@KEY.service`, then the state file
+6. The ``pin`` callback (bin/smd `_chirp_pin`) writes
+   ``chirp-recorder@.service.d/smd-cpu-affinity.conf`` through the writer
+   `smd apply` uses, so the unit stays off radiod's CPUs, and convert runs
+   `systemctl daemon-reload` when the file changed.  Then
+   `systemctl enable --now chirp-recorder@KEY.service`, then the state file
    `/var/lib/sigmond/chirp-migrate/KEY.json`, which Task 22 reads.
+   (AC0G-B4, 2026-12-13: convert started the unit with no drop-in, and it
+   ran on every CPU, radiod's fenced pair included.)
 
 Any failure rolls back what this run did: it disables and stops the unit if
 step 6 began, removes the config step 2 wrote, clears the topology flag if
 this run set it, and renders the manifest again if step 5 rendered it.  The
 sink switch stays at ``fill``: hs-uploader has no verb that removes a
 switch, and with this run's unit gone no chirp-recorder rows come from this
-receiver; the next convert sets it again.  So a second run starts clean.
+receiver; the next convert sets it again.  The template's CPU drop-in
+stays too: it holds what `smd apply` would write for it anyway.  So a second
+run starts clean.
 A receiver whose state file exists is done, and a second run does nothing.
 codar-sounder is never stopped, restarted or edited here; radiod is never
 touched.
@@ -90,7 +98,13 @@ _MANIFEST = ("smd", "admin", "uploader", "manifest", "--write")
 
 #: The brief's step number for each phase, as `--dry-run` prints them.
 BRIEF_STEP = {"config": 2, "validate": 3, "sink": 4, "topology": 5,
-              "manifest": 5, "start": 6, "state": 6}
+              "manifest": 5, "pin": 6, "start": 6, "state": 6}
+
+#: ``pin(unit) -> (status, detail)``: keep ``unit``'s template off radiod's
+#: CPUs.  status is "wrote" (the drop-in changed; convert reloads systemd),
+#: "noop" (already in place), "skip" (no local radiod to keep off; the unit
+#: starts unpinned) or "error" (convert stops and rolls back).
+Pinner = Callable[[str], tuple]
 
 # (argv, env=None) -> (rc, stdout, stderr); a 2-tuple (rc, output) is read
 # as stdout alone.
@@ -457,6 +471,8 @@ def convert_steps(t: ConvertTarget) -> list:
              (), t),
         Step("manifest", "render chirp-recorder's uploader pipelines",
              _MANIFEST, t),
+        Step("pin", f"keep {CHIRP}@.service off radiod's CPUs "
+             f"({CHIRP}@.service.d/smd-cpu-affinity.conf)", (), t),
         Step("start", f"enable and start {chirp_unit(t.key)}",
              ("systemctl", "enable", "--now", chirp_unit(t.key)), t),
         Step("state", f"record the conversion in {state_path(etc, t.key)}",
@@ -502,7 +518,8 @@ def _state_doc(t: ConvertTarget, channels: list) -> dict:
 
 
 def apply(steps: list, run: Runner = default_run,
-          say: Callable[[str], None] = print) -> int:
+          say: Callable[[str], None] = print,
+          pin: Optional[Pinner] = None) -> int:
     """Run `convert_steps` output in order; 0 when every step succeeded.
 
     Stops at the first failure and rolls back what this run did (see the
@@ -581,6 +598,31 @@ def apply(steps: list, run: Runner = default_run,
                 rollback()
                 return 1
             continue
+        if s.phase == "pin":
+            unit = chirp_unit(t.key)
+            if pin is None:
+                say(f"{unit}: not pinned (no pinner given); "
+                    f"`smd admin diag cpu-affinity --apply` pins it")
+                continue
+            try:
+                status, detail = pin(unit)
+            except Exception as exc:                       # noqa: BLE001
+                status, detail = "error", f"{type(exc).__name__}: {exc}"
+            if status == "error":
+                say(f"FAILED: {s.text}: {detail}")
+                rollback()
+                return 1
+            if status == "wrote":
+                rc, out, err = _call(run, ("systemctl", "daemon-reload"))
+                if rc != 0:
+                    return failed(Step("pin", "systemctl daemon-reload",
+                                       ("systemctl", "daemon-reload"), t),
+                                  rc, out, err)
+            if status == "skip":
+                say(f"{unit}: not pinned: {detail}")
+            else:
+                say(f"{s.text}: {detail}")
+            continue
         if s.phase == "state":
             try:
                 _write_state(etc, t.key, _state_doc(t, channels))
@@ -623,7 +665,8 @@ def apply(steps: list, run: Runner = default_run,
 
 def apply_convert(root: Path, *, key: Optional[str] = None,
                   run: Runner = default_run, dry_run: bool = False,
-                  say: Callable[[str], None] = print) -> int:
+                  say: Callable[[str], None] = print,
+                  pin: Optional[Pinner] = None) -> int:
     """Targets, steps and apply in one call.  ``root`` stands for ``/``;
     ``key`` (any spelling of a reporter id) limits the run to one receiver.
     Returns 0 when every target converted, or none needed it."""
@@ -644,13 +687,13 @@ def apply_convert(root: Path, *, key: Optional[str] = None,
             say("refused; nothing changed")
             return 1
     try:
-        return _convert(etc_root, want, run, dry_run, say)
+        return _convert(etc_root, want, run, dry_run, say, pin)
     finally:
         if lock is not None:
             os.close(lock)
 
 
-def _convert(etc_root, want, run, dry_run, say) -> int:
+def _convert(etc_root, want, run, dry_run, say, pin=None) -> int:
     targets, refused, notes = _scan(etc_root, run, dry_run)
     for n in notes:
         say(f"note: {n}")
@@ -686,7 +729,7 @@ def _convert(etc_root, want, run, dry_run, say) -> int:
                 if s.argv:
                     say(f"       {' '.join(s.argv)}")
             continue
-        if apply(steps, run=run, say=say) != 0:
+        if apply(steps, run=run, say=say, pin=pin) != 0:
             rc = 1
     if dry_run:
         say("dry run; nothing changed")
