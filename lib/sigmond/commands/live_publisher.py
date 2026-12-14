@@ -22,6 +22,7 @@ argument it shows the client's own `live-publisher status`.
 from __future__ import annotations
 
 import os
+import tempfile
 import shutil
 import subprocess
 from pathlib import Path
@@ -43,10 +44,32 @@ def set_feed(feed: str, on, path: Path = CONFIG_PATH) -> bool:
     if text == existing:
         return False
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(path.name + ".tmp")
-    tmp.write_text(text)
-    os.chmod(tmp, (path.stat().st_mode & 0o777) if path.exists() else 0o644)
-    os.replace(tmp, path)
+    # Runs as root: mkstemp gives an unpredictable name, created O_EXCL at 0600, so a
+    # symlink planted beside the config cannot redirect the write.  Mode and owner are
+    # set on the descriptor before any content goes in.
+    st = path.stat() if path.exists() else None
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.")
+    try:
+        os.fchmod(fd, (st.st_mode & 0o777) if st else 0o644)
+        if st and hasattr(os, "fchown"):
+            try:
+                os.fchown(fd, st.st_uid, st.st_gid)
+            except PermissionError:
+                pass  # not root (tests); the file keeps the writer's owner
+        with os.fdopen(fd, "w") as fh:
+            fd = -1
+            fh.write(text)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp, path)
+    except BaseException:
+        if fd >= 0:
+            os.close(fd)
+        try:
+            os.unlink(tmp)
+        except FileNotFoundError:
+            pass
+        raise
     return True
 
 

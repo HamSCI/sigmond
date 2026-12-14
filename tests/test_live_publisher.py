@@ -112,3 +112,26 @@ def test_opt_out_survives_the_clients_own_reinstall(tmp_path):
     subprocess.run(["bash", str(install), "--render-config-only", str(p)], check=True,
                    capture_output=True)
     assert tomllib.loads(p.read_text())["feeds"]["mag"]["enabled"] is False
+
+
+def test_set_feed_never_follows_a_planted_tmp_symlink(tmp_path):
+    """The config write runs as root.  A symlink planted at a predictable
+    '<name>.tmp' beside the config must not redirect the write: the file it
+    points at stays untouched, and the config is written in place."""
+    p = tmp_path / "live-publisher.toml"
+    victim = tmp_path / "victim"
+    victim.write_text("keep me\n")
+    (tmp_path / "live-publisher.toml.tmp").symlink_to(victim)
+    LP.set_feed("mag", False, p)
+    assert victim.read_text() == "keep me\n"
+    assert "enabled = false" in p.read_text()
+    assert not p.is_symlink()
+
+
+def test_set_feed_keeps_the_config_mode(tmp_path):
+    p = tmp_path / "live-publisher.toml"
+    p.write_text("")
+    p.chmod(0o640)
+    LP.set_feed("mag", False, p)
+    assert (p.stat().st_mode & 0o777) == 0o640
+    assert not [x for x in tmp_path.iterdir() if x.name != p.name]   # no temp left behind
