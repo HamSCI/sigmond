@@ -19,7 +19,13 @@ Convert takes these steps, in order:
 2. `chirp-recorder config init --from-codar` writes the receiver's config
    from codar-sounder's own file.
 3. `chirp-recorder validate --json` reports the capacity admission on
-   stdout.  When it refuses any channel, convert prints the reasons,
+   stdout.  It runs inside a transient scope (`systemd-run --scope`) that
+   carries chirp-recorder@KEY's own MemoryMax, read with `systemctl show`:
+   chirp-recorder refuses channels priced above 80 % of the memory.max of
+   the cgroup it runs in, and from smd's cgroup ("max") that rule never
+   applied.  AC0G-B4, 2026-12-13: convert admitted 26.251 MHz, then the
+   unit (MemoryMax=4G) refused it at start.  A unit with no numeric
+   MemoryMax runs validate bare.  When it refuses any channel, convert prints the reasons,
    removes the file step 2 wrote, and stops.  stderr carries the client's
    log lines; convert prints them and never parses them.
 4. `hs-uploader sink set chirp-recorder fill`: chirp-recorder stores its
@@ -124,6 +130,14 @@ def default_run(argv, env: Optional[dict] = None) -> tuple:
     does."""
     import subprocess
     argv = list(argv)
+    if argv and argv[0] == "systemd-run" and "--" in argv:
+        # The program a scope wraps resolves as a bare Step program does.
+        i = argv.index("--") + 1
+        if i < len(argv) and argv[i] in _PROGRAMS:
+            prog = _PROGRAMS[argv[i]]
+            if not Path(prog).exists():
+                prog = shutil.which(argv[i]) or prog
+            argv[i] = prog
     try:
         if argv[0] == "hs-uploader":
             from .uploader_manifest import run_hs_uploader
@@ -480,6 +494,22 @@ def convert_steps(t: ConvertTarget) -> list:
     ]
 
 
+def _under_unit_memory_cap(run: Runner, unit: str, argv,
+                           say: Callable[[str], None]) -> tuple:
+    """``argv`` wrapped in a transient scope carrying ``unit``'s MemoryMax,
+    so chirp-recorder's admission reads the cap the unit will run under
+    (its own cgroup's memory.max).  ``argv`` unchanged when the unit has no
+    numeric MemoryMax ("infinity", or no unit file)."""
+    rc, out, _ = _call(run, ("systemctl", "show", "-p", "MemoryMax", "--value",
+                             unit))
+    cap = out.strip()
+    if rc != 0 or not cap.isdigit():
+        return tuple(argv)
+    say(f"capacity checked under {unit}'s MemoryMax ({int(cap) >> 20} MiB)")
+    return ("systemd-run", "--scope", "--quiet", "--collect",
+            f"--property=MemoryMax={cap}", "--", *argv)
+
+
 def _capacity_refusals(stdout: str) -> "tuple[list[str], list[str]]":
     """(refusal lines, admitted channel names) from `validate --json`'s
     stdout.  An answer that cannot be read refuses."""
@@ -634,7 +664,10 @@ def apply(steps: list, run: Runner = default_run,
             continue
         if s.phase == "start":
             did["unit"] = chirp_unit(t.key)       # enable --now may half-succeed
-        rc, out, err = _call(run, s.argv)
+        argv = s.argv
+        if s.phase == "validate":
+            argv = _under_unit_memory_cap(run, chirp_unit(t.key), argv, say)
+        rc, out, err = _call(run, argv)
         if s.phase == "config" and os.path.lexists(chirp_config(etc, t.key)):
             did["config"] = chirp_config(etc, t.key)   # targets saw none there
         if s.phase == "validate":
