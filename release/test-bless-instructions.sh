@@ -887,6 +887,21 @@ has   "callsign@grid with a domain: matched"             "$OUT" "a user@host ref
 g8ok; SC_CL="$(cl_doc "$(cl_sec v3.70)
 - Log in as root@EM38 first.")"; mkscene cl_sitelower; run_bless cl_sitelower 1
 chk   "lowercase user before a grid-shaped host: the bless exits 1" "$RC" "1"
+# The two shape names themselves, user@host and callsign@grid, are placeholders a
+# commit about this very scanner uses (d7ca7a34's subject; v3.97's first --apply
+# refused on it).  As whole words they name no account and no host; any longer
+# token still refuses.
+g8ok; SC_CL="$(cl_doc "$(cl_sec v3.70)
+- bless-release: callsign@grid site notation is no user@host leak")"; mkscene cl_names; run_bless cl_names 1
+chk   "placeholder names: the Release is created"   "$(grep -c 'release create' "$T/cl_names/calls")" "1"
+chk   "placeholder names: the bless exits 0"        "$RC" "0"
+lacks "placeholder names: no leak reported"         "$OUT" "hard-stop leak shape"
+g8ok; SC_CL="$(cl_doc "$(cl_sec v3.70)
+- Reach it as user@hostname now.")"; mkscene cl_namelong; run_bless cl_namelong 1
+chk   "user@hostname is no placeholder: the bless exits 1" "$RC" "1"
+g8ok; SC_CL="$(cl_doc "$(cl_sec v3.70)
+- Reach it as user@host.lan now.")"; mkscene cl_namedom; run_bless cl_namedom 1
+chk   "user@host.lan is no placeholder: the bless exits 1" "$RC" "1"
 # The leak check must not fire when the dry run passes: gate 8 itself does not scan.
 g8ok; SC_CL="$(cl_doc "$(cl_sec v3.70)
 - Uploads now go to 192.168.1.14 first.")"; mkscene cl_leakdry; run_bless cl_leakdry 0

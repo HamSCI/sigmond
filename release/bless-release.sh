@@ -1299,8 +1299,13 @@ note_hard "an IPv4 address" \
 # AC0G@EM38.lan, root@EM38 and a user@host beside a site still refuse.  sed
 # keeps every line, so the line numbers stay those of the scanned file.  It
 # loops, since two sites one space apart share that space as their boundary.
+# It also blanks the two shape names, the literal words user@host and
+# callsign@grid, which commits about this scanner use as placeholders (d7ca7a34's
+# subject; v3.97's first --apply refused on it).  Only the whole words go:
+# user@hostname, user@host.lan and any real address still refuse.
 _no_sites(){ # _no_sites <file>
-    sed -E -e ':a' -e 's#(^|[^A-Za-z0-9._%+-])[A-Z0-9]{1,3}[0-9][A-Z]{1,4}(/[A-Z0-9]+)?@[A-R]{2}[0-9]{2}([a-x]{2})?([.]?)([^A-Za-z0-9.-]|$)#\1\5#' -e 'ta' "$1"
+    sed -E -e ':a' -e 's#(^|[^A-Za-z0-9._%+-])[A-Z0-9]{1,3}[0-9][A-Z]{1,4}(/[A-Z0-9]+)?@[A-R]{2}[0-9]{2}([a-x]{2})?([.]?)([^A-Za-z0-9.-]|$)#\1\5#' -e 'ta' \
+        -e ':b' -e 's#(^|[^A-Za-z0-9._%+-])(user@host|callsign@grid)([.]?)([^A-Za-z0-9.-]|$)#\1\4#' -e 'tb' "$1"
 }
 note_hard "a user@host reference" \
     "$(_no_sites "$NOTES" | grep -nE '[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+' || true)"
