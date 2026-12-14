@@ -10,7 +10,7 @@ what has run on real hardware.  A release that no station has yet installed says
 
 ---
 
-## sigmond v3.97 (draft)
+## sigmond v3.97 — blessed 2026-12-14
 
 ### What moves, and why
 
@@ -53,6 +53,59 @@ what has run on real hardware.  A release that no station has yet installed says
   in the reply, so the dry run now reads them from what arrived and prints `files ?` for
   the file count the cut lost.  A v3.95.7 station looking at v3.96 met this: 148 files
   made a 1.13 MB reply.
+
+
+### What the canary caught
+
+- **`smd align` reaches a pin on a branch an old clone never fetched.**  AC0G-B4's
+  ka9q-radio checkout came from a `--depth 1` clone, which git makes single-branch.
+  Unshallowing it left the clone fetching `main` alone, and the v3.97 pin lives on the
+  fork's `fleet-v397` branch, so align refused ka9q-radio "ancestry unknown".  Any
+  station installed that way would have refused v3.97.  When git cannot answer the
+  ancestry after the fetch, align now sets the clone to fetch every branch of origin and
+  fetches once more (sigmond 1276da6).  The rig's images clone in full, so its update
+  test could not see this.
+- **U reaches the fleet board.**  authority.json published U, but the heartbeat's reader
+  copied a fixed list of keys and dropped the five new timing fields, so every timing
+  cell read "T6 · A1" with no U.  The reader now carries them (sigmond 505a757).
+- **COMPONENTS.md names the v3.97 pins.**  Writing the release list left that table on
+  the v3.96 pins, and its docs test failed in candidate 1.
+- **A heartbeat survives a NaN uncertainty.**  A non-finite U crashed the heartbeat's
+  label, and 999.6 ns printed as "1000 ns".  The label now picks its unit after rounding
+  and leaves out a U that is not a number (sigmond c637c65).
+- **`smd admin chirp convert` fences chirp-recorder and prices it honestly.**  On B4 it
+  started chirp-recorder with no CPU drop-in, so it ran on radiod's fenced cores, and its
+  capacity check ran outside the unit's memory limit, so it admitted a channel the unit
+  then refused.  Convert now pins the unit before it starts it and checks capacity under
+  the unit's own `MemoryMax` (sigmond bd5f2ba, 89cb62c).
+- **Bring-up fences the services it brings in.**  `smd align` now writes the CPU drop-ins
+  for services it adds, so none lands on radiod's cores (sigmond 0c4bd30).
+
+### How it was proven
+
+The rig built four candidates.  Candidate 1 (sigmond f0a225b) passed the whole ladder on
+2026-12-13: the golden VM, the image, the nested test, the update test from v3.96 and the
+bare-metal test.  The canary then found the faults above; candidates 2 and 3 carried the
+first fixes, and candidate 4 (sigmond 0c4bd30) the last four.  Candidate 4
+(`sigmond-v3.97-20261214-release.img`, image repo 299efa4) passed the whole ladder again
+by 13:23Z on 12-14.  The sigmond suite passed 9,969 tests.
+
+AC0G-B4 (Proxmox) and AC0G-SIGMA (bare metal) aligned to candidate 1 at about 20:05Z and
+20:25Z on 12-13.  Both dropped the 12-07 fleet-spectrum test build first, so align rebuilt
+radiod from the fork and restarted it once.  B4 needed the two refusals above cleared by
+hand; SIGMA moved in one pass.  Both moved to candidate 3 at about 00:45Z and to
+candidate 4 at about 13:30Z on 12-14; only sigmond changed each time.  The board showed U
+from candidate 3 on: B4 "T6 · A1 · U 7.2 µs".
+
+The watch was not clean at first, and v3.97 did not cause it.  From 22:15Z on 12-13, B4's
+RX888 stream stopped every 1 to 10 minutes, and SIGMA stalled with it in bursts.  The
+shared bursts came from the site: B4's SDR recovery power-cycled a USB hub that also
+carried the TS-1 reference generator, so every RX888 locked to the TS-1 lost its clock.
+Michael moved the TS-1 and the GPSDO to an externally powered hub and put B4's RX888
+behind a switch that cuts only its own power, at 10:45Z on 12-14.  In the three hours from
+then to the bless, neither station's radiod stopped once.  Michael chose to bless on that
+window rather than wait out a full day.  Units stayed stable, the timing
+authority stayed fresh, heartbeats arrived, and no OOM kill occurred on either station.
 
 ---
 
