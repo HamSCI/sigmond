@@ -338,3 +338,135 @@ def test_u_rolls_over_to_the_next_unit_at_1000():
 def test_a_non_finite_u_leaves_the_label_without_u():
     for bad in (float("nan"), float("inf")):
         assert _levels_text({"tier": "T6", "a_level": "A1", "time_uncertainty_ns": bad}) == "T6 · A1?"
+
+
+# --- 12-14: the in-radiod ruler outranks the status ruler -------------------------
+# AC0G-B4 and SIGMA: the fork's rate and STEPPED lines showed no loss for 11 h,
+# yet 9 of 10 hours read INVALID "input 674502 smp (floor 5 ms, total)" from the
+# status ruler (INPUT_SAMPLES against the host clock, 5-12 ms/h of noise).
+
+def fork_hour(**kw):
+    base = dict(ruler="fork", journal_source="fork", fork_rate_lines=1,
+                fork_xfers_failed=0, fork_xfers_short=0, usb_failed_samples=0,
+                floor_samples=648_000, floor_ms=5.0, fork_ppm=[0.0])
+    base.update(kw)
+    return hour(**base)
+
+
+def _status_noise(rows, at=20, size=674_502):
+    rows[at]["input_shortfall_samples"] = size       # held: the envelope keeps it
+    return rows
+
+
+def test_b4_1214_fork_hour_with_status_noise_is_valid():
+    b = _map_integrity({"rows": _status_noise(fork_hour()), "now": NOW})
+    d = b["data"]["radiods"]["b4"]
+    assert b["verdict"] == "VALID", b["reason"]
+    assert d["ruler"] == "fork" and d["input_lost_samples"] == 0
+    # the status ruler is still reported, for information only
+    assert d["status_lost_samples"] == 674_502 and d["status_loss_minutes"] == 1
+    assert d["ruler_coverage"] == 1.0
+    assert d["floor_samples"] == 259_200
+    assert b["reason"].startswith("b4: input 0 smp (fork, floor 1 xfer, total)")
+
+
+def test_rows_from_before_the_fix_still_pick_the_fork_ruler():
+    # 12-14 rows say ruler "status" and carry no fork_* fields, only journal_source.
+    rows = _status_noise(hour(journal_source="fork", usb_failed_samples=0,
+                              floor_samples=648_000, floor_ms=5.0))
+    b = _map_integrity({"rows": rows, "now": NOW})
+    assert b["verdict"] == "VALID", b["reason"]
+    assert b["data"]["radiods"]["b4"]["ruler"] == "fork"
+
+
+def test_fork_stepped_loss_is_input_loss():
+    rows = fork_hour()
+    rows[30]["steps"] = [{"kind": "stepped", "move_s": 0.007, "over_s": 1.0,
+                          "samples": 926_124, "missing": True, "usb_failures": 0,
+                          "cumulative_s": 0.007, "t": rows[30]["_t"] if "_t" in rows[30] else None}]
+    b = _map_integrity({"rows": rows, "now": NOW})
+    d = b["data"]["radiods"]["b4"]
+    assert b["verdict"] == "INVALID"
+    assert d["input_lost_samples"] == 926_124 and d["loss_minutes"] == 1
+    assert "input 926124 smp (fork" in b["reason"]
+
+
+def test_fork_extra_samples_step_is_not_loss():
+    rows = fork_hour()
+    rows[30]["steps"] = [{"kind": "stepped", "move_s": -0.007, "over_s": 1.0,
+                          "samples": 926_124, "missing": False, "usb_failures": 0,
+                          "cumulative_s": -0.007}]
+    b = _map_integrity({"rows": rows, "now": NOW})
+    assert b["verdict"] == "VALID"
+    assert b["data"]["radiods"]["b4"]["steps_extra"] == 1
+
+
+def test_fork_shutdown_steps_are_counted_apart():
+    rows = fork_hour()
+    rows[30]["shutdown_steps"] = [{"kind": "stepped", "move_s": 0.007, "samples": 926_124,
+                                   "missing": True, "usb_failures": 0}]
+    b = _map_integrity({"rows": rows, "now": NOW})
+    d = b["data"]["radiods"]["b4"]
+    assert b["verdict"] == "VALID" and d["input_lost_samples"] == 0
+    assert d["shutdown_steps"] == 1
+
+
+def test_a_step_before_a_stop_in_the_next_minute_is_a_shutdown_artifact():
+    rows = fork_hour()
+    t = NOW - 60 * 29 - 1.0
+    rows[30]["steps"] = [{"kind": "stepped", "move_s": 0.007, "samples": 926_124,
+                          "missing": True, "usb_failures": 0, "t": t}]
+    rows[31]["stops"] = [t + 1.5]
+    b = _map_integrity({"rows": rows, "now": NOW})
+    d = b["data"]["radiods"]["b4"]
+    assert b["verdict"] == "VALID" and d["shutdown_steps"] == 1
+
+
+def test_fork_failed_or_short_transfers_are_loss():
+    for key in ("fork_xfers_failed", "fork_xfers_short"):
+        rows = fork_hour()
+        rows[10][key] = 1
+        b = _map_integrity({"rows": rows, "now": NOW})
+        assert b["verdict"] == "INVALID", key
+        assert b["data"]["radiods"]["b4"][key] == 1
+
+
+def test_fork_fx3_overflow_is_loss():
+    rows = fork_hour()
+    rows[10]["fx3_pib"] = 3
+    assert _map_integrity({"rows": rows, "now": NOW})["verdict"] == "INVALID"
+
+
+def test_sparse_fork_lines_fall_back_to_the_status_ruler():
+    rows = _status_noise(hour(floor_samples=648_000, floor_ms=5.0))
+    for r in rows[:10]:
+        r.update(ruler="fork", journal_source="fork", fork_rate_lines=1)
+    b = _map_integrity({"rows": rows, "now": NOW})
+    d = b["data"]["radiods"]["b4"]
+    assert d["ruler"] == "status" and b["verdict"] == "INVALID"
+    assert d["input_lost_samples"] == 674_502
+
+
+def test_fork_hour_without_status_reads_is_not_blind_on_input():
+    rows = fork_hour(state="first")
+    b = _map_integrity({"rows": rows, "now": NOW})
+    d = b["data"]["radiods"]["b4"]
+    assert d["input_lost_samples"] == 0 and d["status_lost_samples"] is None
+    assert b["verdict"] == "VALID"
+
+
+def test_rob_ruler_outranks_status():
+    rows = _status_noise(_rob_rows([0] * 60))
+    b = _map_integrity({"rows": rows, "now": NOW})
+    d = b["data"]["radiods"]["b4"]
+    assert d["ruler"] == "rob" and b["verdict"] == "VALID", b["reason"]
+    assert d["input_lost_samples"] == 0 and d["status_lost_samples"] == 674_502
+
+
+def test_stock_status_hour_reads_as_before():
+    b = _map_integrity({"rows": _status_noise(hour(floor_samples=648_000, floor_ms=5.0)),
+                        "now": NOW})
+    d = b["data"]["radiods"]["b4"]
+    assert d["ruler"] == "status" and b["verdict"] == "INVALID"
+    assert b["reason"].startswith("b4: input 674502 smp (floor 5 ms, total)")
+    assert d["status_lost_samples"] == d["input_lost_samples"] == 674_502

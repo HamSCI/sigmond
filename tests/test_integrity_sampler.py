@@ -269,3 +269,11 @@ def test_unreadable_config_is_not_fatal(tmp_path):
     got = lines(tmp_path)
     assert any(l["kind"] == "radiod" for l in got)
     assert "coordination.toml" in got[-1]["error"]
+
+
+def test_journal_json_carries_each_line_time():
+    out = ('{"__CURSOR":"c1","__REALTIME_TIMESTAMP":"1797098461250000","MESSAGE":"rx888 stopped"}\n'
+           '{"__CURSOR":"c2","MESSAGE":"rx888 stopped"}\n')
+    parsed, _ = src.parse_journal_json(out)
+    assert parsed[0] == {"kind": "stop", "what": "rx888 stopped", "t": 1797098461.25}
+    assert "t" not in parsed[1]

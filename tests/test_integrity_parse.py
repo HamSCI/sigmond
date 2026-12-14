@@ -91,3 +91,49 @@ def test_rate_line_older_fork_form():
     assert r["kind"] == "rate" and r["ppm"] == -20.04
     assert r["missing_samples"] == 0 and r["fx3_pib"] is None
     assert r["xfers_ok"] == 29665
+
+
+# --- 12-14: the lines AC0G-B4 and SIGMA logged while the status ruler cried loss ------
+
+B4_RATE_1214 = ("RX888 measured sample rate: 129,600,000.1 Hz vs nominal 129,600,000.000000 Hz "
+                "(+0.00 ppm); USB xfers ok +30000 failed +0 short +0 (zero-filled 0 samples)")
+B4_STEPPED_1214 = ("RX888 RTP<->GPS offset STEPPED +0.007 s over 1.0 s (~926,124 samples missing; "
+                   "USB xfer failures +0; cumulative +0.007 s) — SAMPLE LOSS (no USB failure "
+                   "flagged — investigate)")
+
+
+def test_b4_rate_line_1214():
+    r = parse_line(B4_RATE_1214)
+    assert r["kind"] == "rate"
+    assert (r["xfers_ok"], r["xfers_failed"], r["xfers_short"]) == (30000, 0, 0)
+    assert r["missing_samples"] == 0 and r["fx3_pib"] is None
+
+
+def test_b4_rate_line_c_locale():
+    r = parse_line(B4_RATE_1214.replace("129,600,000", "129600000"))
+    assert r["kind"] == "rate" and r["rate_hz"] == 129_600_000.1
+
+
+def test_b4_stepped_line_1214():
+    r = parse_line(B4_STEPPED_1214)
+    assert r["kind"] == "stepped" and r["missing"] is True
+    assert r["move_s"] == 0.007 and r["samples"] == 926_124
+    assert parse_line(B4_STEPPED_1214.replace("926,124", "926124"))["samples"] == 926_124
+
+
+def test_rate_line_with_the_coming_fx3_suffix():
+    # The next radiod build appends "; FX3 PIB errors (n/a|+N)" to the line.
+    for form in ("(zero-filled 0 samples)", "(missing 0 samples)"):
+        base = B4_RATE_1214.replace("(zero-filled 0 samples)", form)
+        assert parse_line(base + "; FX3 PIB errors n/a")["fx3_pib"] is None
+        assert parse_line(base + "; FX3 PIB errors +0")["fx3_pib"] == 0
+        r = parse_line(base + "; FX3 PIB errors +17")
+        assert r["kind"] == "rate" and r["fx3_pib"] == 17
+
+
+def test_stop_lines():
+    assert parse_line("rx888 stopped") == {"kind": "stop", "what": "rx888 stopped"}
+    r = parse_line("Stopping radiod@b4.service - ka9q-radio SDR daemon for b4...")
+    assert r == {"kind": "stop", "what": "systemd stopping"}
+    assert parse_line("Stopped radiod@b4.service - ka9q-radio SDR daemon.") is None
+    assert parse_line("RX888 measured sample rate error: 1 Hz vs nominal 2 Hz") is None

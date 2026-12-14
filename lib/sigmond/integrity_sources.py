@@ -88,6 +88,10 @@ def parse_journal_json(text: str):
             msg = bytes(msg).decode("utf-8", "replace")
         p = integrity.parse_line(msg)
         if p:
+            try:        # when radiod logged it: pairs a STEPPED with a stop
+                p["t"] = int(rec["__REALTIME_TIMESTAMP"]) / 1e6
+            except (KeyError, TypeError, ValueError):
+                pass
             parsed.append(p)
     return parsed, cursor
 

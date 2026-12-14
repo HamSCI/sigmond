@@ -92,7 +92,7 @@ def test_drops_not_read_this_minute():
 def test_rob_and_fork_both_present():
     r, nxt = row(prev(), status(7_776_000_000),
                  journal=[parse_line(ROB), parse_line(RATE)])
-    assert r["ruler"] == "status" and r["journal_source"] == "rob"
+    assert r["ruler"] == "fork" and r["journal_source"] == "rob"
     assert r["input_total_samples"] == -34889
     assert r["usb_failed_samples"] == 4096
     assert r["fx3_pib"] == 2
@@ -103,6 +103,7 @@ def test_rob_and_fork_both_present():
 def test_fork_rate_line_sets_ruler_fork():
     r, _ = row(prev(), status(7_776_000_000), journal=[parse_line(RATE)])
     assert r["journal_source"] == "fork"
+    assert r["ruler"] == "fork"           # 12-14: was hard-coded "status"
 
 
 def test_no_journal_lines_leaves_fork_fields_unmeasured():
@@ -193,5 +194,73 @@ def test_malformed_sidecar_is_rejected_not_fatal():
 
 def test_ruler_names_the_status_source_and_journal_source_separately():
     r, _ = row(prev(), status(7_776_000_000), journal=[parse_line(ROB)])
-    assert r["ruler"] == "status" and r["journal_source"] == "rob"
+    assert r["ruler"] == "rob" and r["journal_source"] == "rob"
     assert r["rob_xfers_failed"] == 0 and r["rob_xfers_short"] == 0
+
+
+
+# --- 12-14: the in-radiod ruler outranks the status ruler ---------------------------
+
+B4_RATE = ("RX888 measured sample rate: 129,600,000.1 Hz vs nominal 129,600,000.000000 Hz "
+           "(+0.00 ppm); USB xfers ok +30000 failed +0 short +0 (zero-filled 0 samples)")
+B4_STEPPED = ("RX888 RTP<->GPS offset STEPPED +0.007 s over 1.0 s (~926,124 samples missing; "
+              "USB xfer failures +0; cumulative +0.007 s) — SAMPLE LOSS (no USB failure "
+              "flagged — investigate)")
+
+
+def at(line, t):
+    p = parse_line(line)
+    p["t"] = t
+    return p
+
+
+def test_status_only_row_keeps_ruler_status():
+    r, _ = row(prev(), status(7_776_000_000 - 700_000))
+    assert r["ruler"] == "status" and r["fork_rate_lines"] == 0
+    assert r["input_shortfall_samples"] == 700_000      # still reported
+
+
+def test_fork_row_counts_its_lines_and_transfers():
+    bad = B4_RATE.replace("failed +0 short +0", "failed +2 short +1")
+    r, _ = row(prev(), status(7_776_000_000), journal=[parse_line(B4_RATE), parse_line(bad)])
+    assert r["ruler"] == "fork" and r["fork_rate_lines"] == 2
+    assert r["fork_xfers_failed"] == 2 and r["fork_xfers_short"] == 1
+    assert r["fork_ppm"] == [0.0, 0.0]
+
+
+def test_no_fork_line_leaves_fork_counters_unmeasured():
+    r, _ = row(prev(), status(7_776_000_000))
+    assert r["fork_xfers_failed"] is None and r["fork_xfers_short"] is None
+    assert r["shutdown_steps"] == [] and r["stops"] == []
+
+
+def test_step_far_from_any_stop_is_a_step():
+    r, _ = row(prev(), status(7_776_000_000), journal=[at(B4_RATE, NOW - 30),
+                                                        at(B4_STEPPED, NOW - 20)])
+    assert len(r["steps"]) == 1 and r["steps"][0]["samples"] == 926_124
+    assert r["shutdown_steps"] == []
+
+
+def test_step_within_two_seconds_of_stopping_is_a_shutdown_artifact():
+    stop = at("Stopping radiod@b4.service - ka9q-radio SDR daemon...", NOW - 20.0)
+    step = at(B4_STEPPED, NOW - 19.0)
+    gone = at("rx888 stopped", NOW - 18.8)
+    r, nxt = row(prev(), status(7_776_000_000), journal=[stop, step, gone])
+    assert r["steps"] == []
+    assert len(r["shutdown_steps"]) == 1
+    assert r["stops"] == [NOW - 20.0, NOW - 18.8]
+    assert not any(c.startswith("step ") for c in r["causes"])
+    assert "shutdown step +0.007 s (not loss)" in r["causes"]
+    assert nxt["last_stop_t"] == NOW - 18.8
+
+
+def test_step_just_after_a_stop_in_the_previous_minute_is_a_shutdown_artifact():
+    p = dict(prev(), last_stop_t=NOW - 61.0)
+    r, _ = row(p, status(7_776_000_000), journal=[at(B4_STEPPED, NOW - 59.5)])
+    assert r["steps"] == [] and len(r["shutdown_steps"]) == 1
+
+
+def test_step_without_a_timestamp_is_never_excused():
+    r, _ = row(prev(), status(7_776_000_000),
+               journal=[parse_line(B4_STEPPED), at("rx888 stopped", NOW - 5)])
+    assert len(r["steps"]) == 1 and r["shutdown_steps"] == []

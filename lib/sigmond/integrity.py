@@ -57,6 +57,16 @@ _ROB = re.compile(
     rf"({_NUM}) s = ({_NUM}) samples = {_NUM} xfers since (\d+) s ago")
 
 
+# radiod stopping: systemd's own line (journalctl -u matches it by UNIT=) and
+# rx888.c's "rx888 stopped".  A STEPPED line near one is the sample count
+# stopping while the clock runs on, not loss.
+_STOPPING = re.compile(r"\bStopping radiod@\S+")
+_RX888_STOPPED = re.compile(r"(?:^|\s)rx888 stopped\s*$")
+
+#: A STEPPED line this close (s) to radiod stopping is a shutdown artifact.
+SHUTDOWN_STEP_WINDOW_S = 2.0
+
+
 def parse_line(text) -> Optional[dict]:
     """One journal line -> a dict naming its kind, or None for anything else."""
     if not text:
@@ -89,7 +99,26 @@ def parse_line(text) -> Optional[dict]:
                 "cumulative_s": _num(m.group(5)),
                 "cumulative_samples": _int(m.group(6)),
                 "since_s": int(m.group(7))}
+    if _STOPPING.search(text):
+        return {"kind": "stop", "what": "systemd stopping"}
+    if _RX888_STOPPED.search(text):
+        return {"kind": "stop", "what": "rx888 stopped"}
     return None
+
+
+def split_shutdown_steps(steps, stop_times, window=SHUTDOWN_STEP_WINDOW_S):
+    """(real steps, shutdown artifacts): a step within ``window`` seconds of
+    radiod stopping is the count halting while the clock runs on.  A step or
+    stop with no time is never paired: an untimed step stays a step."""
+    stops = [t for t in stop_times if isinstance(t, (int, float))]
+    real, shutdown = [], []
+    for s in steps:
+        t = s.get("t")
+        if isinstance(t, (int, float)) and any(abs(t - x) <= window for x in stops):
+            shutdown.append(s)
+        else:
+            real.append(s)
+    return real, shutdown
 
 
 # ---------------------------------------------------------------------------
@@ -334,6 +363,11 @@ def build_row(radiod_id, now, prev, status, drops, journal, sidecars,
     robs = [j for j in journal if j.get("kind") == "rob"]
     steps = [j for j in journal if j.get("kind") == "stepped"]
     fx3s = [j for j in journal if j.get("kind") == "fx3"]
+    stops = [j["t"] for j in journal if j.get("kind") == "stop"
+             and isinstance(j.get("t"), (int, float))]
+    last_stop = (prev or {}).get("last_stop_t")
+    steps, shutdown_steps = split_shutdown_steps(
+        steps, stops + ([last_stop] if isinstance(last_stop, (int, float)) else []))
 
     # --- the status ruler: INPUT_SAMPLES against GPS_TIME -----------------
     shortfall = ppm = None
@@ -358,7 +392,10 @@ def build_row(radiod_id, now, prev, status, drops, journal, sidecars,
             shortfall = int(round(expected - d_samples))
             ppm = -1e6 * shortfall / expected if expected else None
 
-    ruler = "status"
+    # The ruler: a check inside radiod outranks the status ruler, which reads
+    # the host clock through radiod's status thread (5-12 ms/h of noise on B4
+    # and SIGMA, 12-14).  The status shortfall is still computed and carried.
+    ruler = "fork" if rates else ("rob" if robs else "status")
     journal_source = "rob" if robs else ("fork" if rates else None)
 
     # --- radiod's zero blocks ---------------------------------------------
@@ -388,6 +425,8 @@ def build_row(radiod_id, now, prev, status, drops, journal, sidecars,
     for s in steps:
         causes.append("step %+.3f s (%s)" % (
             s["move_s"], "usb failure" if s["usb_failures"] else "no usb failure"))
+    for s in shutdown_steps:
+        causes.append("shutdown step %+.3f s (not loss)" % s["move_s"])
     for f in fx3s:
         if f.get("reset"):
             causes.append("fx3 firmware reset")
@@ -410,6 +449,12 @@ def build_row(radiod_id, now, prev, status, drops, journal, sidecars,
         "fx3_pib": (sum(r["fx3_pib"] for r in rates if r["fx3_pib"] is not None)
                     if any(r["fx3_pib"] is not None for r in rates) else None),
         "steps": steps,
+        "shutdown_steps": shutdown_steps,
+        "stops": stops,
+        "fork_rate_lines": len(rates),
+        "fork_xfers_failed": sum(r["xfers_failed"] for r in rates) if rates else None,
+        "fork_xfers_short": sum(r["xfers_short"] for r in rates) if rates else None,
+        "fork_ppm": [r["ppm"] for r in rates],
         "zero_blocks": zero_blocks,
         "client_fill_samples": client_fill,
         "client_fill_runs": client_runs,
@@ -438,6 +483,7 @@ def build_row(radiod_id, now, prev, status, drops, journal, sidecars,
                     "ssrc": (prev or {}).get("ssrc"),
                     "samprate": (prev or {}).get("samprate")}
     new_prev["drops"] = new_drops
+    new_prev["last_stop_t"] = max(stops) if stops else last_stop
     new_prev["rob_cumulative_samples"] = (
         robs[-1]["cumulative_samples"] if robs
         else (prev or {}).get("rob_cumulative_samples"))

@@ -164,3 +164,15 @@ address (today's poll read it from `/etc/radio/radiod@<id>.conf`), and the exact
   gpsdo-monitor file still wins, because it sees the device's health; a disagreement is reported.
 - Rob's running total joins the hourly verdict (positive = samples lost, Rob 12-12), at a floor of one
   transfer; on a steps-only station the hour's typical minute change is removed first.
+- The ruler inside radiod outranks the status ruler (12-14).  On B4 and SIGMA the fork's rate and
+  STEPPED lines showed no loss for 11 hours, while the status ruler read 5-12 ms of noise each hour
+  and turned 9 of 10 hours INVALID.  The sampler had parsed the fork's lines all along, but every
+  row named `ruler: status` and only the status shortfall judged the hour.  Now a row names the
+  ruler it heard (`fork`, `rob` or `status`).  When the fork's lines cover at least 75 % of the
+  minutes radiod ran, the hour's input loss comes from them: STEPPED samples missing, failed and
+  short transfers, zero-filled samples and FX3 PIB errors.  Rob's line plays the same part where
+  it runs and the fork's does not.  The status ruler's reading stays in the block
+  (`status_lost_samples`) for information only.  A stock radiod keeps the status ruler.
+- A STEPPED line within 2 s of radiod stopping (systemd's "Stopping radiod@…" or rx888.c's
+  "rx888 stopped") marks the sample count halting while the clock runs on.  The sampler counts it
+  in `shutdown_steps`, never as loss; the stop itself shows as downtime.

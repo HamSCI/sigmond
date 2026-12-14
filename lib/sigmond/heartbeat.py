@@ -494,12 +494,17 @@ def _map_integrity(raw) -> dict:
             rob_d = [d - srt[len(srt) // 2] for d in rob_d]
         rob_steps = (_persistent_steps(rob_d, INTEGRITY_TRANSFER_SAMPLES)
                      if len(rob) > 1 else None)
+        ruler, coverage = _hour_ruler(rs)
+        fork = _fork_steps(rs)
+        ppm = sorted(p for r in rs for p in r.get("fork_ppm") or []
+                     if isinstance(p, (int, float)))
+        status_lost = sum(steps) if ok else None
         d = {
             "minutes": len(rs), "ok_minutes": len(ok),
             "loss_minutes": len(steps),
             "rob_loss_minutes": len(rob_steps) if rob_steps is not None else None,
             "rob_lost_samples": sum(rob_steps) if rob_steps is not None else None,
-            "input_lost_samples": sum(steps) if ok else None,
+            "input_lost_samples": status_lost,
             "baseline_samples": base if ok else None,
             "usb_failed_samples": total(r.get("usb_failed_samples") for r in rs),
             "fx3_pib": total(r.get("fx3_pib") for r in rs),
@@ -510,26 +515,56 @@ def _map_integrity(raw) -> dict:
             "radiod_down_s": total(r.get("radiod_down_s") for r in rs),
             "restarts": total(r.get("restarts") for r in rs),
             "floor_samples": floor, "floor_total": keeps_total,
-            "ruler": last.get("ruler"),
+            "ruler": ruler,
             "a_declared": last.get("a_declared"), "a_measured": last.get("a_measured"),
             "a_disagree": last.get("a_disagree"),
             "causes": _unique(c for r in rs for c in r.get("causes") or [])[:10],
+            # 12-14: which ruler judged the hour, and the status ruler's own
+            # reading, kept for information when an in-radiod ruler outranks it.
+            "ruler_coverage": coverage,
+            "status_lost_samples": status_lost,
+            "status_loss_minutes": len(steps) if ok else None,
+            "status_ok_minutes": len(ok),
+            "fork_rate_minutes": fork["minutes"],
+            "fork_xfers_failed": total(r.get("fork_xfers_failed") for r in rs),
+            "fork_xfers_short": total(r.get("fork_xfers_short") for r in rs),
+            "steps_lost_samples": fork["lost"],
+            "steps_extra": fork["extra"],
+            "shutdown_steps": fork["shutdown"],
+            "fork_ppm_median": ppm[len(ppm) // 2] if ppm else None,
+            "fork_ppm_max_abs": max(abs(p) for p in ppm) if ppm else None,
         }
+        if ruler == "fork":
+            d.update(input_lost_samples=fork["lost"], loss_minutes=fork["loss_minutes"],
+                     ok_minutes=fork["minutes"], floor_samples=INTEGRITY_TRANSFER_SAMPLES)
+        elif ruler == "rob":
+            d.update(input_lost_samples=d["rob_lost_samples"],
+                     loss_minutes=d["rob_loss_minutes"], ok_minutes=len(rob),
+                     floor_samples=INTEGRITY_TRANSFER_SAMPLES)
         radiods[rid] = d
-        loss = bool(steps) or bool(rob_steps) or any((d[k] or 0) > 0 for k in (
+        input_loss = (bool(steps) if ruler == "status"
+                      else (d["input_lost_samples"] or 0) > 0)
+        loss = input_loss or bool(rob_steps) or any((d[k] or 0) > 0 for k in (
             "usb_failed_samples", "fx3_pib", "zero_blocks", "rob_xfers_failed",
-            "client_fill_samples", "radiod_down_s"))
+            "client_fill_samples", "radiod_down_s", "fork_xfers_failed",
+            "fork_xfers_short"))
         any_loss = any_loss or loss
         # Blind when no minute measured, or when the newest minute could not
         # read radiod's status (a radiod that just stopped answering).
-        any_blind = any_blind or not ok or last.get("ruler_state") == "no-status"
+        measured = bool(ok) if ruler == "status" else True
+        any_blind = (any_blind or not measured
+                     or last.get("ruler_state") == "no-status")
 
         def show(v, fmt="{:g}"):
             return "?" if v is None else fmt.format(v)
+        if ruler == "status":
+            head = (f"{rid}: input {show(d['input_lost_samples'] if ok else None)} smp "
+                    f"(floor {_floor_text(last, floor)}, ")
+        else:
+            head = (f"{rid}: input {show(d['input_lost_samples'])} smp "
+                    f"({ruler}, floor {_floor_text({}, INTEGRITY_TRANSFER_SAMPLES)}, ")
         parts.append(
-            f"{rid}: input {show(d['input_lost_samples'] if ok else None)} smp "
-            f"(floor {_floor_text(last, floor)}, "
-            f"{'total' if keeps_total else 'steps'}) · "
+            head + f"{'total' if keeps_total else 'steps'}) · "
             f"zeros {show(d['zero_blocks'])} blk · "
             f"down {show(d['radiod_down_s'], '{:.0f}')} s"
             + "".join(f" · {word} {d[k]:g}{unit}" for k, word, unit in _EXTRA_LOSS
@@ -550,8 +585,75 @@ _EXTRA_LOSS = (
     ("usb_failed_samples", "usb failed", " smp"),
     ("fx3_pib", "fx3 overflow", ""),
     ("rob_xfers_failed", "xfers failed", ""),
+    ("fork_xfers_failed", "fork xfers failed", ""),
+    ("fork_xfers_short", "fork xfers short", ""),
     ("client_fill_samples", "client fill", " smp"),
 )
+
+#: Share of the hour's running minutes an in-radiod ruler must cover before it
+#: judges the hour.  The rate line lands once a minute and the sampler runs
+#: once a minute, so a few minutes see none and the next sees two.
+IN_RADIOD_RULER_COVERAGE = 0.75
+
+#: A STEPPED line this close (s) to radiod stopping is a shutdown artifact
+#: (as sigmond.integrity.SHUTDOWN_STEP_WINDOW_S; not imported, see above).
+SHUTDOWN_STEP_WINDOW_S = 2.0
+
+
+def _row_source(row: dict):
+    """The in-radiod source a minute row heard: "fork", "rob" or None.  Rows
+    written before 12-14 always say ruler "status"; their journal_source says
+    which line was there."""
+    if row.get("ruler") in ("fork", "rob"):
+        return row["ruler"]
+    if row.get("fork_rate_lines"):
+        return "fork"
+    src = row.get("journal_source")
+    return src if src in ("fork", "rob") else None
+
+
+def _hour_ruler(rows):
+    """(ruler, coverage) for an hour of one radiod's rows.
+
+    An in-radiod ruler (the fork's rate and STEPPED lines, else Rob's line)
+    judges the hour when it covers IN_RADIOD_RULER_COVERAGE of the minutes
+    radiod ran; otherwise the status ruler does, as on a stock radiod."""
+    up = [r for r in rows if r.get("ruler_state") != "down"] or rows
+    srcs = [_row_source(r) for r in up]
+    for name in ("fork", "rob"):
+        cover = round(min(1.0, srcs.count(name) / len(up)), 3)
+        if cover >= IN_RADIOD_RULER_COVERAGE:
+            return name, cover
+    return "status", round(sum(1 for s in srcs if s) / len(up), 3)
+
+
+def _fork_steps(rows) -> dict:
+    """The fork's STEPPED lines over the hour: samples missing, the minutes
+    they fell in, extra-sample steps (a host-clock step, not loss), and
+    shutdown artifacts (a step within SHUTDOWN_STEP_WINDOW_S of radiod
+    stopping, paired across minute rows here as the row pairs within one)."""
+    stops = [t for r in rows for t in r.get("stops") or []
+             if isinstance(t, (int, float))]
+    lost = extra = loss_minutes = 0
+    shutdown = sum(len(r.get("shutdown_steps") or []) for r in rows)
+    for r in rows:
+        hit = False
+        for s in r.get("steps") or []:
+            if not isinstance(s, dict):
+                continue
+            t = s.get("t")
+            if isinstance(t, (int, float)) and any(
+                    abs(t - x) <= SHUTDOWN_STEP_WINDOW_S for x in stops):
+                shutdown += 1
+            elif s.get("missing"):
+                lost += int(s.get("samples") or 0)
+                hit = True
+            else:
+                extra += 1
+        loss_minutes += hit
+    return {"lost": lost, "extra": extra, "shutdown": shutdown,
+            "loss_minutes": loss_minutes,
+            "minutes": sum(1 for r in rows if _row_source(r) == "fork")}
 
 
 #: Minutes a step must hold before it counts: a read that lands late by a
