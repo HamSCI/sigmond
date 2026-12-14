@@ -31,6 +31,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import os
 import subprocess
 import sys
@@ -426,16 +427,22 @@ def _levels_text(data: dict) -> str:
     else:
         text = f"{tier} · A?"
     u = data.get("time_uncertainty_ns")
-    if isinstance(u, (int, float)) and not isinstance(u, bool):
+    if isinstance(u, (int, float)) and not isinstance(u, bool) and math.isfinite(u):
         text += f" · U {_u_text(u)}"
     return text
 
 
 def _u_text(ns: float) -> str:
-    """180 ns, 1.5 µs, 2 ms: at most one decimal, no trailing ``.0``."""
-    if ns < 1_000:
+    """180 ns, 1.5 µs, 2 ms: at most one decimal, no trailing ``.0``.
+
+    The unit is chosen after rounding, so a value that rounds to 1000 in one
+    unit reads as 1 of the next: 999.6 ns is "1 µs", never "1000 ns"."""
+    if round(ns) < 1_000:
         return f"{int(round(ns))} ns"
-    value, unit = (ns / 1_000, "µs") if ns < 1_000_000 else (ns / 1_000_000, "ms")
+    if round(ns / 1_000, 1) < 1_000:
+        value, unit = ns / 1_000, "µs"
+    else:
+        value, unit = ns / 1_000_000, "ms"
     return f"{value:.1f}".removesuffix(".0") + f" {unit}"
 
 

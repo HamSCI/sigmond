@@ -320,3 +320,21 @@ def test_an_invalid_hour_names_its_cause_in_the_reason():
 def test_a_clean_hour_reason_is_unchanged():
     b = _map_integrity({"rows": hour(), "now": NOW})
     assert b["reason"] == "b4: input 0 smp (floor 1 xfer, total) · zeros 0 blk · down 0 s"
+
+
+def test_u_rolls_over_to_the_next_unit_at_1000():
+    """A value that rounds to 1000 in its unit reads in the next unit:
+    999.6 ns is "1 µs", never "1000 ns"; 999 960 ns is "1 ms", never "1000 µs"."""
+    from sigmond.heartbeat import _u_text
+    assert _u_text(999.4) == "999 ns"
+    assert _u_text(999.6) == "1 µs"
+    assert _u_text(999_940) == "999.9 µs"
+    assert _u_text(999_960) == "1 ms"
+    assert _u_text(1_000_000) == "1 ms"
+    assert _u_text(1_049_999) == "1 ms"
+    assert _u_text(1_050_000) == "1.1 ms"
+
+
+def test_a_non_finite_u_leaves_the_label_without_u():
+    for bad in (float("nan"), float("inf")):
+        assert _levels_text({"tier": "T6", "a_level": "A1", "time_uncertainty_ns": bad}) == "T6 · A1?"

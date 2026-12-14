@@ -1565,6 +1565,17 @@ def test_timing_cell_shows_u():
     assert ">T5 · A1? · U 1.5 µs<" in cell
 
 
+def test_timing_cell_reads_the_rolled_over_u():
+    """The heartbeat now writes "1 µs" / "1 ms" where it wrote "1000 ns" /
+    "1000 µs" (12-14); the regex keeps matching what it writes."""
+    from sigmond.heartbeat import _levels_text
+    for ns, want in ((999.6, "1 µs"), (999_960, "1 ms"), (999_940, "999.9 µs")):
+        label = _levels_text({"tier": "T5", "a_level": "A1", "time_uncertainty_ns": ns})
+        cell = fleetboard._verdict_cell(
+            {"verdict": "VALID", "reason": f"{label}, T5 active"}, name="timing")
+        assert f">T5 · A1? · U {want}<" in cell, cell
+
+
 def test_timing_cell_without_u_reads_as_before():
     cell = fleetboard._verdict_cell(
         {"verdict": "VALID", "reason": "T6 · A1?, T6 active, sigma 40 ns"}, name="timing")
