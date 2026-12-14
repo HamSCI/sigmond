@@ -152,6 +152,22 @@ install_script  = ""                                  # smd-native recipe (bin/s
 start_priority  = 210                                 # after mag-recorder (feed first)
 hardware_gated  = "magnetometer (RM3100 / Pololu USB-I2C)"  # dormant when absent, same gate as mag-recorder
 
+[client.live-publisher]
+kind            = "client"
+description     = "Live public feeds out to the HamSCI relay (magnetometer first); outbound only, operator opt-out"
+repo            = "https://github.com/HamSCI/live-publisher"
+uses            = []
+requires        = []                                  # the mag feed's rows come from mag-recorder; without it the service idles
+contract        = "0.8"
+install_script  = "/opt/git/sigmond/live-publisher/install.sh"
+start_priority  = 230                                 # after mag-recorder (200), which offers the rows
+hardware_gated  = "magnetometer (RM3100 / Pololu USB-I2C)"  # its one feed so far; dormant when absent, same gate as mag-recorder
+# Discretionary: in no profile; `smd install live-publisher` adds it.  Installed, it publishes the
+# magnetometer by default where one is attached (Michael, 2026-12-14); the
+# operator turns it off with `smd config live-publisher mag --off`, which
+# holds through updates (the client renders its config if_absent).
+# docs/public-data-policy.md rule 2; design in the client's docs/DESIGN.md.
+
 [client.hs-uploader]
 kind            = "library"                           # source-only dep from the catalog's perspective
 description     = "HamSCI uploader: the sink writer (hs_uploader.sink), the upload library and the hs-uploader daemon"

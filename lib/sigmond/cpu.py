@@ -71,6 +71,8 @@ AFFINITY_UNITS = {
     'gpsdo-monitor.service':    'other',
     'ka9q-web.service':         'other',
     'ka9q-web@.service':        'other',
+    # public live feeds (live-publisher): one row a second, never on radiod's cores
+    'live-publisher.service':   'other',
     # hf-timestd / grape group
     'timestd-core-recorder.service':     'other',
     'timestd-authority-manager.service': 'other',

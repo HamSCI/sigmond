@@ -37703,6 +37703,20 @@ def _build_parser() -> argparse.ArgumentParser:
                         'forwards every spot')
 
     p = config_sub.add_parser(
+        'live-publisher',
+        help='turn a public live feed on or off (mag: on by default where a '
+             'magnetometer is attached); no feed: show live-publisher status')
+    p.add_argument('feed', nargs='?', choices=['mag'],
+                   help='the feed: mag (the magnetometer)')
+    g = p.add_mutually_exclusive_group()
+    g.add_argument('--on', dest='state', action='store_const', const='on',
+                   help='publish this feed')
+    g.add_argument('--off', dest='state', action='store_const', const='off',
+                   help='keep this feed off; holds through updates and aligns')
+    g.add_argument('--default', dest='state', action='store_const', const='default',
+                   help="remove the operator's choice; the feed's default applies")
+
+    p = config_sub.add_parser(
         'catalog-prune',
         help='trim /etc/sigmond/catalog.toml down to only the entries '
              'that diverge from the in-repo catalog')
@@ -38745,6 +38759,12 @@ def main() -> int:
             if writing and _need_root('config upload'):
                 return 1
             return cmd_config_upload(args)
+        if sub_cmd == 'live-publisher':
+            # Writing /etc/live-publisher needs root; the bare status view does not.
+            if getattr(args, 'state', None) and _need_root('config live-publisher'):
+                return 1
+            from sigmond.commands.live_publisher import cmd_config_live_publisher
+            return cmd_config_live_publisher(args)
         if sub_cmd == 'catalog-prune':
             return cmd_config_catalog_prune(args)
         if sub_cmd == 'migrate':

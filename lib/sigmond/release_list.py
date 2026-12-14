@@ -22,6 +22,7 @@ ROWS = (
     "callhash", "chirp-recorder", "codar-sounder", "ft8_lib", "gmag-webui", "gpsdo-monitor",
     "hamsci-dsp", "hamsci-physics", "hf-tec", "hf-timestd", "hfdl-recorder",
     "hs-uploader", "igmp-querier", "ka9q-python", "ka9q-radio", "ka9q-web",
+    "live-publisher",
     "mag-recorder", "meteor-scatter", "psk-recorder",
     "sigmond-proxmox", "sigmond-rac", "station-web", "superdarn-sounder",
     "ubersdr_wsprd", "wsjtx", "wspr-recorder",

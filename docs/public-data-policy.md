@@ -4,7 +4,8 @@
 > way it may travel, who decides, and what it may cost.  Every public-facing
 > piece (live views, public station pages, the docs site) follows this page.
 
-Draft for review, 2026-11-25.  Michael Hauan and Rob Robinett.
+Draft for review, 2026-11-25; rule 2's magnetometer exception added
+2026-12-14.  Michael Hauan and Rob Robinett.
 
 A sigmond station records for science first.  Some of what it measures
 also makes sense to people outside the project: a live waterfall, the
@@ -27,11 +28,19 @@ any other parameter.  Choosing a feed costs the station nothing it has not
 already agreed to spend (rule 4).
 
 **2. The operator decides, per station and per feed.**  Every public feed
-starts off.  The operator turns each one on in the site profile, and
-sigmond carries that choice out.  Turning a feed off stops it within a
-minute.  Fleet administrators may set limits that bind every station, and
-may turn a feed off fleet-wide; they never turn one on at a station
-without its operator.
+starts off, with one exception: the magnetometer.  A station with a
+magnetometer attached publishes its one-second reading once live-publisher
+runs, unless its operator turns the feed off with
+`smd config live-publisher mag --off`.  That choice stays through every
+update and align.  Each other feed waits for its operator to turn it on.
+Turning a feed off stops it within a minute.  Fleet administrators may set
+limits that bind every station, and may turn a feed off fleet-wide; they
+never turn one on at a station without its operator.
+
+Why the exception (draft reasons, for Michael and Rob to confirm): the
+magnetometer feed costs the station one small row a second and nothing in
+radiod, and it carries readings the project already collects for science.
+Michael set the default on 2026-12-14.
 
 **3. Every feed carries the station's own identity.**  A station signs
 what it sends with the key it already uses for its uploads, made at
