@@ -10244,7 +10244,8 @@ def _align_bringup(*, run=subprocess.run, say=print, site_timing_refreshed: bool
                    timers_out=None, host_uploads=None, held_moves=None) -> list:
     """Re-run bring-up's own steps, in bring-up's own order, stopping at
     the first failure: `sigmond-site-timing`, `config render --if-present`,
-    `admin uploader manifest --write` (never `--enable`: whether to
+    the device and declared-unit steps, `admin diag cpu-affinity --apply
+    --services` (never blocking), `admin uploader manifest --write` (never `--enable`: whether to
     restart a running hs-uploader over a changed manifest is Task 7's
     call, keyed off the "manifest changed" detail this step returns),
     `doctor --fix`.
@@ -10345,6 +10346,20 @@ def _align_bringup(*, run=subprocess.run, say=print, site_timing_refreshed: bool
     steps += _align_device_steps(start=start_timers, base=base)
     steps += _align_declared_units_steps(base, timers_out=timers_out,
                                          held_moves=held_moves)
+
+    # After the declared units and the moves: keep every AFFINITY_UNITS
+    # service off radiod's CPUs.  A unit a release brings in (a new declared
+    # service, a move's new unit) otherwise starts on every CPU until someone
+    # runs `smd apply` (AC0G-B4, 2026-12-13: timestd-authority-manager and
+    # hamsci-physics-vtec on 0-13).  Never blocks: an unpinned unit is a
+    # warning in the detail, not a failed bring-up.
+    r = _align_run([sys.executable, str(_SCRIPT), 'admin', 'diag', 'cpu-affinity',
+                    '--apply', '--services'], run=run, timeout=180,
+                   action='admin diag cpu-affinity --apply --services',
+                   stdin=subprocess.DEVNULL)
+    detail = _tail(r) if r.returncode == 0 else \
+        f'not applied (exit {r.returncode}): {_tail(r)}'
+    steps.append(align_apply.Step('cpu affinity', 'ran', detail))
 
     if host_uploads is None:
         host_uploads = _align_host_uploads()
@@ -18948,6 +18963,23 @@ def _write_affinity_drop_in(unit: str, cpus: set, label: str,
     return 'wrote'
 
 
+def _service_cpu_set(topology_cpu_affinity=None) -> tuple:
+    """(status, plan-or-detail) for keeping services off radiod's CPUs.
+
+    ("ok", plan) when a local radiod holds cores of its own; ("skip", why)
+    when no local radiod runs here (nothing to keep off); ("error", why)
+    when the plan gives a radiod no core, or leaves services none (the
+    shortfall `smd apply` refuses: writing then would fence nothing)."""
+    plan = _compute_affinity_plan(topology_cpu_affinity)
+    if not plan.radiod:
+        return 'skip', 'no local radiod on this host, so no cores to keep services off'
+    starved = sorted(u for u, cpus in plan.radiod.items() if not cpus)
+    if starved or not plan.other_cpus:
+        return 'error', (f'the CPU plan gives {", ".join(starved) or "the services"} '
+                         'no cores of its own; see `smd admin diag cpu-affinity`')
+    return 'ok', plan
+
+
 def _pin_service_units(units, *, topology_cpu_affinity=None) -> tuple:
     """Keep each named service off radiod's CPUs before something starts it.
 
@@ -18971,13 +19003,9 @@ def _pin_service_units(units, *, topology_cpu_affinity=None) -> tuple:
                              '(lib/sigmond/cpu.py); nothing pins it')
         if key not in keys:
             keys.append(key)
-    plan = _compute_affinity_plan(topology_cpu_affinity)
-    if not plan.radiod:
-        return 'skip', 'no local radiod on this host, so no cores to keep it off'
-    starved = sorted(u for u, cpus in plan.radiod.items() if not cpus)
-    if starved or not plan.other_cpus:
-        return 'error', (f'the CPU plan gives {", ".join(starved) or "the services"} '
-                         'no cores of its own; see `smd admin diag cpu-affinity`')
+    status, plan = _service_cpu_set(topology_cpu_affinity)
+    if status != 'ok':
+        return status, plan
     label = f'other → CPUs {_cpu_list_str(plan.other_cpus)}'
     results = [_write_affinity_drop_in(k, plan.other_cpus, label) for k in keys]
     if 'error' in results:
@@ -19146,6 +19174,36 @@ def _apply_cpu_affinity_runtime(unit: str, cpus: set) -> bool:
     return False
 
 
+def _apply_service_affinity(topology) -> int:
+    """`smd admin diag cpu-affinity --apply --services`: the non-radiod half
+    of --apply alone.  Writes the smd-cpu-affinity.conf drop-in of every
+    AFFINITY_UNITS entry (`_ensure_other_affinity_drop_ins`, as `smd apply`
+    does), removes foreign ones, reloads systemd, and applies the CPU set to
+    running units without restarting them.  radiod's drop-ins, the guest
+    kernel's isolation and systemd's manager are left alone.
+
+    `smd align` runs it in bring-up, after the declared units: new units it
+    brings in (a release's new service, a unit move) otherwise start on
+    every CPU until someone runs `smd apply`.  AC0G-B4, 2026-12-13:
+    timestd-authority-manager and hamsci-physics-vtec, both from v3.96, ran
+    on CPUs 0-13, radiod's pair included."""
+    from sigmond.cpu import _cpus_to_range_str
+    ca = topology.get('cpu_affinity')
+    status, plan = _service_cpu_set(ca)
+    if status == 'skip':
+        _info(f'cpu affinity: {plan}')
+        return 0
+    if status == 'error':
+        _err(f'cpu affinity: {plan}')
+        return 1
+    cpus = _cpus_to_range_str(sorted(plan.other_cpus))
+    if _ensure_other_affinity_drop_ins(ca):
+        _ok(f'cpu affinity: service drop-ins written, CPUs {cpus}')
+    else:
+        _ok(f'cpu affinity: service drop-ins already in place, CPUs {cpus}')
+    return 0
+
+
 def cmd_diag_cpu_affinity(args) -> int:
     """Show CPU affinity of every running smd-managed service process.
 
@@ -19162,6 +19220,11 @@ def cmd_diag_cpu_affinity(args) -> int:
     from sigmond.cpu import build_affinity_report, affinity_report_to_dict
 
     topology = _load_topology(Path(args.topology) if args.topology else TOPOLOGY_PATH)
+    if getattr(args, 'services', False):
+        if not getattr(args, 'apply', False):
+            _err('cpu-affinity: --services goes with --apply')
+            return 1
+        return _apply_service_affinity(topology)
     show_all_threads = getattr(args, 'threads', False)
     want_json = getattr(args, 'json', False)
 
@@ -35097,6 +35160,10 @@ def _build_parser() -> argparse.ArgumentParser:
                    help='remove foreign affinity drop-ins and write smd-managed ones (requires root)')
     p.add_argument('--json', action='store_true',
                    help='emit the full affinity report as JSON (incompatible with --apply)')
+    p.add_argument('--services', action='store_true',
+                   help='with --apply: write only the non-radiod service drop-ins '
+                        '(AFFINITY_UNITS) and apply them to running units; radiod, '
+                        'the guest kernel and systemd\'s manager are left alone')
 
     p = diag_sub.add_parser(
         'cpu-freq',

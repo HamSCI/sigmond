@@ -72,7 +72,13 @@ this shapes the CPU strategy in ways not visible from inside the guest:
   `AFFINITY_UNITS` in `lib/sigmond/cpu.py`. **If you add a new decoder
   client, add it to `AFFINITY_UNITS`** or it silently runs on radiod's
   cores (this exact regression hit wspr-recorder, which was missing from
-  the map).
+  the map).  Being in the map writes nothing by itself: `smd apply`,
+  `smd admin diag cpu-affinity --apply`, `smd align`'s bring-up (which
+  runs `--apply --services`, the non-radiod drop-ins alone) and
+  `smd admin chirp convert` (which pins chirp-recorder@ before it starts
+  it) write the drop-ins.  A new path that starts a unit must do the same
+  (`_pin_service_units` in bin/smd), or the unit runs on radiod's pair until
+  the next apply (AC0G-B4, 2026-12-13).
 
 ### How it's wired
 

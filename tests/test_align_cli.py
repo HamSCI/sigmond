@@ -1494,16 +1494,19 @@ class AlignBringupTests(unittest.TestCase):
         return steps, fake
 
     def test_order_is_site_timing_render_manifest_doctor(self):
-        steps, fake = self._run([(0, "", "")] * 5, refreshed=True)
+        steps, fake = self._run([(0, "", "")] * 6, refreshed=True)
         self.assertEqual(
             [s.component for s in steps],
-            ["sigmond-site-timing", "config render",
+            ["sigmond-site-timing", "config render", "cpu affinity",
              "admin uploader manifest --write", "doctor --fix"])
         self.assertIn("sigmond-site-timing", fake.calls[0][-1])
         self.assertEqual(fake.calls[1][:3], ["journalctl", "-t", "sigmond-site-timing"])
         self.assertEqual(fake.calls[2][-3:], ["config", "render", "--if-present"])
-        self.assertEqual(fake.calls[3][-4:], ["admin", "uploader", "manifest", "--write"])
-        self.assertEqual(fake.calls[4][-2:], ["doctor", "--fix"])
+        # AC0G-B4 2026-12-13: units align brings in get their CPU drop-ins.
+        self.assertEqual(fake.calls[3][-5:],
+                         ["admin", "diag", "cpu-affinity", "--apply", "--services"])
+        self.assertEqual(fake.calls[4][-4:], ["admin", "uploader", "manifest", "--write"])
+        self.assertEqual(fake.calls[5][-2:], ["doctor", "--fix"])
         for kw in fake.kwargs:
             self.assertEqual(kw.get("stdin"), subprocess.DEVNULL)
         for step in steps:
@@ -1550,14 +1553,14 @@ class AlignBringupTests(unittest.TestCase):
         self.assertEqual(sum(1 for l in detail.splitlines() if "[site-timing] line" in l), 20)
 
     def test_doctor_findings_still_counts_as_ran(self):
-        steps, fake = self._run([(0, "", ""), (0, "", ""),
+        steps, fake = self._run([(0, "", ""), (0, "", ""), (0, "", ""),
                                  (1, "3 findings", "")])
-        self.assertEqual(len(fake.calls), 3)
+        self.assertEqual(len(fake.calls), 4)
         self.assertEqual(steps[-1].component, "doctor --fix")
         self.assertEqual(steps[-1].outcome, "ran")
 
     def test_doctor_crash_is_failed(self):
-        steps, fake = self._run([(0, "", ""), (0, "", ""),
+        steps, fake = self._run([(0, "", ""), (0, "", ""), (0, "", ""),
                                  (2, "", "traceback")])
         self.assertEqual(steps[-1].component, "doctor --fix")
         self.assertEqual(steps[-1].outcome, "failed")
@@ -1568,7 +1571,7 @@ class AlignBringupTests(unittest.TestCase):
     # (doctor included) must treat -1 as failed. ---
 
     def test_doctor_timeout_is_failed(self):
-        run = _RaisingOnNthCall(3, subprocess.TimeoutExpired(cmd="doctor", timeout=120))
+        run = _RaisingOnNthCall(4, subprocess.TimeoutExpired(cmd="doctor", timeout=120))
         with mock.patch("os.access", return_value=True):
             steps = smd._align_bringup(run=run, say=lambda *a, **k: None)
         self.assertEqual(steps[-1].component, "doctor --fix")
@@ -1576,7 +1579,7 @@ class AlignBringupTests(unittest.TestCase):
         self.assertIn("timed out", steps[-1].detail)
 
     def test_doctor_oserror_is_failed(self):
-        run = _RaisingOnNthCall(3, OSError("no such file or directory"))
+        run = _RaisingOnNthCall(4, OSError("no such file or directory"))
         with mock.patch("os.access", return_value=True):
             steps = smd._align_bringup(run=run, say=lambda *a, **k: None)
         self.assertEqual(steps[-1].component, "doctor --fix")
@@ -1622,10 +1625,11 @@ class AlignBringupTests(unittest.TestCase):
     def test_host_without_upload_clients_skips_uploader_manifest(self):
         said = []
         with mock.patch("os.access", return_value=False):
-            steps = smd._align_bringup(run=_FakeBringupRun([(0, "", "")] * 2),
+            steps = smd._align_bringup(run=_FakeBringupRun([(0, "", "")] * 3),
                                        say=lambda *a, **k: said.append(" ".join(map(str, a))),
                                        site_timing_refreshed=True, host_uploads=False)
-        self.assertEqual([s.component for s in steps], ["config render", "doctor --fix"])
+        self.assertEqual([s.component for s in steps],
+                         ["config render", "cpu affinity", "doctor --fix"])
         self.assertTrue(any("uploader manifest" in l and "skipped" in l for l in said))
 
     def test_host_uploads_rule(self):
@@ -1656,10 +1660,11 @@ class AlignBringupTests(unittest.TestCase):
 
     def test_not_executable_site_timing_is_skipped_not_failed(self):
         with mock.patch("os.access", return_value=False):
-            steps = smd._align_bringup(run=_FakeBringupRun([(0, "", "")] * 3),
+            steps = smd._align_bringup(run=_FakeBringupRun([(0, "", "")] * 4),
                                        say=lambda *a, **k: None, site_timing_refreshed=True)
         self.assertEqual([s.component for s in steps],
-                         ["config render", "admin uploader manifest --write", "doctor --fix"])
+                         ["config render", "cpu affinity",
+                          "admin uploader manifest --write", "doctor --fix"])
 
     # --- v3.70 / D10: `admin uploader manifest --write` now runs
     # `hs-uploader migrate`.  When that fails the child prints its progress
@@ -1669,24 +1674,25 @@ class AlignBringupTests(unittest.TestCase):
     def test_a_failed_manifest_step_shows_its_stderr_reason_not_its_progress(self):
         steps, fake = self._run([
             (0, "", ""),
+            (0, "", ""),
             (1, "uploader: wrote /etc/hs-uploader/pipelines.toml (3 pipeline(s))\n",
              "smd: hs-uploader migrate failed (exit 1): database is locked\n"
              "smd: hs-uploader migrate failed; hs-uploader.service left as it "
              "stands, neither started nor restarted.\n")])
         self.assertEqual([s.component for s in steps],
-                         ["sigmond-site-timing", "config render",
+                         ["sigmond-site-timing", "config render", "cpu affinity",
                           "admin uploader manifest --write"])
         self.assertEqual(steps[-1].outcome, "failed")
         self.assertIn("migrate failed", steps[-1].detail)
         self.assertNotIn("wrote", steps[-1].detail)
 
     def test_a_failed_child_with_only_stdout_still_shows_it(self):
-        steps, fake = self._run([(0, "", ""), (1, "only stdout\n", "")])
+        steps, fake = self._run([(0, "", ""), (0, "", ""), (1, "only stdout\n", "")])
         self.assertEqual(steps[-1].outcome, "failed")
         self.assertEqual(steps[-1].detail, "only stdout")
 
     def test_a_successful_child_still_shows_its_last_stdout_line(self):
-        steps, fake = self._run([(0, "", ""),
+        steps, fake = self._run([(0, "", ""), (0, "", ""),
                                  (0, "uploader: already current\n", "a warning\n"),
                                  (0, "", "")])
         manifest_step = next(s for s in steps
