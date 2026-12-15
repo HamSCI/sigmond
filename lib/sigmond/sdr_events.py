@@ -79,7 +79,12 @@ RADIOD_LOSS_RESULTS = frozenset({"exit-code", "signal", "core-dump", "watchdog"}
 # found"), and systemd starts it again 10 s later.  K3LR did this on every
 # boot on record.  An exit 66 this soon after boot is that race, not a loss; a
 # card that stays missing keeps radiod failing past the grace and counts then.
-NO_CARD_STATUS = "66"
+# The ka9q-radio on AC0G-B4 exits 78 (EX_CONFIG) for the same race: radio.c
+# exits so when setup_hardware fails, and rx888_setup fails with no card
+# ("device setup returned -1"; boots of 2026-12-15).  radiod's
+# 20-sigmond-rx888-wait.conf now holds it back until the card is there; this
+# grace covers a card slower than that wait.
+NO_CARD_STATUSES = frozenset({"66", "78"})
 BOOT_GRACE_S = 180
 UPTIME_PATH = Path("/proc/uptime")
 
@@ -110,7 +115,7 @@ def radiod_exit_is_loss(service_result: str) -> bool:
 
 
 def radiod_exit_is_boot_race(exit_status: str, uptime: Optional[float]) -> bool:
-    return (exit_status == NO_CARD_STATUS and uptime is not None
+    return (exit_status in NO_CARD_STATUSES and uptime is not None
             and uptime < BOOT_GRACE_S)
 
 

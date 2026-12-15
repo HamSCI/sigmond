@@ -30,6 +30,8 @@ def _apply_until_the_route_step(smd, monkeypatch, dry_run=False):
     monkeypatch.setattr(smd, "_netdiag_auto_refresh", lambda *_a, **_k: None)
     monkeypatch.setattr(smd, "_ensure_multicast_rcvbuf", lambda **_k: False)
     monkeypatch.setattr(smd, "_ensure_usbfs_memory", lambda **_k: False)
+    # radiod's drop-ins and helpers (tests/test_rx888_wait_delivery.py).
+    monkeypatch.setattr(smd, "_align_radiod_dropins", lambda *_a, **_k: [])
 
     def stop(**_k):
         raise _Stop

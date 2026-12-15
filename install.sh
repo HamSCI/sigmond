@@ -990,6 +990,10 @@ $SUDO ln -sf "$REPO_DIR/bin/sigmond-sdr-recover"  /usr/local/sbin/sigmond-sdr-re
 # One line per RX888-loss episode, for udev and radiod's drop-in to call.
 $SUDO ln -sf "$REPO_DIR/bin/sigmond-sdr-event"    /usr/local/sbin/sigmond-sdr-event
 $SUDO ln -sf "$REPO_DIR/bin/sigmond-radiod-ready" /usr/local/sbin/sigmond-radiod-ready
+# radiod's 20-sigmond-rx888-wait.conf runs it before each start: wait (at
+# most 30 s) for the instance's RX888, so a boot logs no false loss.
+$SUDO chmod a+x "$REPO_DIR/bin/sigmond-rx888-wait"
+$SUDO ln -sf "$REPO_DIR/bin/sigmond-rx888-wait" /usr/local/sbin/sigmond-rx888-wait
 # The one restarter of timestd-core-recorder besides systemd.  Reporters file
 # requests in /run/sigmond/recorder-restart; it applies one grace, one
 # cooldown and one daily cap, and records every restart in
@@ -1115,6 +1119,9 @@ if compgen -G "/etc/systemd/system/radiod@*.service" >/dev/null 2>&1 || \
     # Note a radiod exit nobody asked for (a stream stall, a card gone).
     $SUDO install -m 0644 "$REPO_DIR/systemd/radiod-sdr-event.conf" \
         /etc/systemd/system/radiod@.service.d/50-sigmond-sdr-event.conf
+    # Wait (at most 30 s) for the instance's RX888 before radiod starts.
+    $SUDO install -m 0644 "$REPO_DIR/systemd/radiod-rx888-wait.conf" \
+        /etc/systemd/system/radiod@.service.d/20-sigmond-rx888-wait.conf
     $SUDO systemctl daemon-reload
     ok "radiod drop-in installed (thread-parker + consumer-restart companions wired)"
 fi

@@ -38,7 +38,12 @@ what has run on real hardware.  A release that no station has yet installed says
   sigmond-proxmox 42c2dc9's location check).  Each client declares its identity fields, and
   the wizard renames a preloaded radiod.
 - **radiod waits for its RX888 at boot.**  radiod started before the card enumerated, failed
-  once, and logged a false "RX888 lost" episode on every boot.
+  once, and logged a false "RX888 lost" episode on every boot.  A new drop-in,
+  `20-sigmond-rx888-wait.conf`, has radiod wait up to 30 s for the card its config names
+  (by serial when set).  An instance with another front end does not wait, and radiod
+  starts anyway on a timeout.  `smd align --apply` and `smd apply` now install radiod's
+  drop-ins and their helpers on existing stations.  sdr-event also counts radiod's
+  exit 78 just after boot as the firmware race, not a loss.
 - **chirp-recorder** (c41b407): admission waits instead of respawning every 5 s and ignores
   idle jobs; one BLAS thread per process (B4: 2.06 to 1.09 cores); FFTs through FFTW in
   single precision with the sweep FFT computed once per interval (detector about 4.8x less

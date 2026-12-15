@@ -705,6 +705,9 @@ def _quiet_live_stages():
         # until the drift final fixes, which hid that these harnesses let it
         # through; tests/test_drift_final_fixes.py drives it for real.
         _align_refresh_drift=lambda args: None,
+        # Links into /usr/local/sbin and writes radiod's drop-ins in /etc;
+        # tests/test_rx888_wait_delivery.py drives it on a tmp tree.
+        _align_radiod_dropins=lambda *a, **k: [],
         _native_rebuilds_due=_native_due_off_host)
 
 

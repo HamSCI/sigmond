@@ -10765,6 +10765,10 @@ def _align_apply(args) -> int:
                             for s in steps)
         if own_units:
             steps = steps + _align_own_units(Path(base) / 'sigmond')
+            # radiod's drop-ins and their sbin helpers: install.sh alone laid
+            # them down, so a station installed before one arrived never got
+            # it (the RX888 wait, v3.98).
+            steps = steps + _align_radiod_dropins(Path(base) / 'sigmond')
         # Every pin comes from the release (v3.94 Task 9): the station pin
         # file goes, and the operator catalog keeps only what differs.
         pins_failed = (_align_station_pins(True)
@@ -17378,6 +17382,15 @@ def cmd_apply(args) -> int:
     )
     dry_run = getattr(args, 'dry_run', False)
     _heading('apply')
+    # radiod's drop-ins and their sbin helpers, for a station installed
+    # before one arrived (the RX888 wait, v3.98).  Starts nothing.
+    if not dry_run:
+        try:
+            for st in _align_radiod_dropins(_RADIOD_DROPIN_SRC_DIR.parent):
+                (_ok if st.outcome == 'installed' else _warn)(
+                    f'radiod drop-ins: {st.outcome} {st.detail}')
+        except Exception as exc:  # best-effort, like the steps below
+            _warn(f'radiod drop-ins: {exc}')
     _netdiag_auto_refresh('apply')
 
     # Tracks whether anything observable was changed by this apply.  Drives
@@ -17917,6 +17930,10 @@ _RADIOD_DROPINS = (
     # sdr-events.jsonl (sigmond-sdr-event; smd doctor's sdr family).
     ('radiod-sdr-event.conf',
      'radiod@.service.d/50-sigmond-sdr-event.conf'),
+    # radiod waits (at most 30 s) for its RX888 before it starts, so a boot
+    # logs no false RX888 loss (AC0G-B4, 2026-12-15; sigmond-rx888-wait).
+    ('radiod-rx888-wait.conf',
+     'radiod@.service.d/20-sigmond-rx888-wait.conf'),
 )
 
 
@@ -17942,17 +17959,85 @@ _SDR_EVENT_WRITER = Path('/usr/local/sbin/sigmond-sdr-event')
 _SDR_EVENT_DROPIN_SRC = 'radiod-sdr-event.conf'
 
 
-def _sdr_event_writer_ready() -> bool:
-    """True when the writer path resolves to an executable file."""
-    p = Path(_SDR_EVENT_WRITER)
+# The RX888-wait drop-in runs /usr/local/sbin/sigmond-rx888-wait before every
+# radiod start; it too waits for its program.  (Its '-' prefix would only skip
+# a missing program, but a drop-in naming a program that is not there is a
+# fault on its face.)
+_RX888_WAIT_HELPER = Path('/usr/local/sbin/sigmond-rx888-wait')
+_RX888_WAIT_DROPIN_SRC = 'radiod-rx888-wait.conf'
+
+
+def _executable(p) -> bool:
+    p = Path(p)
     return p.is_file() and os.access(p, os.X_OK)
 
 
+def _sdr_event_writer_ready() -> bool:
+    """True when the writer path resolves to an executable file."""
+    return _executable(_SDR_EVENT_WRITER)
+
+
 def _ready_pairs(pairs) -> tuple:
-    """`pairs` without the sdr-event drop-in while its writer is absent."""
-    if _sdr_event_writer_ready():
-        return tuple(pairs)
-    return tuple(p for p in pairs if p[0] != _SDR_EVENT_DROPIN_SRC)
+    """`pairs` without each drop-in whose program is absent: the sdr-event
+    writer, the RX888-wait helper."""
+    held = set()
+    if not _sdr_event_writer_ready():
+        held.add(_SDR_EVENT_DROPIN_SRC)
+    if not _executable(_RX888_WAIT_HELPER):
+        held.add(_RX888_WAIT_DROPIN_SRC)
+    return tuple(p for p in pairs if p[0] not in held)
+
+
+# The bin/ helpers radiod's drop-ins run, as install.sh links them into
+# /usr/local/sbin.  `smd align --apply` and `smd apply` make the same links
+# (_align_radiod_dropins): before v3.98 only install.sh did, so a station
+# installed before a helper arrived never got it.
+_RADIOD_DROPIN_HELPERS = ('sigmond-sdr-event', 'sigmond-rx888-wait')
+
+
+def _align_radiod_dropins(sigmond_repo, *, systemd_dir: Path = Path('/etc/systemd/system'),
+                          sbin_dir: Path = Path('/usr/local/sbin'), run=None) -> list:
+    """Link radiod's drop-in helpers into ``sbin_dir`` and write radiod's
+    drop-ins (_ensure_radiod_dropins) from ``sigmond_repo``.  For a station
+    installed before a drop-in or its helper arrived: install.sh alone did
+    both, and updates never rerun it.
+
+    Writes only what is missing or differs, daemon-reloads once when a
+    drop-in changed, and starts or restarts nothing: radiod reads a new
+    drop-in at its next start.  Nothing at all when ``sigmond_repo`` holds
+    no systemd/ sources (a test's fake checkout).  Returns at most one
+    align_apply.Step, naming what it wrote."""
+    from sigmond import align_apply
+    run = run or _run
+    repo = Path(sigmond_repo)
+    src_dir = repo / 'systemd'
+    if not (src_dir / _RX888_WAIT_DROPIN_SRC).is_file():
+        return []
+    linked, failed = [], []
+    for name in _RADIOD_DROPIN_HELPERS:
+        src = repo / 'bin' / name
+        dest = Path(sbin_dir) / name
+        if not src.is_file():
+            continue
+        try:
+            if dest.is_symlink() and dest.resolve() == src.resolve():
+                continue
+        except OSError:
+            pass
+        r = run(['ln', '-sfn', str(src), str(dest)], sudo=True)
+        if getattr(r, 'returncode', 0) != 0:
+            failed.append(f'{dest}: {(getattr(r, "stderr", "") or "").strip()}')
+        else:
+            linked.append(str(dest))
+    wrote = _ensure_radiod_dropins(systemd_dir=systemd_dir, src_dir=src_dir, run=run)
+    done = linked + wrote
+    if failed:
+        return [align_apply.Step('radiod-dropins', 'failed',
+                                 'could not link ' + '; '.join(failed)
+                                 + (f' (wrote {", ".join(done)})' if done else ''))]
+    if not done:
+        return []
+    return [align_apply.Step('radiod-dropins', 'installed', ', '.join(done))]
 
 
 def _radiod_dropins_missing(*, systemd_dir: Path = Path('/etc/systemd/system'),

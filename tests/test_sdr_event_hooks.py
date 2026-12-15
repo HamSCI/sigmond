@@ -74,6 +74,23 @@ def test_radiod_finding_no_card_just_after_boot_writes_nothing(tmp_path):
     assert "just after boot" in r.stderr
 
 
+def test_radiod_exit_78_at_boot_writes_nothing(tmp_path):
+    # AC0G-B4, 2026-12-15 14:50Z and 15:16Z: radiod found no RX888 yet,
+    # "device setup returned -1", and exited 78 (EX_CONFIG).  No loss.
+    r = run_cli(tmp_path, "radiod-exit", "AC0G-B4", SERVICE_RESULT="exit-code",
+                EXIT_CODE="exited", EXIT_STATUS="78", SIGMOND_UPTIME_S="40")
+    assert r.returncode == 0
+    assert not (tmp_path / "sdr-events.jsonl").exists()
+    assert "just after boot" in r.stderr
+
+
+def test_radiod_exit_78_past_the_boot_grace_is_a_loss(tmp_path):
+    r = run_cli(tmp_path, "radiod-exit", "AC0G-B4", SERVICE_RESULT="exit-code",
+                EXIT_CODE="exited", EXIT_STATUS="78", SIGMOND_UPTIME_S="400")
+    assert r.returncode == 0
+    assert len(lines(tmp_path / "sdr-events.jsonl")) == 1
+
+
 def test_radiod_finding_no_card_past_the_boot_grace_is_a_loss(tmp_path):
     r = run_cli(tmp_path, "radiod-exit", "k3lr", SERVICE_RESULT="exit-code",
                 EXIT_CODE="exited", EXIT_STATUS="66", SIGMOND_UPTIME_S="181")

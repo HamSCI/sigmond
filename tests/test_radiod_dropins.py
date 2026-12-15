@@ -47,6 +47,7 @@ _DROPIN_RELPATHS = [
     'sigmond-radiod-park@.timer',
     'sigmond-radiod-consumers@.service',
     'radiod@.service.d/50-sigmond-sdr-event.conf',
+    'radiod@.service.d/20-sigmond-rx888-wait.conf',
 ]
 
 
@@ -113,6 +114,10 @@ class RadiodDropinsWriterTests(unittest.TestCase):
         patcher = mock.patch.object(smd, '_SDR_EVENT_WRITER', writer)
         patcher.start()
         self.addCleanup(patcher.stop)
+        # So does the RX888-wait drop-in, once its helper exists.
+        patcher = mock.patch.object(smd, '_RX888_WAIT_HELPER', writer)
+        patcher.start()
+        self.addCleanup(patcher.stop)
         self.src_names = [
             'radiod-restart-forever.conf',
             'radiod-park.conf',
@@ -121,6 +126,7 @@ class RadiodDropinsWriterTests(unittest.TestCase):
             'sigmond-radiod-park@.timer',
             'sigmond-radiod-consumers@.service',
             'radiod-sdr-event.conf',
+            'radiod-rx888-wait.conf',
         ]
         for i, name in enumerate(self.src_names):
             (self.src_dir / name).write_bytes(f'content-{i}\n'.encode())
@@ -243,6 +249,10 @@ class RadiodDropinsMissingTests(unittest.TestCase):
         patcher = mock.patch.object(smd, '_SDR_EVENT_WRITER', writer)
         patcher.start()
         self.addCleanup(patcher.stop)
+        # So does the RX888-wait drop-in, once its helper exists.
+        patcher = mock.patch.object(smd, '_RX888_WAIT_HELPER', writer)
+        patcher.start()
+        self.addCleanup(patcher.stop)
         self.src_names = [
             'radiod-restart-forever.conf',
             'radiod-park.conf',
@@ -251,6 +261,7 @@ class RadiodDropinsMissingTests(unittest.TestCase):
             'sigmond-radiod-park@.timer',
             'sigmond-radiod-consumers@.service',
             'radiod-sdr-event.conf',
+            'radiod-rx888-wait.conf',
         ]
         for i, name in enumerate(self.src_names):
             (self.src_dir / name).write_bytes(f'content-{i}\n'.encode())

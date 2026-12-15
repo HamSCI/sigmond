@@ -14,7 +14,7 @@ runs it after every exit, so it exits 0 whatever happens and says what went
 wrong in one line.  Only an unknown kind exits 2, since only a person types
 one.  A radiod exit counts only when systemd's $SERVICE_RESULT says radiod
 died on its own; a stop someone asked for writes nothing, and neither does
-radiod finding no card in the first minutes after boot (the firmware-load
+radiod finding no card (exit 66 or 78) in the first minutes after boot (the firmware-load
 race, sdr_events.BOOT_GRACE_S).
 
 SIGMOND_SDR_EVENTS, when set, names another file and sends the one line to

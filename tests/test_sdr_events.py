@@ -346,7 +346,10 @@ def test_which_radiod_exits_count_as_a_loss(result, loss):
 
 @pytest.mark.parametrize("status,uptime,race", [
     ("66", 5.0, True), ("66", ev.BOOT_GRACE_S - 1, True), ("66", ev.BOOT_GRACE_S, False),
-    ("66", None, False), ("1", 5.0, False), ("ABRT", 5.0, False), ("", 5.0, False)])
+    ("66", None, False), ("1", 5.0, False), ("ABRT", 5.0, False), ("", 5.0, False),
+    # AC0G-B4, 2026-12-15: radiod's setup_hardware fails with no card and
+    # radio.c exits EX_CONFIG (78), not 66.
+    ("78", 5.0, True), ("78", ev.BOOT_GRACE_S, False), ("78", None, False)])
 def test_only_no_card_just_after_boot_is_the_boot_race(status, uptime, race):
     assert ev.radiod_exit_is_boot_race(status, uptime) is race
 

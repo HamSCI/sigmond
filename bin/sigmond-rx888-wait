@@ -1,0 +1,49 @@
+#!/usr/bin/env python3
+"""sigmond-rx888-wait -- hold radiod back until its RX888 is on the bus.
+
+    sigmond-rx888-wait <instance> [--timeout SECONDS]
+
+radiod's drop-in 20-sigmond-rx888-wait.conf runs it as ExecStartPre.  It
+waits up to 30 s (sigmond.rx888_wait.DEFAULT_TIMEOUT_S) for the RX888 the
+instance's /etc/radio/radiod@<instance>.conf names, returns at once for an
+instance with another front end, and lets radiod start anyway on a timeout.
+It exits 0 on every path, so it can never fail radiod.
+
+SIGMOND_RX888_WAIT_CONF_DIR and SIGMOND_RX888_WAIT_USB_ROOT, when set, name
+another config directory and sysfs USB tree; the tests use them.
+"""
+from __future__ import annotations
+
+import os
+import sys
+from pathlib import Path
+
+
+def main(argv=None) -> int:
+    argv = list(sys.argv[1:] if argv is None else argv)
+    try:
+        sys.path.insert(0, os.path.join(
+            os.path.dirname(os.path.realpath(__file__)), "..", "lib"))
+        from sigmond import rx888_wait as w
+        timeout = w.DEFAULT_TIMEOUT_S
+        if "--timeout" in argv:
+            i = argv.index("--timeout")
+            timeout = float(argv[i + 1])
+            del argv[i:i + 2]
+        if len(argv) != 1:
+            print("usage: sigmond-rx888-wait <instance> [--timeout SECONDS]",
+                  file=sys.stderr)
+            return 0
+        conf_dir = Path(os.environ.get("SIGMOND_RX888_WAIT_CONF_DIR") or w.CONF_DIR)
+        usb_root = Path(os.environ.get("SIGMOND_RX888_WAIT_USB_ROOT") or w.USB_ROOT)
+        return w.wait_for_rx888(argv[0], conf_dir=conf_dir, usb_root=usb_root,
+                                timeout=timeout,
+                                say=lambda m: print(m, flush=True))
+    except Exception as exc:  # noqa: BLE001 -- never fail radiod
+        print(f"sigmond-rx888-wait: {exc.__class__.__name__}: {exc}; "
+              "starting radiod without waiting", flush=True)
+        return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
