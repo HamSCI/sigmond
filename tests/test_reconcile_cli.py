@@ -312,6 +312,41 @@ def test_wizard_renames_the_radiod_then_reconciles_before_site_timing():
     assert 'gexec_unit 300 reconcile' in b
 
 
+def _run_relocation_block(tmp_path, *, radiod, follow_rc=0):
+    """Run the wizard's block with the VM stubbed; return what it sent."""
+    log = tmp_path / 'sent'
+    script = f"""
+LOG=/dev/null; OLD_VM_HOST=OLD-HOST
+say() {{ :; }}
+gexec() {{ echo "$2" >> "{log}"; case "$2" in "ls /etc/radio/"*) return {0 if radiod else 2} ;; esac; }}
+gexec_unit() {{ echo "$3" >> "{log}"; case "$2" in radiod-follow-host) return {follow_rc} ;; esac; }}
+{_relocation_block()}
+"""
+    subprocess.run(['bash', '-c', script], check=True)
+    return log.read_text()
+
+
+def test_wizard_reconciles_identity_on_a_station_with_no_radiod(tmp_path):
+    # v3.98 candidate 2: a fresh install with no RX888 has no radiod conf, and
+    # mag-recorder kept <YOUR_CALL> because reconcile sat behind that check.
+    sent = _run_relocation_block(tmp_path, radiod=False)
+    assert 'smd config reconcile --apply' in sent
+    assert 'follow-host --from' not in sent
+    assert 'sigmond-site-timing' not in sent
+
+
+def test_wizard_with_a_radiod_renames_reconciles_then_times(tmp_path):
+    sent = _run_relocation_block(tmp_path, radiod=True)
+    assert (sent.index('follow-host --from') < sent.index('reconcile --apply')
+            < sent.index('sigmond-site-timing'))
+
+
+def test_wizard_failed_rename_sends_no_reconcile(tmp_path):
+    sent = _run_relocation_block(tmp_path, radiod=True, follow_rc=1)
+    assert 'reconcile --apply' not in sent
+    assert 'sigmond-site-timing' in sent
+
+
 def test_wizard_no_longer_seds_mag_recorder_identity():
     # reconcile fills mag-recorder's callsign and grid from the station.
     assert '<YOUR_CALL>' not in WIZ and '<YOUR_GRID>' not in WIZ

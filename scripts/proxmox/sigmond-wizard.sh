@@ -4677,7 +4677,14 @@ gexec 60 "echo $(echo "$LOCINST" | base64 -w0) | base64 -d > /tmp/sig-locchk-ins
 # deployment site), rerun the site wiring so identity flows into
 # hf-timestd/[station], the metrology channel envs, and mag-recorder, and
 # bounce the recorders so uploads carry the new grid immediately.
+#
+# The client identity step in the middle runs on EVERY install, radiod or not:
+# a station set up before its RX888 arrives has no radiod conf, and it is the
+# only step that fills mag-recorder's callsign and grid (v3.98 candidate 2).
+IDENTITY_OK=1
+HAVE_RADIOD=""
 if gexec 15 "ls /etc/radio/radiod@*.conf >/dev/null 2>&1"; then
+    HAVE_RADIOD=1
     say "existing station detected — re-applying site wiring (relocation-safe)"
     # A radiod named for the VM's old host name takes the new one
     # (smd admin radiod rename, which also rewrites the client configs that
@@ -4690,7 +4697,6 @@ if gexec 15 "ls /etc/radio/radiod@*.conf >/dev/null 2>&1"; then
     # A failed rename can leave radiod and its clients stopped, and a
     # reconcile after it could point the clients back at the old name; so
     # the identity steps stop there, say so, and the rest of the wizard goes on.
-    IDENTITY_OK=1
     if [ -n "$OLD_VM_HOST" ] && gexec_unit 30 radiod-follow-probe "smd admin radiod follow-host --help >/dev/null 2>&1"; then
         if ! gexec_unit 600 radiod-follow-host "smd admin radiod follow-host --from $OLD_VM_HOST --yes"; then
             IDENTITY_OK=0
@@ -4700,12 +4706,14 @@ if gexec 15 "ls /etc/radio/radiod@*.conf >/dev/null 2>&1"; then
             say "       rename as it says; then: smd config reconcile --retired-radiod $OLD_VM_HOST"
         fi
     fi
-    if [ "$IDENTITY_OK" = 1 ] && gexec_unit 30 reconcile-probe "smd config reconcile --help >/dev/null 2>&1"; then
-        gexec_unit 300 reconcile "smd config reconcile --apply" \
-            || say "WARN: some client configs still disagree with the station identity — see $LOG; check in the VM: smd config reconcile"
-    elif [ "$IDENTITY_OK" = 1 ]; then
-        say "WARN: this VM's smd predates 'smd config reconcile'; client configs keep the identity they were set up with until it is updated"
-    fi
+fi
+if [ "$IDENTITY_OK" = 1 ] && gexec_unit 30 reconcile-probe "smd config reconcile --help >/dev/null 2>&1"; then
+    gexec_unit 300 reconcile "smd config reconcile --apply" \
+        || say "WARN: some client configs still disagree with the station identity — see $LOG; check in the VM: smd config reconcile"
+elif [ "$IDENTITY_OK" = 1 ]; then
+    say "WARN: this VM's smd predates 'smd config reconcile'; client configs keep the identity they were set up with until it is updated"
+fi
+if [ -n "$HAVE_RADIOD" ]; then
     gexec 300 "[ -x /usr/local/sbin/sigmond-site-timing ] && /usr/local/sbin/sigmond-site-timing; true" \
         || say "WARN: site wiring rerun failed — check journal -t sigmond-site-timing in the VM"
     gexec 60 "systemctl try-restart 'wspr-recorder@*' 'psk-recorder@*' 'meteor-scatter@*' 2>/dev/null; true"
