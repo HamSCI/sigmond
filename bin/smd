@@ -7103,7 +7103,11 @@ _PRELOAD_MODULES = {
                          'sigmond.sources',
                          # site_profile's locally_managed name check reads
                          # the checkouts on disk
-                         'sigmond.installer', 'sigmond.lan_order'),
+                         'sigmond.installer', 'sigmond.lan_order',
+                         # coordination.write_host_identity's grid check
+                         # reaches client_identity, which writes via
+                         # safe_write
+                         'sigmond.client_identity', 'sigmond.safe_write'),
     'update': ('sigmond.radiod_confs', 'sigmond.cpu', 'sigmond.doctor', 'sigmond.wisdom', 'sigmond.update',
                'sigmond.build_preflight',
                'sigmond.catalog', 'sigmond.discover', 'sigmond.provenance',
@@ -7123,6 +7127,8 @@ _PRELOAD_MODULES = {
                # _native_rebuilds_due and _rebuild_component's wrapper build
                'sigmond.jt9_decode'),
     'align': ('sigmond.radiod_confs', 'sigmond.align', 'sigmond.service_events',
+              # coordination.write_host_identity's grid check
+              'sigmond.client_identity',
               # _align_units_started_at's systemd 249 fallback
               'sigmond.systemd_ts', 'sigmond.align_apply', 'sigmond.align_live',
               'sigmond.build_preflight',
@@ -11589,6 +11595,28 @@ def _align_accept(args) -> int:
     return 0
 
 
+def _align_identity_lines() -> list:
+    """The dry run's client-identity section: clients whose copy of the
+    station identity drifted, and placeholders.  Read-only, and it leaves
+    align's exit code alone: identity is not release alignment."""
+    from sigmond import client_identity
+    from sigmond.commands import reconcile
+    try:
+        d = client_identity.drift(root=reconcile.ROOT)
+    except Exception as exc:                               # noqa: BLE001
+        return [f'  client identity: not checked ({exc})']
+    if d.clean:
+        tail = (f' ({len(d.unreadable)} file(s) unreadable as this user)'
+                if d.unreadable else '')
+        return ['  client identity: every client agrees with the station' + tail]
+    out = ['  client identity: differs from the station (align changes none '
+           'of it; see smd config reconcile, fix with --apply):']
+    out += [f'    {i}' for i in d.items]
+    out += [f'    placeholder: {p}' for p in d.placeholders]
+    out += [f'    note: {n}' for n in d.station_notes + d.notes]
+    return out
+
+
 def cmd_align(args) -> int:
     """`smd align` — how far this station sits from the latest blessed release.
 
@@ -11788,6 +11816,8 @@ def cmd_align(args) -> int:
     print('  image-carried files:')
     for f in files:
         print(f"    {f['path']:<40} {f['note'] or f['status']}")
+    for line in _align_identity_lines():
+        print(line)
     moving = [it.component for it in plan
               if it.status in ('move', 'missing') and it.component not in ahead_components
               and it.component not in skip_missing] + sorted(
@@ -34987,6 +35017,22 @@ def _build_parser() -> argparse.ArgumentParser:
         '--yes', action='store_true',
         help='skip the confirmation prompt (for scripts)')
 
+    p_r_follow = radiod_sub.add_parser(
+        'follow-host',
+        help='rename the radiods named for an old host name after this host '
+             '(radiod@<old> -> radiod@<host>, radiod@<old>-<suffix> -> '
+             'radiod@<host>-<suffix>) through `admin radiod rename`, then '
+             '`smd config reconcile --apply`')
+    p_r_follow.add_argument('--from', dest='from_name', required=True,
+                            metavar='OLD', help='the host name the radiods '
+                            'carry now, e.g. W3USR-004')
+    p_r_follow.add_argument('--to', dest='to_name', default=None, metavar='NEW',
+                            help="the new name (default: this host's short name)")
+    p_r_follow.add_argument('--dry-run', action='store_true',
+                            help='print each rename plan; change nothing')
+    p_r_follow.add_argument('--yes', action='store_true',
+                            help='skip the confirmation prompts (for scripts)')
+
     p_r_describe = radiod_sub.add_parser(
         'describe',
         help="set a radiod instance's [global] description (restarts it "
@@ -36179,6 +36225,21 @@ def _build_parser() -> argparse.ArgumentParser:
     p.add_argument('--dry-run', action='store_true',
                    help='print the rendered env file to stdout, do not write')
 
+    p = config_sub.add_parser('reconcile',
+                              help="bring each client's copy of the station "
+                                   'identity (callsign, reporter id, grid, '
+                                   'position, radiod name) in step with '
+                                   'site-profile.toml and coordination.toml; '
+                                   'dry run unless --apply')
+    p.add_argument('--apply', action='store_true',
+                   help='rewrite the differing keys in place (a backup goes '
+                        'to /var/lib/sigmond/reconcile-backup/<UTC>/) and '
+                        'try-restart the clients whose files changed')
+    p.add_argument('--no-restart', action='store_true', dest='no_restart',
+                   help='with --apply: write, restart nothing')
+    p.add_argument('--component', action='append', metavar='CLIENT',
+                   help='only this client (repeatable)')
+
     p = config_sub.add_parser('uploads',
                               help='site-level OUTBOUND-UPLOADS POLICY: status | disable '
                                    '[--reason ..] | enable (heartbeat is never subject to it)')
@@ -37262,6 +37323,14 @@ def main() -> int:
             if not getattr(args, 'dry_run', False) and _need_root('config refresh'):
                 return 1
             return cmd_config_refresh(args)
+        if sub_cmd == 'reconcile':
+            # The writes need root, and so does a dry run that meets a client
+            # config only its service account can read.
+            from sigmond.commands import reconcile as _reconcile
+            if (_reconcile.needs_root(bool(getattr(args, 'apply', False)))
+                    and _need_root('config reconcile')):
+                return 1
+            return _reconcile.cmd_config_reconcile(args)
         if sub_cmd == 'profile-install':
             if _need_root('config profile-install'):
                 return 1
@@ -37406,6 +37475,11 @@ def main() -> int:
             if not args.dry_run and _need_root('admin radiod publish'):
                 return 1
             return cmd_radiod_publish(args)
+        if rc == 'follow-host':
+            if not args.dry_run and _need_root('admin radiod follow-host'):
+                return 1
+            from sigmond.commands import radiod_rename as _rr
+            return _rr.cmd_radiod_follow_host(args)
         if rc in ('rename', 'describe'):
             if not args.dry_run and _need_root(f'admin radiod {rc}'):
                 return 1

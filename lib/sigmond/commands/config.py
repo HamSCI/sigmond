@@ -366,6 +366,16 @@ def cmd_config_identity(args) -> int:
         new_grid = arg_grid if arg_grid is not None else coord.host.grid
         new_lat  = float(arg_lat) if arg_lat is not None else coord.host.lat
         new_lon  = float(arg_lon) if arg_lon is not None else coord.host.lon
+        if (arg_grid and arg_lat is None and arg_lon is None
+                and (new_lat or new_lon)):
+            # Coordinates from an earlier site would contradict the new grid.
+            from ..client_identity import grid_bounds, in_grid
+            try:
+                grid_bounds(new_grid)
+                if not in_grid(new_lat, new_lon, new_grid):
+                    new_lat = new_lon = 0.0
+            except ValueError:
+                pass
 
     if not new_call:
         err('callsign cannot be empty (pass --call CALL or fill in the prompt)')
@@ -410,6 +420,9 @@ def cmd_config_identity(args) -> int:
 
     print()
     info(f'operator: {coord.host.call} / {coord.host.grid}')
+    # Each client's own copy of the call, grid and position follows.
+    from . import reconcile
+    reconcile.reconcile_after_change(restart=False, why='config identity')
     info('clients pick up the new values on next service start or reload.')
     return 0
 
@@ -561,6 +574,11 @@ def cmd_config_location(args) -> int:
         return 0
 
     print()
+    # Each client's own copy of the grid and position follows the fix; with
+    # --restart the clients whose files changed restart too.
+    from . import reconcile
+    reconcile.reconcile_after_change(restart=bool(getattr(args, 'restart', False)),
+                                     why='config location')
     if getattr(args, 'restart', False):
         return _restart_location_consumers()
     info('clients pick up the GPS grid on next service restart. To apply now:')

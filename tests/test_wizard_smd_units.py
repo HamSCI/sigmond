@@ -2,7 +2,7 @@
 
 sigmond caps qemu-guest-agent.service at MemoryMax=128M, and the cap covers
 every process a request starts.  One smd needs about 55 MB; two pass the cap.
-So the wizard's five smd requests go through gexec_unit, which wraps each in
+So every smd request the wizard sends goes through gexec_unit, which wraps each in
 `systemd-run --wait --pipe`: the command runs outside the agent's cgroup, its
 output still comes back through the request, and its exit still decides.
 
@@ -24,6 +24,12 @@ FIVE = [
     ("600", "personalize", "smd admin personalize --reset-identity --yes"),
     ("600", "render", "smd config render"),
     ("90", "psws-verify", "smd psws verify"),
+    # A re-run on an existing station: the radiod follows the new host name,
+    # then the clients' identity follows the station (2026-12-15).
+    ("30", "radiod-follow-probe", "smd admin radiod follow-host --help >/dev/null 2>&1"),
+    ("600", "radiod-follow-host", "smd admin radiod follow-host --from $OLD_VM_HOST --yes"),
+    ("30", "reconcile-probe", "smd config reconcile --help >/dev/null 2>&1"),
+    ("300", "reconcile", "smd config reconcile --apply"),
 ]
 
 
@@ -80,10 +86,10 @@ def test_the_request_stays_ascii(tmp_path):
         assert all(b < 0x80 for b in c), c
 
 
-def test_each_of_the_five_smd_requests_goes_through_gexec_unit():
+def test_each_smd_request_goes_through_gexec_unit():
     for t, name, cmd in FIVE:
         assert f'gexec_unit {t} {name} "{cmd}"' in TEXT, name
-    assert len(re.findall(r"\bgexec_unit\s+\d+\s", TEXT)) == 5
+    assert len(re.findall(r"\bgexec_unit\s+\d+\s", TEXT)) == len(FIVE)
 
 
 SENT = re.compile(r'\b(?:gexec|guest_out)\s+\d+\s+(?:"((?:[^"\\]|\\[\s\S])*)"|\'([^\']*)\')')

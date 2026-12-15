@@ -1,7 +1,8 @@
 """`smd config init|edit <client>` — invoke a client's configuration
 interview as defined in CONTRACT-v0.5 §14.
 
-Sigmond never writes inside a client's config files.  These verbs just
+Sigmond writes inside a client's config files only the identity keys the
+client declares (CLIENT-CONTRACT §14.7, `smd config reconcile`).  These verbs just
 shell out to the entry points the client advertises in its
 `deploy.toml [contract.config]` block, with a stable env var bag built
 from coordination.toml + environment.toml + each installed client's

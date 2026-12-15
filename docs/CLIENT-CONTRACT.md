@@ -1600,7 +1600,8 @@ internally — only what it exposes at the boundary.
 Each client owns its config schema and its config UX (a wizard, an
 interactive editor, a templated TOML — whatever the client author
 prefers).  Sigmond does not write inside a client's config files
-(reaffirming §1).  But sigmond **does** know about values that span
+(reaffirming §1), with one exception: the identity keys a client declares
+under §14.7.  But sigmond **does** know about values that span
 clients — the operator's callsign and grid square, which radiod a
 client should bind to, whether an `hf-timestd` instance is present
 that other clients can reference for timing — and it should offer
@@ -1808,6 +1809,75 @@ default in `config init` and the operator may override
 interactively.  The contract's job is to surface the env bag
 (`SIGMOND_RADIOD_COUNT`, `SIGMOND_RADIOD_INDEX`, `STATION_CALL`)
 so clients have what they need to compose a sensible default.
+
+#### 14.7 Identity keys (`[[contract.identity]]`)
+
+`config init` copies the station identity into a client's config once.
+When the station moves, or its operator runs the wizard again, the copies
+go stale.  N0AX-S showed the cost on 2026-12-14: six client configs kept
+the Scranton callsign and grid after the move to Steelville, and wd30 took
+about 1.25 million spots under the old grid.
+
+A client therefore names the keys that hold identity, and sigmond keeps
+them in step.  Each `[[contract.identity]]` block names one file:
+
+```toml
+[[contract.identity]]
+file    = "/etc/psk-recorder/{instance}.toml"   # {instance}: the instance key
+scope   = "instance"            # "station" (default) or "instance"
+format  = "toml"                # "toml" (default) or "env"
+restart = ["psk-recorder@{instance}.service"]   # optional
+[contract.identity.keys]
+"station.callsign"    = "reporter_id"
+"station.grid_square" = "grid"
+"radiod[*].status"    = "radiod_status"
+"station.station_id"  = { role = "reporter_id", fill = "placeholder" }
+```
+
+A key path names a TOML table and key; `name[*]` walks each element of an
+array of tables, `name[0]` one element.  An env file names the variable.
+Six roles exist:
+
+| role | value sigmond writes |
+|---|---|
+| `call` | the station callsign (`N0AX`) |
+| `reporter_id` | an instance file: that instance's own reporter id; a station file: the station's (`N0AX/S`) |
+| `grid` | the station grid, six characters at most (`EM47jw`) |
+| `lat`, `lon` | the station position, decimal degrees |
+| `radiod_status` | the status name of the radiod the instance reads (the station's sole radiod for a station file) |
+
+`fill = "placeholder"` lets sigmond fill the key only while it holds a
+template placeholder; the operator's own value stays.  Without `restart`,
+sigmond restarts the units `[systemd]` declares.  An empty list restarts
+nothing.
+
+`smd config reconcile` shows the difference as a diff and changes nothing.
+With `--apply` it backs each file up under
+`/var/lib/sigmond/reconcile-backup/<UTC>/`, rewrites the keys in place and
+keeps every comment and the layout.  Then it runs `systemctl try-restart`
+on the units of the files it changed.  `smd admin validate` and `smd align`
+report the same drift and change nothing.  Four events run the apply: the
+wizard on an existing station, `smd config location`, `smd config
+identity`, and `sigmond-location-check` when the GPSDO shows a move.
+
+Sigmond holds to these rules:
+
+- It rewrites keys and never adds one.  A key in a shape no line edit can
+  reach (a dotted key, an inline table, a multi-line string) gets reported.
+- Each instance file carries its own instance's reporter id, never the
+  station's; receivers never merge.  An instance whose reporter id belongs
+  to no receiver of this station keeps its file as it stands, and reconcile
+  reports it.
+- It leaves a radiod name that the station declares alone, even where it
+  differs from the expected one.  Only a placeholder, or a name the station
+  no longer declares, changes.
+- The GPSDO position wins when one stands recorded.  Otherwise the typed
+  grid sets the location.  Sigmond never trades a precise position for a
+  grid centre: a client position inside the station's grid stays.
+
+Sigmond carries the same declarations for the suite's clients in
+`lib/sigmond/client_identity.py` (`FALLBACK`), for checkouts that predate
+the block.  A client's own declaration takes precedence.
 
 ### 15. Radiod channel contributions (v0.5)
 

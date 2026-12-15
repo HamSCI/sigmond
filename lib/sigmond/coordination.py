@@ -559,7 +559,22 @@ def write_host_identity(call: str = '', grid: str = '', *,
     """
     cur = load_coordination(path).host
     call = call or cur.call
+    new_grid = bool(grid)
     grid = grid or cur.grid
+    if new_grid and not (lat or lon) and (cur.lat or cur.lon):
+        # Coordinates kept from an earlier site would contradict the new
+        # grid (and ride STATION_LAT/LON to every client): N0AX-S kept
+        # Scranton's after the move to EM47jw, 2026-12-14.  Inside the grid
+        # they are a more precise position than the grid: they stay.
+        from .client_identity import grid_bounds, in_grid
+        try:
+            grid_bounds(grid)
+            stale = not in_grid(cur.lat, cur.lon, grid)
+        except ValueError:
+            stale = False
+        if stale:
+            cur.lat = cur.lon = 0.0
+            cur.location_source = ''
     lat = lat or cur.lat
     lon = lon or cur.lon
     location_source = location_source or cur.location_source

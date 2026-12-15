@@ -1470,6 +1470,44 @@ def rule_client_outside_topology(view: SystemView) -> RuleResult:
         + "; then smd admin uploader manifest --write", stray)
 
 
+#: Re-rooted by tests.
+IDENTITY_ROOT = Path("/")
+
+
+def rule_client_identity(view: SystemView) -> RuleResult:
+    """Runtime: every client's copy of the station identity (callsign,
+    reporter id, grid, position, radiod name) agrees with site-profile.toml
+    and coordination.toml, and no template placeholder stands.  Read-only;
+    `smd config reconcile` shows the diff and `--apply` fixes it.  N0AX-S,
+    2026-12-14: six client configs kept the Scranton identity after the
+    station moved, and wd30 took ~1.25M spots under the old grid."""
+    rid = "client-identity"
+    try:
+        from . import client_identity
+        d = client_identity.drift(root=IDENTITY_ROOT)
+    except Exception as exc:                               # noqa: BLE001
+        return RuleResult(rid, "pass", f"skipped ({exc})", [])
+    tail = (f"; {len(d.unreadable)} declared file(s) unreadable as this user"
+            if d.unreadable else "")
+    if d.clean:
+        return RuleResult(rid, "pass",
+                          "client configs agree with the station identity" + tail, [])
+    parts = []
+    if d.files_out_of_step:
+        parts.append(f"{d.files_out_of_step} client file(s) disagree with the "
+                     f"station: " + "; ".join(d.items[:4])
+                     + (" ..." if len(d.items) > 4 else ""))
+    if d.placeholders:
+        parts.append("placeholders: " + "; ".join(d.placeholders[:4])
+                     + (" ..." if len(d.placeholders) > 4 else ""))
+    parts += d.station_notes + d.notes[:4]
+    affected = sorted({i.split(" ", 1)[0] for i in d.items + d.notes})
+    return RuleResult(rid, "warn",
+                      ".  ".join(parts) + tail
+                      + ".  See: smd config reconcile (dry run); "
+                        "fix: smd config reconcile --apply", affected)
+
+
 ALL_RULES = [
     rule_radiod_resolution,
     rule_radiod_status_configured,
@@ -1498,6 +1536,7 @@ ALL_RUNTIME_RULES = [
     rule_upload_credentials,
     rule_uploader_inprocess_drift,
     rule_client_outside_topology,
+    rule_client_identity,
 ]
 
 

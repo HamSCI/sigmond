@@ -468,3 +468,75 @@ def cmd_radiod_describe(args) -> int:
     print(f'radiod@{inst}: description set'
           + ('; restarted.' if active else '; not running, left stopped.'))
     return 0
+
+
+# ---------------------------------------------------------------- follow-host
+
+def follow_host_pairs(old: str, new: str, *, root: Path = None) -> list:
+    """[(radiod id now, radiod id after)] for the radiods named for host
+    ``old``: ``radiod@<old>.conf`` becomes ``<new>``, and a type-suffixed
+    ``radiod@<old>-<suffix>.conf`` (several SDRs on one host) becomes
+    ``<new>-<suffix>``.  Matching ignores case, as host names do.  A pair
+    whose new name is already taken is left out; the rename would refuse."""
+    root = ROOT if root is None else Path(root)
+    old, new = (old or '').strip(), (new or '').strip()
+    if not old or not new or old.lower() == new.lower():
+        return []
+    radio = root / 'etc/radio'
+    ids = sorted(p.name[len('radiod@'):-len('.conf')]
+                 for p in radio.glob('radiod@*.conf') if p.is_file())
+    taken = {i.lower() for i in ids}
+    out = []
+    for i in ids:
+        if i.lower() == old.lower():
+            after = new
+        elif i.lower().startswith(old.lower() + '-'):
+            after = new + i[len(old):]
+        else:
+            continue
+        if after.lower() in taken or not planner.valid_id(after):
+            continue
+        out.append((i, after))
+    return out
+
+
+def run_smd(argv) -> int:
+    """Run smd itself (the rename carries bin/smd's ka9q-web wiring)."""
+    import sys
+    smd = shutil.which('smd') or sys.argv[0]
+    return subprocess.run([smd, *argv], check=False).returncode
+
+
+def cmd_radiod_follow_host(args) -> int:
+    """`smd admin radiod follow-host --from OLD [--to NEW]`: rename the
+    radiods a pre-loaded image named for its old host after this host
+    (W3USR-004 -> N0AX-S, 2026-12), through `smd admin radiod rename`, then
+    bring the clients' identity and radiod references in step (`smd config
+    reconcile --apply`).  NEW defaults to this host's short name."""
+    import socket
+    old = args.from_name
+    new = getattr(args, 'to_name', None) or socket.gethostname().split('.')[0]
+    pairs = follow_host_pairs(old, new)
+    if not pairs:
+        print(f'no radiod named for {old} to rename after {new}; '
+              f'nothing to do')
+    rc = 0
+    for a, b in pairs:
+        print(f'radiod@{a} -> radiod@{b}')
+        argv = ['admin', 'radiod', 'rename', a, b]
+        if args.dry_run:
+            argv.append('--dry-run')
+        elif getattr(args, 'yes', False):
+            argv.append('--yes')
+        r = run_smd(argv)
+        if r != 0:
+            err(f'rename radiod@{a} -> radiod@{b} exited {r}')
+            rc = rc or r
+    if args.dry_run:
+        if pairs:
+            print('dry run: then `smd config reconcile --apply` would bring '
+                  'the clients in step')
+        return rc
+    from sigmond.commands import reconcile
+    r = reconcile.reconcile_after_change(restart=True, why='radiod follow-host')
+    return rc or r

@@ -450,6 +450,7 @@ class TestRuleCpuIsolationRuntime(unittest.TestCase):
                 "rule_upload_credentials",
                 "rule_uploader_inprocess_drift",
                 "rule_client_outside_topology",
+                "rule_client_identity",
             ],
         )
 

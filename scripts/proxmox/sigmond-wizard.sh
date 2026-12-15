@@ -4447,6 +4447,10 @@ fi
 gexec 15 "mkdir -p /etc/sigmond && echo $STATION_ROLE > /etc/sigmond/station-role" \
     || say "WARN: could not record the station role ($STATION_ROLE) in the VM"
 
+# The VM's host name before personalize renames it.  A pre-loaded image named
+# its radiod after that host (radiod@W3USR-004 on what became N0AX-S,
+# 2026-12); the relocation block below renames the radiod to follow.
+OLD_VM_HOST=$(guest_out 15 "hostname -s 2>/dev/null" | tr -cd 'A-Za-z0-9._-')
 say "personalizing VM (new machine-id, SSH host keys, hostname)..."
 gexec_unit 600 personalize "smd admin personalize --reset-identity --yes" \
     || { say "ERROR: personalize failed — see $LOG"; exit 1; }
@@ -4496,14 +4500,15 @@ ntp_apply_both_planes || true
 # the VM timer above: no station opens a direct connection to wd30.
 systemctl disable --now pm-heartbeat.timer 2>/dev/null; true
 
-# mag-recorder identity: render pushes the SITE PSWS station id, but the
-# magnetometer often lives under its OWN portal station, and the config's
-# callsign/grid stay template placeholders (field gap, AC0G-B4 2026-07-30).
-# Fill them here.
+# mag-recorder's PSWS station: render pushes the SITE PSWS station id, but the
+# magnetometer often lives under its OWN portal station (field gap, AC0G-B4
+# 2026-07-30).  Its callsign, grid and position are not set here any more:
+# `smd config reconcile` fills them, with every other client's, from the
+# station identity (see the relocation block below).
 if [ -n "${PSWS_MAG:-}" ]; then
     MAGST="$PSWS_ID"
-    gexec 30 "C=/etc/mag-recorder/mag-recorder-config.toml; [ -f \$C ] && { sed -i -e \"s|^psws_station_id  = .*|psws_station_id  = \\\"$MAGST\\\"|\" -e \"s|^callsign         = \\\"<YOUR_CALL>\\\"|callsign         = \\\"$CALLSIGN\\\"|\" -e \"s|^grid_square      = \\\"<YOUR_GRID>\\\"|grid_square      = \\\"$GRID\\\"|\" \$C; systemctl try-restart mag-recorder 2>/dev/null; }; true" \
-        || say "WARN: could not fill mag-recorder identity"
+    gexec 30 "C=/etc/mag-recorder/mag-recorder-config.toml; [ -f \$C ] && { sed -i -e \"s|^psws_station_id  = .*|psws_station_id  = \\\"$MAGST\\\"|\" \$C; systemctl try-restart mag-recorder 2>/dev/null; }; true" \
+        || say "WARN: could not set the mag-recorder PSWS station"
 fi
 
 # ── FFT wisdom seed + location authority ───────────────────────────────────
@@ -4674,6 +4679,24 @@ gexec 60 "echo $(echo "$LOCINST" | base64 -w0) | base64 -d > /tmp/sig-locchk-ins
 # bounce the recorders so uploads carry the new grid immediately.
 if gexec 15 "ls /etc/radio/radiod@*.conf >/dev/null 2>&1"; then
     say "existing station detected — re-applying site wiring (relocation-safe)"
+    # A radiod named for the VM's old host name takes the new one
+    # (smd admin radiod rename, which also rewrites the client configs that
+    # name it), and then every client's copy of the station identity --
+    # callsign, reporter id, grid, position, radiod name -- follows
+    # site-profile.toml (N0AX-S, 2026-12-14: six client configs kept the
+    # Scranton identity).  Both before site-timing, which reads hf-timestd's
+    # [station] to regenerate the metrology channels.  An older smd in the VM
+    # lacks the verbs; then this skips them.
+    if [ -n "$OLD_VM_HOST" ] && gexec_unit 30 radiod-follow-probe "smd admin radiod follow-host --help >/dev/null 2>&1"; then
+        gexec_unit 600 radiod-follow-host "smd admin radiod follow-host --from $OLD_VM_HOST --yes" \
+            || say "WARN: renaming the radiod after the new host name failed — see $LOG; rerun in the VM: smd admin radiod follow-host --from $OLD_VM_HOST"
+    fi
+    if gexec_unit 30 reconcile-probe "smd config reconcile --help >/dev/null 2>&1"; then
+        gexec_unit 300 reconcile "smd config reconcile --apply" \
+            || say "WARN: some client configs still disagree with the station identity — see $LOG; check in the VM: smd config reconcile"
+    else
+        say "WARN: this VM's smd predates 'smd config reconcile'; client configs keep the identity they were set up with until it is updated"
+    fi
     gexec 300 "[ -x /usr/local/sbin/sigmond-site-timing ] && /usr/local/sbin/sigmond-site-timing; true" \
         || say "WARN: site wiring rerun failed — check journal -t sigmond-site-timing in the VM"
     gexec 60 "systemctl try-restart 'wspr-recorder@*' 'psk-recorder@*' 'meteor-scatter@*' 2>/dev/null; true"
