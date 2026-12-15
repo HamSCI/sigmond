@@ -31,6 +31,18 @@ what has run on real hardware.  A release that no station has yet installed says
   the last measured rate, with an uncertainty U that grows at twice that rate, and says
   "coast".  hf-timestd also falls back to the fleet copy of the IRI indices, and its core
   recorder now stops within its timeout.
+- **Align and apply restore the 64 MiB socket-buffer ceiling** (sigmond).  Older hf-timestd
+  installs wrote `/etc/sysctl.d/99-timestd.conf` at 16 MiB.  It sorts after sigmond's
+  `99-sigmond-multicast.conf`, so it won, and seven stations still capped every UDP receive
+  buffer at 16 MiB (W0WWV: 4.6M receive-buffer errors).  hf-timestd f6872a80 renamed the file
+  `60-timestd.conf`, but only its installer made the move, and updates never rerun it.  Now
+  `smd align --apply` and `smd apply` move the file as that installer does, rewrite sigmond's
+  own file when it differs, run `sysctl --system`, and log rmem_max before and after.  They
+  restart nothing.  The dry run says what it would do.  sigmond's file now also sets
+  rmem_default to 8 MiB.  Without that, ka9q-radio's `98-sockbuf.conf` (5 MiB) won
+  rmem_default once the hf-timestd file moved (AC0G-B4).  Another file that lowers either
+  value after sigmond's draws a warning and stays as it stands.  `smd doctor` reports
+  `rmem-low` or `rmem-default-low` and names the file that wins.
 - **The integrity monitor weighs its rulers and records load** (sigmond).  The radiod-side
   check decides alone only where the FX3 counts; each hour carries per-core busy, steal,
   memory, pressure, UDP receive errors, radiod CPU, channels and clients.
