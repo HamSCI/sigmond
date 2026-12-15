@@ -7125,7 +7125,13 @@ _PRELOAD_MODULES = {
                # site_profile's locally_managed name check
                'sigmond.installer', 'sigmond.lan_order',
                # _native_rebuilds_due and _rebuild_component's wrapper build
-               'sigmond.jt9_decode'),
+               'sigmond.jt9_decode',
+               # site_profile.set_station_keys reaches client_identity, and
+               # its lazy imports
+               'sigmond.client_identity', 'sigmond.coordination',
+               'sigmond.receivers', 'sigmond.bringup', 'sigmond.sources',
+               'sigmond.environment', 'sigmond.paths', 'sigmond.safe_write',
+               'sigmond.station_role'),
     'align': ('sigmond.radiod_confs', 'sigmond.align', 'sigmond.service_events',
               # coordination.write_host_identity's grid check
               'sigmond.client_identity',
@@ -36239,6 +36245,12 @@ def _build_parser() -> argparse.ArgumentParser:
                    help='with --apply: write, restart nothing')
     p.add_argument('--component', action='append', metavar='CLIENT',
                    help='only this client (repeatable)')
+    p.add_argument('--retired-radiod', action='append', metavar='NAME',
+                   dest='retired_radiod',
+                   help='a radiod name (id or status name) a rename retired; '
+                        'clients still naming it move to the radiod they '
+                        'should read (repeatable).  Without it a radiod name '
+                        'changes only from a placeholder')
 
     p = config_sub.add_parser('uploads',
                               help='site-level OUTBOUND-UPLOADS POLICY: status | disable '

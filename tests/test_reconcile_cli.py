@@ -187,7 +187,12 @@ def test_validate_rule_warns_on_drift(tmp_path):
 
 def test_validate_rule_passes_when_in_step(tmp_path):
     root = n0ax_station(tmp_path)
-    ci.apply(ci.plan(root=root), root=root, run=lambda a: 0)
+    ci.apply(ci.plan(root=root, retired_radiods=['W3USR-004']), root=root,
+             run=lambda a: 0)
+    # Scranton's coordinates stay reported until someone gives a position.
+    (root / 'etc/station-web/config.toml').write_text(
+        '[station]\ncallsign = "N0AX"\ngrid_square = "EM47jw"\n'
+        'latitude = 37.94\nlongitude = -91.21\n')
     (root / 'etc/sigmond/coordination.toml').write_text(
         '[host]\ncall = "N0AX"\ngrid = "EM47jw"\n[station]\nreporter_id = "N0AX/S"\n'
         '[radiod."N0AX-S"]\nhost = "localhost"\nstatus_dns = "N0AX-S-status.local"\n'
@@ -243,12 +248,14 @@ def test_follow_host_renames_then_reconciles(tmp_path):
                                  dry_run=False, yes=True)
     with mock.patch.object(rr, 'ROOT', tmp_path), \
             mock.patch.object(rr, 'run_smd', lambda argv: calls.append(argv) or 0), \
+            mock.patch.object(rr, '_record_recorder_restart', lambda *a, **k: None), \
             mock.patch.object(rc_cmd, 'reconcile_after_change',
                               lambda **kw: recon.append(kw) or 0):
         rc, out = _out(lambda: rr.cmd_radiod_follow_host(args))
     assert rc == 0
     assert calls == [['admin', 'radiod', 'rename', 'W3USR-004', 'N0AX-S', '--yes']]
-    assert recon == [{'restart': True, 'why': 'radiod follow-host'}]
+    assert recon == [{'restart': True, 'why': 'radiod follow-host',
+                      'retired_radiods': ['W3USR-004']}]
 
 
 def test_follow_host_dry_run_writes_nothing(tmp_path):
@@ -351,3 +358,130 @@ def test_location_check_reconciles_after_a_move(tmp_path):
 def test_location_check_relabel_does_not_reconcile(tmp_path):
     calls = _check(tmp_path, 10.5)
     assert 'reconcile' not in calls
+
+
+# ================================================================ review fixes
+
+def test_review4_config_identity_writes_the_site_profile_too(tmp_path):
+    import sigmond.commands.config as cfg
+    import sigmond.site_profile as sp
+    prof = tmp_path / 'site-profile.toml'
+    prof.write_text('# kept\n[station]\ncallsign = "W3USR"   # the call\n'
+                    'grid_square = "FN21ej"\nlatitude = 41.39\nlongitude = -75.66\n'
+                    '[reporters]\nreporter_id = "N0AX/S"\n')
+    coord = tmp_path / 'coordination.toml'
+    coord.write_text('[host]\ncall = "W3USR"\ngrid = "FN21ej"\n')
+    seen = []
+    with mock.patch.object(sp, 'SITE_PROFILE_PATH', prof), \
+            mock.patch.object(cfg, 'SITE_PROFILE_PATH', prof), \
+            mock.patch.object(cfg, 'COORDINATION_PATH', coord), \
+            mock.patch.object(cfg, 'COORDINATION_ENV', tmp_path / 'c.env'), \
+            mock.patch('sigmond.coordination.COORDINATION_PATH', coord), \
+            mock.patch.object(cfg, '_identity_lock', contextlib.nullcontext), \
+            mock.patch.object(rc_cmd, 'reconcile_after_change',
+                              lambda **kw: seen.append(sp.load_site_profile(prof)) or 0):
+        rc, _ = _out(lambda: cfg.cmd_config_identity(types.SimpleNamespace(
+            json=False, call='N0AX', grid='EM47jw', lat=None, lon=None)))
+    assert rc == 0
+    st = tomllib.loads(prof.read_text())['station']
+    assert st['callsign'] == 'N0AX' and st['grid_square'] == 'EM47jw'
+    # Scranton's coordinates lie outside EM47jw: gone from both files.
+    assert 'latitude' not in st
+    assert '# the call' in prof.read_text() and prof.read_text().startswith('# kept\n')
+    # The profile agreed before reconcile ran.
+    assert seen[0].call == 'N0AX' and seen[0].grid == 'EM47jw'
+
+
+def test_review4_identity_takes_the_lifecycle_lock():
+    import sigmond.commands.config as cfg
+    import inspect
+    src = inspect.getsource(cfg.cmd_config_identity)
+    assert '_identity_lock()' in src
+
+
+def _follow(tmp_path, rename_rc, recon):
+    from sigmond.commands import radiod_rename as rr
+    _radio(tmp_path, 'W3USR-004')
+    args = types.SimpleNamespace(from_name='W3USR-004', to_name='N0AX-S',
+                                 dry_run=False, yes=True)
+    with mock.patch.object(rr, 'ROOT', tmp_path), \
+            mock.patch.object(rr, 'run_smd', lambda argv: rename_rc), \
+            mock.patch.object(rr, '_record_recorder_restart', lambda *a, **k: None), \
+            mock.patch.object(rc_cmd, 'reconcile_after_change',
+                              lambda **kw: recon.append(kw) or 0):
+        return _out(lambda: rr.cmd_radiod_follow_host(args))
+
+
+def test_review5_a_failed_rename_skips_reconcile_and_says_what_stopped(tmp_path):
+    recon = []
+    rc, out = _follow(tmp_path, 4, recon)
+    assert rc != 0 and recon == []
+    assert 'radiod@W3USR-004' in out and 'stopped' in out
+    assert 'smd config reconcile' in out      # how to finish
+
+
+def test_review5_a_refused_rename_changes_nothing(tmp_path):
+    recon = []
+    rc, out = _follow(tmp_path, 1, recon)
+    assert rc != 0 and recon == []
+    assert 'nothing changed' in out
+
+
+def test_review5_a_good_rename_reconciles_with_the_retired_name(tmp_path):
+    recon = []
+    rc, out = _follow(tmp_path, 0, recon)
+    assert rc == 0
+    assert recon == [{'restart': True, 'why': 'radiod follow-host',
+                      'retired_radiods': ['W3USR-004']}]
+
+
+def test_review5_rename_restart_of_the_recorder_reaches_the_ledger(tmp_path):
+    from sigmond.commands import radiod_rename as rr
+    ledger = tmp_path / 'ledger.jsonl'
+    starts = iter([100.0, 250.0])
+    rr._record_recorder_restart('W3USR-004', 'N0AX-S', ledger=ledger,
+                                started=lambda unit: next(starts), before=True)
+    rr._record_recorder_restart('W3USR-004', 'N0AX-S', ledger=ledger,
+                                started=lambda unit: next(starts), before=False)
+    rows = [json.loads(l) for l in ledger.read_text().splitlines()]
+    assert len(rows) == 1
+    assert rows[0]['agent'] == 'smd admin radiod follow-host'
+    assert 'W3USR-004' in rows[0]['cause']
+
+
+def test_review5_wizard_skips_reconcile_after_a_failed_rename():
+    b = _relocation_block()
+    assert 'IDENTITY_OK=0' in b
+    i = b.index('smd config reconcile --apply')
+    assert '[ "$IDENTITY_OK" = 1 ]' in b[b.rfind('\n', 0, b.rfind('if ', 0, i)):i]
+
+
+def test_review6_the_rename_moves_the_receiver_list_too(tmp_path):
+    from sigmond import radiod_rename as planner
+    (tmp_path / 'etc/radio').mkdir(parents=True)
+    (tmp_path / 'etc/sigmond').mkdir(parents=True)
+    (tmp_path / 'etc/radio/radiod@W3USR-004.conf').write_text(
+        '[global]\nhardware = rx888\nstatus = W3USR-004-status.local\n')
+    (tmp_path / 'etc/sigmond/site-profile.toml').write_text(
+        '[[receiver]]\nreporter_id = "N0AX/S"\nradiod = "W3USR-004-status.local"\n')
+    p = planner.plan('W3USR-004', 'N0AX-S', root=tmp_path, components=[])
+    (e,) = [e for e in p.edits if e.path.name == 'site-profile.toml']
+    assert 'radiod = "N0AX-S-status.local"' in e.after
+
+
+SITE_TIMING = (REPO / 'bin/sigmond-site-timing').read_text()
+
+
+def test_review7_site_timing_leaves_positions_to_reconcile():
+    s = SITE_TIMING
+    assert 'sed -i -e "s|^latitude' not in s
+    assert 'grid_square      = \\"$G\\"' not in s
+    assert 'smd config reconcile --apply --component hf-timestd --component mag-recorder' in s
+    # The metrology envs restart when their content changed, nothing else.
+    assert 'rm -rf /etc/hf-timestd/metrology-channels' not in s
+
+
+def test_review7_metrology_restarts_only_when_the_envs_changed():
+    s = SITE_TIMING
+    gen = s.index('case "$GEN" in')
+    assert 'RESTART_METROLOGY=1' in s[gen:s.index('esac', gen)]

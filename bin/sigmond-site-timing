@@ -396,56 +396,22 @@ fi
 
 # ── 2.5 identity reconciliation (relocation support) ───────────────────────
 # Stations may be staged at one site and deployed at another (rob
-# 2026-08-04: build in Scranton, deploy elsewhere). `sigmond-setup
-# --reconfigure` updates site-profile + re-renders the main configs, but
-# three places keep their own copy of grid/lat/lon and previously skipped
-# regeneration when the files existed. Reconcile them against the
-# canonical site-profile grid whenever they drift.
-CANON=$(python3 - <<'PYEOF'
-import tomllib
-try:
-    sp = tomllib.load(open('/etc/sigmond/site-profile.toml','rb'))
-    st = sp.get('station',{})
-    g = (st.get('grid_square') or '').strip()
-    if len(g) >= 4:
-        # explicit coordinates (e.g. written by the GPSDO location
-        # authority) beat the grid-square centre approximation
-        lat, lon = st.get('latitude'), st.get('longitude')
-        if not (isinstance(lat,(int,float)) and isinstance(lon,(int,float))):
-            g6 = (g + 'mm')[:6].upper()
-            lon = (ord(g6[0])-65)*20 - 180 + int(g6[2])*2 + (ord(g6[4])-65)*(2/24) + 1/24
-            lat = (ord(g6[1])-65)*10 -  90 + int(g6[3])   + (ord(g6[5])-65)*(1/24) + 1/48
-        print("%s %.7f %.7f" % (g, lat, lon))
-except Exception:
-    pass
-PYEOF
-)
-if [ -n "$CANON" ]; then
-    set -- $CANON; G="$1"; LAT="$2"; LON="$3"
-    # hf-timestd [station] — grid OR precise-coordinate drift
-    if [ -f "$CFG" ] && { ! grep -q "grid_square = \"$G\"" "$CFG" || ! grep -q "latitude = $LAT" "$CFG"; }; then
-        sed -i -e "s|^grid_square = .*|grid_square = \"$G\"|" \
-               -e "s|^latitude = .*|latitude = $LAT|" \
-               -e "s|^longitude = .*|longitude = $LON|" "$CFG" \
-            && say "relocation: hf-timestd [station] -> $G ($LAT, $LON)"
-    fi
-    # metrology channel envs: regenerate on grid drift
-    if [ -d /etc/hf-timestd/metrology-channels ] && \
-       { ! grep -q "GRID_SQUARE=$G" /etc/hf-timestd/metrology-channels/*.env 2>/dev/null || \
-         ! grep -q "LATITUDE=$LAT" /etc/hf-timestd/metrology-channels/*.env 2>/dev/null; }; then
-        rm -rf /etc/hf-timestd/metrology-channels
-        say "relocation: metrology channel envs stale — regenerating for $G"
-        RESTART_METROLOGY=1
-    fi
-    # mag-recorder
-    MAGCFG=/etc/mag-recorder/mag-recorder-config.toml
-    if [ -f "$MAGCFG" ] && { ! grep -q "grid_square      = \"$G\"" "$MAGCFG" || ! grep -q "latitude         = $LAT" "$MAGCFG"; }; then
-        sed -i -e "s|^grid_square      = .*|grid_square      = \"$G\"|" \
-               -e "s|^latitude         = .*|latitude         = $LAT|" \
-               -e "s|^longitude        = .*|longitude        = $LON|" "$MAGCFG" \
-            && systemctl try-restart mag-recorder 2>/dev/null \
-            && say "relocation: mag-recorder -> $G"
-    fi
+# 2026-08-04: build in Scranton, deploy elsewhere).  hf-timestd's and
+# mag-recorder's [station] keep their own copy of the call, grid and position.
+# `smd config reconcile` owns those keys for every client, from the one
+# location rule (the GPSDO first, else the typed grid; a precise position is
+# never traded for a grid centre).  This script used to sed them itself, from
+# site-profile.toml alone and with a grid-centre fallback, after reconcile
+# had run: it overwrote a precise position and the two flip-flopped (review,
+# 2026-12-15).  Now it only asks reconcile, for these two clients.  The
+# metrology envs below regenerate from hf-timestd's [station] by content, and
+# restart when they changed.
+if command -v smd >/dev/null 2>&1 \
+   && env -u SUDO_USER -u SUDO_UID -u SUDO_GID -u SUDO_COMMAND smd config reconcile --help >/dev/null 2>&1; then
+    env -u SUDO_USER -u SUDO_UID -u SUDO_GID -u SUDO_COMMAND \
+        smd config reconcile --apply --component hf-timestd --component mag-recorder >/dev/null 2>&1 \
+        && say "identity: hf-timestd and mag-recorder in step with the station (smd config reconcile)" \
+        || say "⚠ identity: hf-timestd or mag-recorder still disagrees with the station; see: smd config reconcile"
 fi
 
 # ── 3. metrology channel instances ──────────────────────────────────────────
@@ -536,6 +502,9 @@ PYEOF
         ok)
             chown -R timestd:timestd "$MC" 2>/dev/null
             say "metrology channel env files generated (6 x WWV/WWVH)"
+            # Their content changed (a move, a new call, a PSWS id): running
+            # channels read their env only at start.
+            RESTART_METROLOGY=1
             if ! grep -qs '^STATION_ID=.' "$MC"/SHARED_2500.env; then
                 say "  note: no PSWS station id yet — channels RECORD now;"
                 say "  set [psws] in /etc/sigmond/site-profile.toml and re-run"

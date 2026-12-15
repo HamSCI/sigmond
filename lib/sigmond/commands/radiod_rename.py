@@ -507,12 +507,65 @@ def run_smd(argv) -> int:
     return subprocess.run([smd, *argv], check=False).returncode
 
 
+RECORDER_UNIT = 'timestd-core-recorder.service'
+_recorder_started_before = {}
+
+
+def _record_recorder_restart(old: str, new: str, *, before: bool,
+                             ledger=None, started=None) -> None:
+    """Write the rename's restart of the timing recorder, when it made one,
+    to the recorder-restart ledger the watchdog keeps
+    (/var/lib/sigmond/recorder-restarts.jsonl), so whoever reads why the
+    recorder restarted finds it there.  Call once with ``before=True`` before
+    the rename and once with ``before=False`` after; a changed start time
+    is the evidence.  Never raises."""
+    try:
+        from sigmond import recorder_watchdog as rwd
+        started = started or (lambda unit: rwd.started_mono(unit))
+        t = started(RECORDER_UNIT)
+        if before:
+            _recorder_started_before[(old, new)] = t
+            return
+        t0 = _recorder_started_before.pop((old, new), None)
+        if t is None or t == t0:
+            return
+        import time
+        row = {'utc': rwd._iso(time.time()),
+               'agent': 'smd admin radiod follow-host',
+               'action': 'restarted-by-rename',
+               'cause': f'radiod rename {old} -> {new}',
+               'reporter': 'radiod-follow-host',
+               'evidence': f'{RECORDER_UNIT} started at monotonic {t} '
+                           f'(was {t0})',
+               'reason': 'the recorder reads the renamed radiod; '
+                         'smd admin radiod rename restarted it'}
+        rwd.append_ledger([row], rwd.LEDGER if ledger is None else ledger)
+    except Exception:                                # noqa: BLE001
+        pass
+
+
+#: What a failed `smd admin radiod rename` left, by its exit code.
+_RENAME_LEFT = {
+    1: 'refused: nothing changed; radiod@{a} and its clients run as before',
+    2: 'declined: nothing changed; radiod@{a} and its clients run as before',
+    4: ('stopped part way: radiod@{a} and the clients bound to it are '
+        'STOPPED, and some files are renamed.  Finish by hand from the list '
+        'the rename printed above, start radiod@{b} and its clients '
+        '(smd start), then run: smd config reconcile --retired-radiod {a}'),
+    5: ('the files are renamed, but some units that ran before did not start '
+        '(listed above).  Start them (smd start), then run: smd config '
+        'reconcile --retired-radiod {a}'),
+}
+
+
 def cmd_radiod_follow_host(args) -> int:
     """`smd admin radiod follow-host --from OLD [--to NEW]`: rename the
     radiods a pre-loaded image named for its old host after this host
     (W3USR-004 -> N0AX-S, 2026-12), through `smd admin radiod rename`, then
-    bring the clients' identity and radiod references in step (`smd config
-    reconcile --apply`).  NEW defaults to this host's short name."""
+    bring the clients' identity and radiod references in step (reconcile,
+    told which names the rename retired).  NEW defaults to this host's
+    short name.  A rename that fails stops here: no reconcile, a non-zero
+    exit, and a line saying what stands stopped and how to finish."""
     import socket
     old = args.from_name
     new = getattr(args, 'to_name', None) or socket.gethostname().split('.')[0]
@@ -520,7 +573,7 @@ def cmd_radiod_follow_host(args) -> int:
     if not pairs:
         print(f'no radiod named for {old} to rename after {new}; '
               f'nothing to do')
-    rc = 0
+    retired = []
     for a, b in pairs:
         print(f'radiod@{a} -> radiod@{b}')
         argv = ['admin', 'radiod', 'rename', a, b]
@@ -528,15 +581,29 @@ def cmd_radiod_follow_host(args) -> int:
             argv.append('--dry-run')
         elif getattr(args, 'yes', False):
             argv.append('--yes')
+        if not args.dry_run:
+            _record_recorder_restart(a, b, before=True)
         r = run_smd(argv)
         if r != 0:
-            err(f'rename radiod@{a} -> radiod@{b} exited {r}')
-            rc = rc or r
+            left = _RENAME_LEFT.get(r, 'exited {rc}; check smd status before '
+                                       'anything else').format(a=a, b=b, rc=r)
+            print(f'ERROR: rename radiod@{a} -> radiod@{b} {left}')
+            if retired:
+                print(f'renamed before this one: {", ".join(retired)}; '
+                      f'their clients were not reconciled either')
+            print('client identity NOT reconciled (it could point clients '
+                  'back at the old name); after finishing: smd config reconcile')
+            return r
+        if not args.dry_run:
+            _record_recorder_restart(a, b, before=False)
+            retired.append(a)
     if args.dry_run:
         if pairs:
             print('dry run: then `smd config reconcile --apply` would bring '
                   'the clients in step')
-        return rc
+        return 0
     from sigmond.commands import reconcile
-    r = reconcile.reconcile_after_change(restart=True, why='radiod follow-host')
-    return rc or r
+    kw = {'restart': True, 'why': 'radiod follow-host'}
+    if retired:
+        kw['retired_radiods'] = retired
+    return reconcile.reconcile_after_change(**kw)

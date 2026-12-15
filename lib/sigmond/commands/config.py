@@ -388,25 +388,45 @@ def cmd_config_identity(args) -> int:
                  or arg_lat is not None or arg_lon is not None)
     new_source = 'operator' if typed_pos and (new_lat or new_lon) \
         else coord.host.location_source
+    # The one location rule (client_identity.resolve_location): the GPSDO
+    # first, else the typed grid.  A grid that contradicts the GPSDO gets a
+    # warning and the GPSDO's grid.
+    from ..client_identity import live_gpsdo_fix, resolve_location
+    loc = resolve_location(new_grid, new_lat, new_lon, new_source,
+                           live=live_gpsdo_fix(GPSDO_DIR))
+    if loc.warning:
+        warn(loc.warning)
+    if loc.grid:
+        new_grid = loc.grid
+        new_lat, new_lon = (loc.lat or 0.0), (loc.lon or 0.0)
+        if loc.lat is None and new_source == 'gpsdo':
+            new_source = ''
+        elif loc.source:
+            new_source = loc.source
     coord.host = Host(call=new_call, grid=new_grid, lat=new_lat, lon=new_lon,
                       location_source=new_source)
 
+    # coordination.toml and site-profile.toml change together, under the
+    # lifecycle lock: reconcile and `smd config render` read the profile
+    # first, so a profile left behind would push the OLD identity back.
     try:
-        _patch_host_block(COORDINATION_PATH, coord.host)
-    except PermissionError:
-        err(f'permission denied writing {COORDINATION_PATH}; re-run smd as root')
+        with _identity_lock():
+            _patch_host_block(COORDINATION_PATH, coord.host)
+            ok(f'updated {COORDINATION_PATH}')
+            if SITE_PROFILE_PATH.exists():
+                from ..site_profile import DROP, set_station_keys
+                text = SITE_PROFILE_PATH.read_text()
+                new_text = set_station_keys(
+                    text, callsign=new_call, grid_square=new_grid or DROP,
+                    latitude=new_lat if (new_lat or new_lon) else DROP,
+                    longitude=new_lon if (new_lat or new_lon) else DROP,
+                    location_source=new_source or DROP)
+                if new_text != text:
+                    _write_site_profile(new_text)
+                    ok(f'updated {SITE_PROFILE_PATH} [station]')
+    except PermissionError as e:
+        err(f'permission denied writing ({e}); re-run smd as root')
         return 1
-    ok(f'updated {COORDINATION_PATH}')
-    if new_source == 'operator' and SITE_PROFILE_PATH.exists():
-        from ..site_profile import set_station_location_source
-        try:
-            text = SITE_PROFILE_PATH.read_text()
-            new_text = set_station_location_source(text, 'operator')
-            if new_text is not None and new_text != text:
-                _write_site_profile(new_text)
-        except PermissionError:
-            warn(f'could not record location_source in {SITE_PROFILE_PATH} '
-                 '(permission denied)')
 
     try:
         env_text = render_env(coord)
@@ -425,6 +445,20 @@ def cmd_config_identity(args) -> int:
     reconcile.reconcile_after_change(restart=False, why='config identity')
     info('clients pick up the new values on next service start or reload.')
     return 0
+
+
+#: gpsdo-monitor's live state; re-rooted by tests.
+GPSDO_DIR = Path('/run/gpsdo')
+
+
+def _identity_lock():
+    """The lifecycle lock around the identity writes.  The writes need root;
+    a run without it (tests, or a refusal to come) takes no lock."""
+    import contextlib
+    if os.geteuid() != 0:
+        return contextlib.nullcontext()
+    from ..lifecycle import lifecycle_lock
+    return lifecycle_lock('config identity')
 
 
 def _prompt_default(label: str, default: str) -> str:

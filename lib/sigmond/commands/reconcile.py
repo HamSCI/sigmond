@@ -30,8 +30,9 @@ def _run(argv) -> int:
 RUN = _run
 
 
-def _plan(components=None):
-    return ci.plan(root=ROOT, components=components or None)
+def _plan(components=None, retired=()):
+    return ci.plan(root=ROOT, components=components or None,
+                   retired_radiods=retired or ())
 
 
 def needs_root(apply: bool) -> bool:
@@ -46,7 +47,7 @@ def needs_root(apply: bool) -> bool:
 
 def cmd_config_reconcile(args) -> int:
     comps = getattr(args, 'component', None)
-    pl = _plan(comps)
+    pl = _plan(comps, getattr(args, 'retired_radiod', None))
     if not getattr(args, 'apply', False):
         print(ci.render_plan(pl, root=ROOT), end='')
         _say_unreadable(pl)
@@ -83,7 +84,8 @@ def _say_not_restarted(pl, res, no_restart: bool) -> None:
              'they restart')
 
 
-def reconcile_after_change(*, restart: bool = True, why: str = '') -> int:
+def reconcile_after_change(*, restart: bool = True, why: str = '',
+                           retired_radiods=()) -> int:
     """Run after the station identity changed.  Applies, prints a short
     summary, and never fails the caller: a client that cannot be brought in
     step is reported, and `smd admin validate` keeps reporting it."""
@@ -93,7 +95,7 @@ def reconcile_after_change(*, restart: bool = True, why: str = '') -> int:
         info('client identity reconcile skipped under the test suite')
         return 0
     try:
-        pl = _plan()
+        pl = _plan(retired=retired_radiods)
         if not pl.changed_files():
             info('client configs already agree with the station identity')
             return 0

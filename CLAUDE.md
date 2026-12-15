@@ -369,7 +369,11 @@ Two agents restart `timestd-core-recorder`: systemd, and
 in answer to a fault. Deploy and config paths still restart it through their
 own code, outside the watchdog's ledger: `smd align`, `sigmond-site-timing`
 when it arms the timing tiers or T6, and hf-timestd's
-`install.sh --restart-all` and `deploy.sh`.
+`install.sh --restart-all` and `deploy.sh`.  `smd admin radiod rename`
+restarts it when the recorder reads the renamed radiod; run through
+`smd admin radiod follow-host`, that restart gets a row in the ledger
+(`agent` "smd admin radiod follow-host").  `smd config reconcile` never
+restarts it.
 
 Reporters ask. hf-timestd's pipeline watchdog, hf-timestd's HPPS watchdog,
 `sigmond-sdr-recover` and the radiod-consumer hook in `smd` each write one

@@ -1867,13 +1867,20 @@ Sigmond holds to these rules:
 - Each instance file carries its own instance's reporter id, never the
   station's; receivers never merge.  An instance whose reporter id belongs
   to no receiver of this station keeps its file as it stands, and reconcile
-  reports it.
-- It leaves a radiod name that the station declares alone, even where it
-  differs from the expected one.  Only a placeholder, or a name the station
-  no longer declares, changes.
-- The GPSDO position wins when one stands recorded.  Otherwise the typed
-  grid sets the location.  Sigmond never trades a precise position for a
-  grid centre: a client position inside the station's grid stays.
+  reports it.  A station-wide file that names one of this station's
+  receivers keeps that name.
+- A radiod name works as a binding, not an identity.  Reconcile replaces
+  one only when it holds a placeholder or a name a rename retired
+  (`--retired-radiod`, which `smd admin radiod follow-host` passes).  Any
+  other name stays, with a note.
+- One rule sets the location, in `client_identity.resolve_location`:
+  the GPSDO first (a live fix, else a position the GPSDO recorded), with
+  the grid taken from it; else the typed grid.  `smd config render`,
+  `smd config identity` and reconcile all use it.
+- Latitude and longitude move together, as one position.  When the station
+  knows only its typed grid, the grid centre fills a placeholder (zero or
+  missing) and nothing else: a client's own position stays, with a note
+  when it lies outside the grid.
 
 Sigmond carries the same declarations for the suite's clients in
 `lib/sigmond/client_identity.py` (`FALLBACK`), for checkouts that predate

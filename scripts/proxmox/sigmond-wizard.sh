@@ -4687,14 +4687,23 @@ if gexec 15 "ls /etc/radio/radiod@*.conf >/dev/null 2>&1"; then
     # Scranton identity).  Both before site-timing, which reads hf-timestd's
     # [station] to regenerate the metrology channels.  An older smd in the VM
     # lacks the verbs; then this skips them.
+    # A failed rename can leave radiod and its clients stopped, and a
+    # reconcile after it could point the clients back at the old name; so
+    # the identity steps stop there, say so, and the rest of the wizard goes on.
+    IDENTITY_OK=1
     if [ -n "$OLD_VM_HOST" ] && gexec_unit 30 radiod-follow-probe "smd admin radiod follow-host --help >/dev/null 2>&1"; then
-        gexec_unit 600 radiod-follow-host "smd admin radiod follow-host --from $OLD_VM_HOST --yes" \
-            || say "WARN: renaming the radiod after the new host name failed — see $LOG; rerun in the VM: smd admin radiod follow-host --from $OLD_VM_HOST"
+        if ! gexec_unit 600 radiod-follow-host "smd admin radiod follow-host --from $OLD_VM_HOST --yes"; then
+            IDENTITY_OK=0
+            say "ERROR: renaming radiod@$OLD_VM_HOST after the new host name FAILED; radiod and its"
+            say "       clients may be STOPPED.  The rename printed what it left (see $LOG)."
+            say "       The client identity step is SKIPPED.  In the VM: smd status; finish the"
+            say "       rename as it says; then: smd config reconcile --retired-radiod $OLD_VM_HOST"
+        fi
     fi
-    if gexec_unit 30 reconcile-probe "smd config reconcile --help >/dev/null 2>&1"; then
+    if [ "$IDENTITY_OK" = 1 ] && gexec_unit 30 reconcile-probe "smd config reconcile --help >/dev/null 2>&1"; then
         gexec_unit 300 reconcile "smd config reconcile --apply" \
             || say "WARN: some client configs still disagree with the station identity — see $LOG; check in the VM: smd config reconcile"
-    else
+    elif [ "$IDENTITY_OK" = 1 ]; then
         say "WARN: this VM's smd predates 'smd config reconcile'; client configs keep the identity they were set up with until it is updated"
     fi
     gexec 300 "[ -x /usr/local/sbin/sigmond-site-timing ] && /usr/local/sbin/sigmond-site-timing; true" \
