@@ -14,6 +14,12 @@ Group=root
 # No Nice= (unlike sigmond-gap-hourly.service): the heartbeat's whole point
 # is a station saying "I am alive" on a tight cadence, so it must run
 # promptly rather than wait behind other background work.
+# The doctor block starts every client's Python, and numpy there opens a math
+# thread per core on import: 38 s of CPU per run on B4's 14 cores, 34 s with
+# one thread.  The children inherit these.
+Environment=OPENBLAS_NUM_THREADS=1
+Environment=OMP_NUM_THREADS=1
+Environment=MKL_NUM_THREADS=1
 ExecStart=/usr/local/bin/smd admin heartbeat emit
 
 StandardOutput=journal

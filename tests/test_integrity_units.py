@@ -52,3 +52,9 @@ def test_service_holds_numpy_to_one_thread():
     wrapper = (ROOT / "scripts" / "sigmond-integrity").read_text()
     assert '"OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS", "MKL_NUM_THREADS"' in wrapper
     assert 'os.environ.setdefault(_var, "1")' in wrapper
+
+
+def test_heartbeat_holds_its_children_to_one_math_thread():
+    text = (ROOT / "systemd" / "sigmond-heartbeat.service").read_text()
+    for var in ("OPENBLAS_NUM_THREADS=1", "OMP_NUM_THREADS=1", "MKL_NUM_THREADS=1"):
+        assert f"Environment={var}" in text
