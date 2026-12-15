@@ -105,6 +105,12 @@ the card sat dark on port 4.  The same recovery clears a set sysfs `disable`
 on the card's port, logged as an ANOMALY (WB6CXC's card port read 1, cause
 unknown), and holds the power off at least MIN_OFF_S.  Only the installer's
 --ensure-present gate still sweeps empty ports for a card never seen.
+A half that refuses its -e form gets the forms uhubctl accepted at learn
+time; a half nothing switched off fails the reset.  uhubctl writes sysfs
+`disable` on its own -a off, so every on is followed by a check that clears
+it on both halves.  A state file from before card_port (or one whose hub
+identity was unreadable) still resets the location learned for the card's
+serial; a renumbered pair is followed only when its halves are companions.
 
 State persists in /var/lib/sigmond/sdr-recover.json, including the latch
 ("latched", "replug_alarm_at") that stops resets after a failed return.  The
@@ -1280,7 +1286,37 @@ def resolve_card_port(record: Optional[dict], root: Optional[Path] = None
         if found != hub:
             notes.append(f"hub {hub} port {port} is now {found} ({how})")
         targets.append((found, port, True))
+    # Each half was matched alone; a renumbered pair must be the two halves
+    # of ONE physical hub (sysfs peer), or two docks of one model could
+    # yield one half of each.
+    if notes and len(targets) == 2:
+        pr = peer_of(_devpath(targets[0][0], targets[0][1]),
+                     SYSFS_USB if root is None else root)
+        if pr != (targets[1][0], targets[1][1]):
+            return [], (f"the renumbered halves hub {targets[0][0]} and hub "
+                        f"{targets[1][0]} are not companions of one hub "
+                        f"(peer of {targets[0][0]} port {targets[0][1]}: "
+                        f"{'unreadable' if pr is None else f'{pr[0]} port {pr[1]}'})")
     return targets, "; ".join(notes)
+
+
+def card_port_unknown(record: Optional[dict]) -> bool:
+    """True when nothing was recorded that could contradict a learned
+    location: no card_port (a state file from before it), or no hub
+    identity in it (sysfs unreadable when it was learned)."""
+    if not record or not record.get("hub") or not record.get("port"):
+        return True
+    return not record.get("hub_id") or (
+        bool(record.get("peer_hub")) and not record.get("peer_hub_id"))
+
+
+def hub_renames(record: Optional[dict], own: Sequence[Tuple[str, str, bool]]
+                ) -> dict:
+    """{learned hub: hub this boot} for the halves resolve_card_port found."""
+    if not record:
+        return {}
+    names = [record.get("hub"), record.get("peer_hub")]
+    return {old: t[0] for old, t in zip(names, own) if old}
 
 
 def port_disable_files(targets: Sequence[Tuple[str, str, bool]],
@@ -1296,13 +1332,17 @@ def port_disable_files(targets: Sequence[Tuple[str, str, bool]],
 
 
 def clear_port_disable(targets: Sequence[Tuple[str, str, bool]],
-                       root: Optional[Path] = None) -> List[str]:
+                       root: Optional[Path] = None,
+                       when: str = "before the port reset") -> List[str]:
     """Clear a set sysfs `disable` on the card's own port, both halves.
 
     WB6CXC, 2026-12-13: the card's SuperSpeed port read disable = 1.  This
-    helper never writes 1 there, and the cause is unknown, so a set flag is
-    an ANOMALY and logged as one.  A port the kernel holds disabled stays
-    dark however uhubctl switches it, so recovery clears it first."""
+    helper writes only 0 there.  uhubctl 2.6.0 itself writes `<port>/disable`
+    on `-a off` by default (its --nosysfs/-S turns that off), so the likely
+    source is a uhubctl off whose matching on never ran or failed.  A set
+    flag is an ANOMALY and logged as one.  A port the kernel holds disabled
+    stays dark however uhubctl switches it, so recovery clears it before the
+    reset and again after every on (cycle_port)."""
     cleared = []
     for f in port_disable_files(targets, root):
         if _read(f) != "1":
@@ -1316,14 +1356,47 @@ def clear_port_disable(targets: Sequence[Tuple[str, str, bool]],
             _log(f"ANOMALY: the RX888's port {port_name} has sysfs disable = 1, "
                  f"and clearing it failed: {exc}")
         if ok:
-            _log(f"ANOMALY: the RX888's port {port_name} had sysfs disable = 1 "
-                 f"(nothing here sets it; cause unknown) — cleared to 0 before "
-                 f"the port reset")
+            _log(f"ANOMALY: the RX888's port {port_name} had sysfs disable = 1, "
+                 f"likely left by a uhubctl off without a completed on (uhubctl "
+                 f"writes disable on -a off) — cleared to 0 {when}")
             cleared.append(port_name)
     return cleared
 
 
-def cycle_port(locations: Sequence[Tuple[str, str, bool]], off_seconds: int) -> bool:
+def _switch_off(hub: str, port: str, exact: bool
+                ) -> Tuple[Optional[Tuple[str, str, bool]], bool, str]:
+    """Switch one location off, trying its form, then --force, then (for an
+    -e form) the plain form.  (the form that worked or None, missing hub?,
+    uhubctl's last words)."""
+    _log(f"port reset: switching hub {hub} port {port} off"
+         f"{' (exact)' if exact else ''}")
+    r = _run([UHUBCTL, "-l", hub, "-p", port, "-a", "off"]
+             + (["-e"] if exact else []), timeout=20)
+    # A GANGED hub is refused by default with the same words uhubctl uses
+    # for a location that does not exist, so retry under --force before
+    # concluding anything.  See _uhubctl_sees() for the measurement.
+    if r.returncode != 0 and "no compatible devices" in (r.stderr or "").lower():
+        r = _run([UHUBCTL, "-l", hub, "-p", port, "-a", "off"]
+                 + (["-e"] if exact else []) + ["-f"], timeout=20)
+        if r.returncode == 0:
+            _log(f"hub {hub} port {port}: switched off only under --force "
+                 f"(ganged hub)")
+    if r.returncode != 0 and exact:
+        # Some hubs answer only the plain form; switch back on the same way.
+        rp = _run([UHUBCTL, "-l", hub, "-p", port, "-a", "off"], timeout=20)
+        if rp.returncode == 0:
+            _log(f"hub {hub} port {port}: the -e form failed, switched off "
+                 f"in the plain form")
+            return (hub, port, False), False, ""
+    if r.returncode == 0:
+        return (hub, port, exact), False, ""
+    err = (r.stderr or "").strip()
+    return None, "no compatible devices" in err.lower(), f"rc={r.returncode}: {err}"
+
+
+def cycle_port(locations: Sequence[Tuple[str, str, bool]], off_seconds: int,
+               required: Optional[Sequence[Tuple[str, str, bool]]] = None,
+               alternates: Sequence[Tuple[str, str, bool]] = ()) -> bool:
     """Switch every known location of the physical port off, then on: a port
     reset.  Whether the hub also drops VBUS is unverified unless the station
     says a cut was watched (B4's hubs drop only the data link).
@@ -1348,41 +1421,56 @@ def cycle_port(locations: Sequence[Tuple[str, str, bool]], off_seconds: int) -> 
     # detected at location 4-1", nothing was powered off there, and there is
     # nothing to leave off.  Treating that as PORT LEFT OFF sent rob to the
     # bench to look at a card that was powered and streaming (2026-09-29).
+    #
+    # ``required``: the card's own port halves (resolve_card_port).  Each must
+    # end up switched off, directly or through one of ``alternates`` (the
+    # forms uhubctl accepted at learn time, on either half: a plain location
+    # on one half switches its companion through uhubctl's duality).  A half
+    # nothing switched off fails the reset: the port was never cut.
     off_seconds = max(int(off_seconds), MIN_OFF_S)
     powered_off: List[Tuple[str, str, bool]] = []
+    failed_halves: List[Tuple[str, str]] = []
     for hub, port, exact in locations:
-        _log(f"port reset: switching hub {hub} port {port} off"
-             f"{' (exact)' if exact else ''}")
-        r = _run([UHUBCTL, "-l", hub, "-p", port, "-a", "off"]
-                 + (["-e"] if exact else []), timeout=20)
-        # A GANGED hub is refused by default with the same words uhubctl uses
-        # for a location that does not exist, so retry under --force before
-        # concluding anything.  See _uhubctl_sees() for the measurement.
-        if r.returncode != 0 and "no compatible devices" in (r.stderr or "").lower():
-            r = _run([UHUBCTL, "-l", hub, "-p", port, "-a", "off"]
-                     + (["-e"] if exact else []) + ["-f"], timeout=20)
-            if r.returncode == 0:
-                _log(f"hub {hub} port {port}: switched off only under --force "
-                     f"(ganged hub)")
-        if r.returncode != 0 and exact:
-            # Some hubs answer only the plain form; switch back on the same way.
-            rp = _run([UHUBCTL, "-l", hub, "-p", port, "-a", "off"], timeout=20)
-            if rp.returncode == 0:
-                _log(f"hub {hub} port {port}: the -e form failed, switched off "
-                     f"in the plain form")
-                powered_off.append((hub, port, False))
-                continue
-        if r.returncode != 0:
-            missing = "no compatible devices" in (r.stderr or "").lower()
-            _log(f"uhubctl off failed rc={r.returncode}: {r.stderr.strip()}"
-                 + (" — that hub is not on this bus, so nothing was switched"
-                    " off there" if missing else ""))
-            # A hub that is not here is not a failure of THIS cycle: the union
-            # with every device-less port is what finds the card now.
-            if not missing:
-                ok = False
+        form, missing, why = _switch_off(hub, port, exact)
+        if form is not None:
+            powered_off.append(form)
             continue
-        powered_off.append((hub, port, exact))
+        _log(f"uhubctl off failed {why}"
+             + (" — that hub is not on this bus, so nothing was switched"
+                " off there" if missing else ""))
+        if required is not None and any((hub, port) == (h, p) for h, p, _ in required):
+            failed_halves.append((hub, port))
+        elif not missing:
+            # A hub that is not here is not a failure of THIS cycle when the
+            # target was not the card's own port.
+            ok = False
+    for hub, port in failed_halves:
+        covered = None
+        for alt in alternates:
+            # It reaches this half when it sits on this half's hub, or is a
+            # plain form on the other half (uhubctl's duality).
+            if not (alt[0] == hub or not alt[2]):
+                continue
+            done = next((f for f in powered_off if (f[0], f[1]) == (alt[0], alt[1])
+                         and (f[0] == hub or not f[2])), None)
+            if done is not None:
+                covered = done
+                break
+            form, _, _ = _switch_off(*alt)
+            if form is not None:
+                powered_off.append(form)
+                if form[0] == hub or not form[2]:
+                    covered = form
+                    break
+        if covered is not None:
+            _log(f"hub {hub} port {port}: switched off through the learned "
+                 f"location hub {covered[0]} port {covered[1]}"
+                 f"{' (exact)' if covered[2] else ' (plain: uhubctl duality)'}")
+        else:
+            _log(f"could not switch hub {hub} port {port} off in any form — "
+                 f"this half of the RX888's port was never cut, so the reset "
+                 f"failed")
+            ok = False
     time.sleep(off_seconds)
     for hub, port, exact in powered_off:
         r = _run([UHUBCTL, "-l", hub, "-p", port, "-a", "on"]
@@ -1413,6 +1501,15 @@ def cycle_port(locations: Sequence[Tuple[str, str, bool]], off_seconds: int) -> 
             else:
                 _log(f"port switched back on, hub {hub} port {port}, via the "
                      f"{'plain' if exact else 'exact'} form")
+    # uhubctl writes <port>/disable on -a off: check both halves of every
+    # port switched, and clear a flag an on left behind (write 0 only).
+    halves: List[Tuple[str, str, bool]] = []
+    for hub, port, exact in list(powered_off) + list(required or []):
+        for h in [(hub, port, exact)] + ([(*pr, exact)] if (pr := peer_of(
+                _devpath(hub, port), SYSFS_USB)) else []):
+            if (h[0], h[1]) not in {(x[0], x[1]) for x in halves}:
+                halves.append(h)
+    clear_port_disable(halves, when="after switching the port back on")
     return ok
 
 
@@ -2573,9 +2670,21 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         # (card_port), a renumbered bus is followed only to a unique match,
         # and a port that cannot be tied to the card is never cycled: alarm.
         targets = list(locations or [])
+        required, alternates = None, ()
         if not present and not cfg.get("recover_hub") and not bootstrapped:
-            own, note = resolve_card_port(state.get("card_port"))
-            if not own:
+            record = state.get("card_port")
+            own, note = resolve_card_port(record)
+            if (not own and card_port_unknown(record) and state.get("serial")
+                    and (locations or (hub and port))):
+                # A state file from before card_port, or a hub identity that
+                # could not be read: the location learned for THIS serial
+                # still ties a port to the card.
+                _log(f"card absent — no hub identity recorded for RX-888 "
+                     f"{state['serial']} ({note}); using the location learned "
+                     f"for it: " + ", ".join(
+                         f"{h} p{p}" for h, p, _ in (locations or [(hub, port, False)])))
+                targets = list(locations or [(hub, str(port), False)])
+            elif not own:
                 _raise_replug_alarm(
                     state, now, f"the helper cannot tie a hub port to RX-888 "
                     f"{state.get('serial') or '(serial unknown)'}: {note}; "
@@ -2584,9 +2693,18 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 _log(f"cannot tie a hub port to the absent RX888 ({note}) — "
                      f"no port reset")
                 return 1 if args.ensure_present else 0
-            if note:
-                _log(f"card absent — {note}")
-            targets = own
+            else:
+                if note:
+                    _log(f"card absent — {note}")
+                # The learned forms, on either half of this port, are the
+                # alternates when a half refuses its -e form (a VL817 in a
+                # Lenovo dock refused `-l 4-1`; the USB2 half answered).
+                ren = hub_renames(record, own)
+                halves = {t[0] for t in own}
+                alternates = [(ren.get(h, h), p, e) for h, p, e in locations or []
+                              if ren.get(h, h) in halves
+                              and p == own[[t[0] for t in own].index(ren.get(h, h))][1]]
+                targets, required = own, own
         elif present and state.get("card_port") and not cfg.get("recover_hub"):
             # A present card (wedged, latched): both halves of its own port.
             own, _ = resolve_card_port(state.get("card_port"))
@@ -2634,7 +2752,10 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         # the record survives a helper that dies mid-reset.
         note_event("port-reset", " ".join(f"{h}p{p}" for h, p, _ in targets))
         clear_port_disable(targets)
-        if not cycle_port(targets, args.off_seconds):
+        cycled = (cycle_port(targets, args.off_seconds, required=required,
+                             alternates=alternates)
+                  if required is not None else cycle_port(targets, args.off_seconds))
+        if not cycled:
             if not live:
                 # Nothing we switched was even addressable, so this was not a real
                 # attempt: clear the cooldown stamp rather than hold off, and force

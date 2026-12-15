@@ -484,7 +484,7 @@ class StaleBusPathTests(unittest.TestCase):
 
     def test_absent_card_resolves_its_own_port_by_identity(self):
         i = self.SRC.index("targets = list(locations or [])")
-        self.assertIn("resolve_card_port(state.get(\"card_port\"))",
+        self.assertIn("resolve_card_port(record)",
                       self.SRC[i:i + 300])
 
     def test_bootstrap_still_refuses_ports_with_devices(self):

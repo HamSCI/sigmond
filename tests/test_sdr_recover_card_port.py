@@ -88,7 +88,7 @@ class CardPortHarness(unittest.TestCase):
         self.sys = self.tmp / "sys"
         self.sys.mkdir()
         wb6cxc_dock(self.sys)
-        self.log, self.events, self.cycles = [], [], []
+        self.log, self.events, self.cycles, self.cycle_kw = [], [], [], []
         self.present = True
         self.empty_ports = [("6-1", "3", True)]   # what bootstrap would sweep
         self.card = sdr.Located("6-1.4", "6-1", "4", SERIAL, "5000",
@@ -128,8 +128,9 @@ class CardPortHarness(unittest.TestCase):
         for name, value in self._saved.items():
             setattr(sdr, name, value)
 
-    def _cycle(self, targets, off):
+    def _cycle(self, targets, off, **kw):
         self.cycles.append(list(targets))
+        self.cycle_kw.append(kw)
         self.present = True            # the card comes back
         return True
 
@@ -164,6 +165,9 @@ class AbsentCardTargetsItsOwnPortTests(CardPortHarness):
         self.learn_then_lose()
         self.assertEqual(sorted(self.cycles[0]),
                          [("5-1", "4", True), ("6-1", "4", True)])
+        kw = self.cycle_kw[0]
+        self.assertEqual(sorted(kw["required"]), sorted(self.cycles[0]))
+        self.assertEqual(list(kw["alternates"]), [("6-1", "4", False)])
 
     def test_the_learned_port_is_recorded_by_serial_and_hub_identity(self):
         self.tick()
@@ -275,3 +279,150 @@ class CyclePortHoldsAndAddressesTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+# --- second review of 2d8d826 ------------------------------------------------
+
+class UpgradeAndPairingTests(CardPortHarness):
+
+    def _learn_without_card_port(self, **extra):
+        """A state file from before card_port: the learned location only."""
+        self.tick()
+        st = self.state()
+        st.pop("card_port")
+        st.update(extra)
+        (self.tmp / "sdr-recover.json").write_text(json.dumps(st))
+
+    def test_no_card_port_yet_uses_the_location_learned_for_this_serial(self):
+        self._learn_without_card_port()
+        self.present = False
+        self.tick()
+        self.tick()
+        self.assertEqual(len(self.cycles), 1, self.log)
+        self.assertIn(("6-1", "4"), {(h, p) for h, p, _ in self.cycles[0]})
+        self.assertNotIn("needs-replug", [k for k, _ in self.events])
+
+    def test_no_card_port_and_no_learned_serial_still_alarms(self):
+        self._learn_without_card_port(serial=None)
+        self.present = False
+        self.tick()
+        self.tick()
+        self.assertEqual(self.cycles, [])
+        self.assertIn("needs-replug", [k for k, _ in self.events])
+
+    def test_unreadable_hub_identity_falls_back_to_the_learned_location(self):
+        self.tick()
+        st = self.state()
+        st["card_port"]["hub_id"] = None
+        (self.tmp / "sdr-recover.json").write_text(json.dumps(st))
+        self.present = False
+        self.tick()
+        self.tick()
+        self.assertEqual(len(self.cycles), 1, self.log)
+
+    def test_a_renumbered_match_must_be_one_physical_hub(self):
+        """Two docks of the same model: the halves found must be companions."""
+        self.tick()
+        import shutil
+        shutil.rmtree(self.sys)
+        self.sys.mkdir()
+        # dock A's SuperSpeed half and dock B's USB2 half survive as the only
+        # matches, so each half alone matches uniquely, but they do not pair
+        _dev(self.sys, "8-1", SS_ID, "5000")
+        _dev(self.sys, "7-1", USB2_ID, "480")
+        _dev(self.sys, "9-1", USB2_ID, "480")
+        _dev(self.sys, "10-1", SS_ID, "5000")
+        for n in "1234":
+            _port(self.sys, "8-1", n, peer=("9-1", n))
+            _port(self.sys, "7-1", n, peer=("10-1", n))
+        shutil.rmtree(self.sys / "10-1")   # dock B's SS half gone from sysfs
+        shutil.rmtree(self.sys / "9-1")    # dock A's USB2 half gone too
+        self.present = False
+        self.tick()
+        self.tick()
+        self.assertEqual(self.cycles, [])
+        self.assertTrue(any("cannot tie" in m for m in self.log), self.log)
+
+
+def _cycle_with(results, locations, **kw):
+    """cycle_port with uhubctl answering from ``results``:
+    {(hub, action, exact, force): rc}; default 0."""
+    calls, log = [], []
+
+    class R:
+        def __init__(self, rc):
+            self.returncode, self.stdout = rc, ""
+            self.stderr = "" if rc == 0 else "error"
+
+    def fake_run(cmd, *a, **k):
+        key = (cmd[cmd.index("-l") + 1], cmd[cmd.index("-a") + 1],
+               "-e" in cmd, "-f" in cmd)
+        calls.append(key)
+        return R(results.get(key, 0))
+    saved = (sdr._run, sdr.time.sleep, sdr._log)
+    sdr._run, sdr.time.sleep, sdr._log = fake_run, (lambda s: None), log.append
+    try:
+        ok = sdr.cycle_port(locations, off_seconds=6, **kw)
+    finally:
+        sdr._run, sdr.time.sleep, sdr._log = saved
+    return ok, calls, log
+
+
+class HalfThatWillNotSwitchTests(unittest.TestCase):
+    HALVES = [("6-1", "4", True), ("5-1", "4", True)]
+
+    def test_a_half_that_no_form_switches_off_fails_the_reset(self):
+        fail = {("6-1", "off", e, f): 1 for e in (True, False) for f in (True, False)}
+        ok, _, log = _cycle_with(fail, self.HALVES, required=self.HALVES)
+        self.assertFalse(ok)
+        self.assertTrue(any("could not switch" in m and "6-1" in m for m in log), log)
+
+    def test_a_learned_alternate_covers_a_half_the_exact_form_refuses(self):
+        """The VL817 in a Lenovo dock: `-l 4-1` refused, the learned form works."""
+        fail = {("6-1", "off", e, f): 1 for e in (True, False) for f in (True, False)}
+        fail.pop(("6-1", "off", False, False))
+        fail[("6-1", "off", False, False)] = 1
+        alt = [("5-1", "4", False)]           # learned: the USB2 half, plain
+        ok, calls, log = _cycle_with(fail, self.HALVES, required=self.HALVES,
+                                     alternates=alt)
+        self.assertIn(("5-1", "off", False, False), calls)
+        self.assertTrue(ok, log)
+
+    def test_a_plain_retry_on_the_same_hub_covers_the_half(self):
+        fail = {("6-1", "off", True, False): 1}
+        ok, _, log = _cycle_with(fail, self.HALVES, required=self.HALVES)
+        # the plain retry of the same hub answers 0 by default: covered
+        self.assertTrue(ok, log)
+
+
+class DisableAfterOnTests(unittest.TestCase):
+
+    def test_every_on_is_followed_by_a_disable_check_on_both_halves(self):
+        root = Path(tempfile.mkdtemp())
+        wb6cxc_dock(root)
+        ss = _port(root, "6-1", "4", disable="1") / "disable"
+        u2 = _port(root, "5-1", "4", disable="0") / "disable"
+        saved = sdr.SYSFS_USB
+        sdr.SYSFS_USB = root
+        try:
+            ok, _, log = _cycle_with({}, [("6-1", "4", True), ("5-1", "4", True)])
+        finally:
+            sdr.SYSFS_USB = saved
+        self.assertEqual(ss.read_text().strip(), "0")
+        self.assertEqual(u2.read_text().strip(), "0")
+        self.assertTrue(any("ANOMALY" in m and "off" in m and "on" in m
+                            and "6-1-port4" in m for m in log), log)
+
+    def test_the_anomaly_names_the_likely_source(self):
+        root = Path(tempfile.mkdtemp())
+        wb6cxc_dock(root)
+        _port(root, "6-1", "4", disable="1")
+        log = []
+        saved = (sdr.SYSFS_USB, sdr._log)
+        sdr.SYSFS_USB, sdr._log = root, log.append
+        try:
+            sdr.clear_port_disable([("6-1", "4", True)])
+        finally:
+            sdr.SYSFS_USB, sdr._log = saved
+        self.assertTrue(any("uhubctl" in m and "without a completed on" in m
+                            for m in log), log)
