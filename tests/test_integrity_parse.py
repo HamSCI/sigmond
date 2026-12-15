@@ -137,3 +137,38 @@ def test_stop_lines():
     assert r == {"kind": "stop", "what": "systemd stopping"}
     assert parse_line("Stopped radiod@b4.service - ka9q-radio SDR daemon.") is None
     assert parse_line("RX888 measured sample rate error: 1 Hz vs nominal 2 Hz") is None
+
+
+
+# rx888 2591a1a5: fixed-width fields and the FX3 DMA rate at the end.
+ALIGNED = ("RX888 measured sample rate:   129,601,352.8 Hz vs nominal 129,600,000.000000 Hz "
+           "(   +10.44 ppm); USB xfers ok  +29667 failed    +0 short    +0 "
+           "(zero-filled             0 samples); FX3 PIB errors +0  ; FX3 DMA     -0.12 ppm")
+
+
+def test_aligned_rate_line_parses():
+    r = parse_line(ALIGNED)
+    assert r["kind"] == "rate"
+    assert r["rate_hz"] == 129601352.8 and r["nominal_hz"] == 129600000.0
+    assert r["ppm"] == 10.44
+    assert (r["xfers_ok"], r["xfers_failed"], r["xfers_short"]) == (29667, 0, 0)
+    assert r["missing_samples"] == 0 and r["fx3_pib"] == 0
+    assert r["fx3_dma_ppm"] == -0.12
+
+
+def test_aligned_rate_line_dma_na_and_c_locale():
+    line = ("RX888 measured sample rate:     127676196.2 Hz vs nominal 129600000.000000 Hz "
+            "(-14844.17 ppm); USB xfers ok  +29225 failed   +12 short    +3 "
+            "(zero-filled       4194304 samples); FX3 PIB errors n/a ; FX3 DMA n/a")
+    r = parse_line(line)
+    assert r["ppm"] == -14844.17 and r["xfers_failed"] == 12 and r["xfers_short"] == 3
+    assert r["missing_samples"] == 4194304
+    assert r["fx3_pib"] is None and r["fx3_dma_ppm"] is None
+
+
+def test_old_rate_line_has_no_dma():
+    line = ("RX888 measured sample rate: 129,598,076.7 Hz vs nominal 129,600,000.000000 Hz "
+            "(-14.84 ppm); USB xfers ok +29666 failed +0 short +0 (zero-filled 0 samples); "
+            "FX3 PIB errors +0")
+    r = parse_line(line)
+    assert r["fx3_pib"] == 0 and r["fx3_dma_ppm"] is None and r["ppm"] == -14.84

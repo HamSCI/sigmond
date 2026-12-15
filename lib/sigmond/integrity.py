@@ -33,11 +33,14 @@ def _int(text: str) -> int:
 
 # The fork's per-minute line (ka9q-radio src/rx888.c, clock-step-logging +
 # clock-rate-log).  The older fork (slipfix, on AC0G-B4) ends "(zero-filled N
-# samples)" with no FX3 field.
+# samples)" with no FX3 field.  Since rx888 2591a1a5 the numbers are padded to
+# fixed widths (runs of spaces) and the line ends "; FX3 DMA <ppm> ppm" (or
+# "n/a"): the rate the FX3 itself moved samples at, from its DMA buffer count.
 _RATE = re.compile(
-    rf"RX888 measured sample rate: ({_NUM}) Hz vs nominal ({_NUM}) Hz "
-    rf"\(({_NUM}) ppm\); USB xfers ok \+(\d+) failed \+(\d+) short \+(\d+) "
-    rf"\((?:missing|zero-filled) ({_NUM}) samples\)(?:; FX3 PIB errors (n/a|\+\d+))?")
+    rf"RX888 measured sample rate:\s+({_NUM}) Hz vs nominal\s+({_NUM}) Hz\s+"
+    rf"\(\s*({_NUM}) ppm\);\s+USB xfers ok\s+\+(\d+)\s+failed\s+\+(\d+)\s+short\s+\+(\d+)\s+"
+    rf"\((?:missing|zero-filled)\s+({_NUM}) samples\)"
+    rf"(?:; FX3 PIB errors (n/a|\+\d+))?(?:\s*; FX3 DMA\s+(n/a|{_NUM} ppm))?")
 
 # The fork's step line: fires only above clock-step-threshold (default 50 ms).
 _STEPPED = re.compile(
@@ -79,7 +82,9 @@ def parse_line(text) -> Optional[dict]:
                 "xfers_ok": int(m.group(4)), "xfers_failed": int(m.group(5)),
                 "xfers_short": int(m.group(6)),
                 "missing_samples": _int(m.group(7)),
-                "fx3_pib": None if pib == "n/a" else int(pib[1:])}
+                "fx3_pib": None if pib == "n/a" else int(pib[1:]),
+                "fx3_dma_ppm": (None if not m.group(9) or m.group(9) == "n/a"
+                                else _num(m.group(9).split()[0]))}
     m = _STEPPED.search(text)
     if m:
         return {"kind": "stepped", "move_s": _num(m.group(1)),
