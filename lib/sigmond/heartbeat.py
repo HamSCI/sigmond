@@ -541,6 +541,7 @@ def _map_integrity(raw) -> dict:
             d.update(input_lost_samples=d["rob_lost_samples"],
                      loss_minutes=d["rob_loss_minutes"], ok_minutes=len(rob),
                      floor_samples=INTEGRITY_TRANSFER_SAMPLES)
+        _radiod_load(d, rs)
         radiods[rid] = d
         input_loss = (bool(steps) if ruler == "status"
                       else (d["input_lost_samples"] or 0) > 0)
@@ -570,7 +571,7 @@ def _map_integrity(raw) -> dict:
             + "".join(f" · {word} {d[k]:g}{unit}" for k, word, unit in _EXTRA_LOSS
                       if (d[k] or 0) > 0))
     reason = "; ".join(parts)
-    data = {"radiods": radiods}
+    data = {"radiods": radiods, "load": _load_summary((raw or {}).get("load"))}
     if any_loss:
         return _block("INVALID", reason, data)
     if any_blind:
@@ -598,6 +599,82 @@ IN_RADIOD_RULER_COVERAGE = 0.75
 #: A STEPPED line this close (s) to radiod stopping is a shutdown artifact
 #: (as sigmond.integrity.SHUTDOWN_STEP_WINDOW_S; not imported, see above).
 SHUTDOWN_STEP_WINDOW_S = 2.0
+
+
+def _nums(values):
+    return [v for v in values if isinstance(v, (int, float)) and not isinstance(v, bool)]
+
+
+def _mean(values):
+    vals = _nums(values)
+    return round(sum(vals) / len(vals), 2) if vals else None
+
+
+def _radiod_load(d: dict, rows) -> None:
+    """radiod's CPU (% of one core) and channel count over the hour."""
+    cpu = _nums(r.get("radiod_cpu_pct") for r in rows)
+    ch = _nums(r.get("channels") for r in rows)
+    d["radiod_cpu_pct_mean"] = _mean(cpu)
+    d["radiod_cpu_pct_max"] = max(cpu) if cpu else None
+    d["channels"] = ch[-1] if ch else None
+    d["channels_max"] = max(ch) if ch else None
+
+
+def _load_summary(rows):
+    """An hour of the sampler's ``load`` lines -> one load object, or None
+    when the sampler wrote none (an older sampler).  Load never moves the
+    verdict; it sits beside it so a loss can be tied to what the box did."""
+    rows = [r for r in rows or [] if isinstance(r, dict)]
+    if not rows:
+        return None
+
+    def col(key):
+        return [r.get(key) for r in rows]
+
+    def total(key):
+        vals = _nums(col(key))
+        return sum(vals) if vals else None
+
+    cores = _nums(col("cores"))
+    per_core = {}
+    for r in rows:
+        busy = r.get("cpu_core_busy_pct")
+        if isinstance(busy, list):
+            for i, v in enumerate(busy):
+                if isinstance(v, (int, float)):
+                    per_core.setdefault(i, []).append(v)
+    core_means = {i: sum(v) / len(v) for i, v in per_core.items()}
+    busiest = max(core_means, key=core_means.get) if core_means else None
+    mem = _nums(col("mem_available_mb"))
+    rx = _nums(col("net_rx_Bps"))
+    ifaces = [i for i in col("net_iface") if isinstance(i, str)]
+    out = {
+        "minutes": len(rows),
+        "cores": cores[-1] if cores else None,
+        "cpu_busy_mean_pct": _mean(col("cpu_busy_mean_pct")),
+        "cpu_busy_max_pct": max(_nums(col("cpu_busy_max_pct")), default=None),
+        "cpu_busiest_core": busiest,
+        "cpu_busiest_core_mean_pct": (round(core_means[busiest], 2)
+                                      if busiest is not None else None),
+        "cpu_steal_mean_pct": _mean(col("cpu_steal_pct")),
+        "cpu_steal_max_pct": max(_nums(col("cpu_steal_pct")), default=None),
+        "mem_available_min_mb": min(mem) if mem else None,
+    }
+    for res in ("cpu", "memory", "io"):
+        out[f"psi_{res}_some_avg60_mean"] = _mean(col(f"psi_{res}_some_avg60"))
+        stall = total(f"psi_{res}_some_stall_ms")
+        out[f"psi_{res}_some_stall_s"] = round(stall / 1000.0, 3) if stall is not None else None
+    out.update({
+        "udp_in_errors": total("udp_in_errors"),
+        "udp_rcvbuf_errors": total("udp_rcvbuf_errors"),
+        "net_iface": ifaces[-1] if ifaces else None,
+        "net_rx_Bps_mean": _mean(rx),
+        "net_rx_Bps_max": max(rx) if rx else None,
+        "net_rx_drops": total("net_rx_drops"),
+        "clients": sorted({c for r in rows for c in r.get("clients") or []
+                           if isinstance(c, str)}),
+    })
+    return out
 
 
 def _row_source(row: dict):
@@ -1380,12 +1457,14 @@ def _read_integrity(directory: str = INTEGRITY_DIR,
     now = time.time() if now is None else now
     if not os.path.isdir(directory):
         raise ReaderUnavailable(f"{directory} missing — integrity sampler never ran")
-    rows = [r for r in _integrity_rows(directory, now) if r.get("kind") == "radiod"]
+    every = _integrity_rows(directory, now)
+    rows = [r for r in every if r.get("kind") == "radiod"]
     newest = max((r["_t"] for r in rows), default=None)
     if newest is None or now - newest > INTEGRITY_MAX_AGE_SEC:
         raise ReaderUnavailable(
             f"integrity sampler has no row in the last {INTEGRITY_MAX_AGE_SEC} s")
-    return {"rows": rows, "now": now}
+    return {"rows": rows, "now": now,
+            "load": [r for r in every if r.get("kind") == "load"]}
 
 
 def _with_levels(raw, directory: str, now: Optional[float] = None):

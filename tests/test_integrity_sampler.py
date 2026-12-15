@@ -176,7 +176,7 @@ def test_status_error_still_writes_row(tmp_path):
 
 def test_no_radiod_running_writes_only_sampler_line(tmp_path):
     src.sample_once(NOW, paths(tmp_path), Fake(radiods=()))
-    assert [l["kind"] for l in lines(tmp_path)] == ["client", "sampler"]
+    assert [l["kind"] for l in lines(tmp_path)] == ["client", "load", "sampler"]
 
 
 def test_restart_count_is_a_delta(tmp_path):

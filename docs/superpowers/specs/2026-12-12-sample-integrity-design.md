@@ -176,3 +176,11 @@ address (today's poll read it from `/etc/radio/radiod@<id>.conf`), and the exact
 - A STEPPED line within 2 s of radiod stopping (systemd's "Stopping radiod@…" or rx888.c's
   "rx888 stopped") marks the sample count halting while the clock runs on.  The sampler counts it
   in `shutdown_steps`, never as loss; the stop itself shows as downtime.
+- Each minute the sampler also writes a `load` line (12-14), so a loss can be tied to what the box
+  was doing: per-core busy % from `/proc/stat` (steal apart), MemAvailable, PSI for cpu, memory
+  and io (avg60 and stall time), UDP InErrors and RcvbufErrors from `/proc/net/snmp` (the host's
+  own packet-drop count), rx bytes/s and drops on radiod's `iface` (else all interfaces but `lo`),
+  and the client units running.  Each radiod row carries radiod's CPU (% of one core, from its
+  cgroup's `cpu.stat`, else its PID) and its channel count.  The heartbeat sums the hour into
+  `data.load` and per-radiod `radiod_cpu_pct_mean/max` and `channels`.  Load never moves the
+  verdict.  A missing file reads null.  The reads cost under 1 ms of CPU per run.

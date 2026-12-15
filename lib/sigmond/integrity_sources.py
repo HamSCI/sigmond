@@ -54,6 +54,18 @@ MEASURED_A_NOTE = "not measured yet (status ruler too coarse for 0.1 ppm)"
 CLIENT_UNIT_PATTERNS = ("timestd-core-recorder.service", "*-recorder@*.service")
 
 _STATUS_KEY = re.compile(r"^\s*status\s*=\s*([^\s#]+)", re.M)
+_IFACE_KEY = re.compile(r"^\s*iface\s*=\s*([^\s#]+)", re.M)
+
+#: The /proc files one minute of load reads (each a few kB, read in microseconds).
+LOAD_FILES = {"stat": "/proc/stat", "meminfo": "/proc/meminfo",
+              "pressure_cpu": "/proc/pressure/cpu",
+              "pressure_memory": "/proc/pressure/memory",
+              "pressure_io": "/proc/pressure/io",
+              "snmp": "/proc/net/snmp", "netdev": "/proc/net/dev"}
+#: A gap between two load reads longer than this gives no delta: an average
+#: over an hour the sampler missed would smear whatever happened in it.
+MAX_LOAD_GAP_S = 600.0
+CGROUP_ROOT = "/sys/fs/cgroup"
 
 
 # ---------------------------------------------------------------------------
@@ -72,6 +84,20 @@ def status_address(radiod_id: str, conf_dir: str = RADIO_CONF_DIR) -> str:
         if m:
             return m.group(1)
     return f"{radiod_id}-status.local"
+
+
+def radiod_iface(radiod_id: str, conf_dir: str = RADIO_CONF_DIR):
+    """The interface radiod's config names for its multicast, or None."""
+    confs = [os.path.join(conf_dir, f"radiod@{radiod_id}.conf")]
+    confs += sorted(glob.glob(os.path.join(conf_dir, f"radiod@{radiod_id}.conf.d", "*.conf")))
+    for path in confs:
+        try:
+            m = _IFACE_KEY.search(Path(path).read_text())
+        except OSError:
+            continue
+        if m:
+            return m.group(1)
+    return None
 
 
 def parse_journal_json(text: str):
@@ -128,6 +154,184 @@ def downtime_from_show(text: str, since: float, now: float) -> dict:
     if down is not None:
         down = round(max(0.0, down), 3)
     return {"radiod_down_s": down, "nrestarts": nrestarts}
+
+
+def unit_identity(text: str) -> dict:
+    """ActiveState, ControlGroup and MainPID from ``systemctl show``."""
+    d = dict(l.split("=", 1) for l in (text or "").splitlines() if "=" in l)
+    try:
+        pid = int(d.get("MainPID", "")) or None
+    except ValueError:
+        pid = None
+    return {"active": d.get("ActiveState") in ("active", "reloading"),
+            "cgroup": d.get("ControlGroup") or None, "main_pid": pid}
+
+
+def usec_from_cpu_stat(text: str):
+    """usage_usec from a cgroup v2 cpu.stat: every thread of the unit."""
+    m = re.search(r"^usage_usec (\d+)$", text or "", re.M)
+    return int(m.group(1)) if m else None
+
+
+def usec_from_proc_stat(text: str, ticks: int):
+    """utime + stime from /proc/<pid>/stat (all threads), in microseconds."""
+    try:
+        fields = (text or "").rsplit(")", 1)[1].split()
+        return int(round((int(fields[11]) + int(fields[12])) * 1e6 / ticks))
+    except (IndexError, ValueError, ZeroDivisionError):
+        return None
+
+
+def radiod_cpu_pct(prev, reading, now):
+    """(radiod's CPU as % of one core since the last run, state to keep).
+
+    ``reading`` is {"usec", "key"} or None.  A new key (cgroup recreated, new
+    PID) or a counter that went down gives no figure this minute."""
+    if not reading or reading.get("usec") is None:
+        return None, None
+    st = {"usec": reading["usec"], "key": reading.get("key"), "t": now}
+    if not isinstance(prev, dict) or prev.get("key") != st["key"]:
+        return None, st
+    dt = now - float(prev.get("t") or 0)
+    du = st["usec"] - int(prev.get("usec") or 0)
+    if dt <= 0 or dt > MAX_LOAD_GAP_S or du < 0:
+        return None, st
+    return round(100.0 * du / (dt * 1e6), 2), st
+
+
+def _cpu_counters(text):
+    """[(busy, steal, total)] per core from /proc/stat, or None."""
+    cores = []
+    for line in (text or "").splitlines():
+        parts = line.split()
+        if not parts or not re.fullmatch(r"cpu\d+", parts[0]):
+            continue
+        try:
+            v = [int(x) for x in parts[1:9]]
+        except ValueError:
+            return None
+        if len(v) < 8:
+            return None
+        total = sum(v)          # guest time already sits inside user
+        idle = v[3] + v[4]
+        cores.append((total - idle - v[7], v[7], total))
+    return cores or None
+
+
+def _meminfo_mb(text):
+    m = re.search(r"^MemAvailable:\s+(\d+) kB", text or "", re.M)
+    return int(m.group(1)) // 1024 if m else None
+
+
+def _psi(text):
+    """(some avg60, some total us) from /proc/pressure/<res>, or (None, None)."""
+    m = re.search(r"^some avg10=[\d.]+ avg60=([\d.]+) avg300=[\d.]+ total=(\d+)",
+                  text or "", re.M)
+    return (float(m.group(1)), int(m.group(2))) if m else (None, None)
+
+
+def _udp(text):
+    """(InErrors, RcvbufErrors) from /proc/net/snmp, or None."""
+    rows = [l.split() for l in (text or "").splitlines() if l.startswith("Udp:")]
+    if len(rows) < 2:
+        return None
+    d = dict(zip(rows[0][1:], rows[1][1:]))
+    try:
+        return int(d["InErrors"]), int(d["RcvbufErrors"])
+    except (KeyError, ValueError):
+        return None
+
+
+def _netdev(text):
+    """{iface: (rx bytes, rx drops)} from /proc/net/dev."""
+    out = {}
+    for line in (text or "").splitlines():
+        if ":" not in line:
+            continue
+        name, rest = line.split(":", 1)
+        f = rest.split()
+        try:
+            out[name.strip()] = (int(f[0]), int(f[3]))
+        except (IndexError, ValueError):
+            continue
+    return out
+
+
+def load_minute(texts, prev, now, iface=None, clients=None):
+    """One minute of host load -> (the ``load`` line, counters for next run).
+
+    Levels (MemAvailable, PSI avg60) read every minute; rates and counters
+    (CPU, PSI stall, UDP errors, rx bytes) need the previous run's counters
+    and read null on the first run, after a gap, or when a counter fell."""
+    texts = texts or {}
+    prev = prev if isinstance(prev, dict) else {}
+    dt = now - float(prev.get("t") or 0) if prev.get("t") else None
+    fresh = dt is not None and 0 < dt <= MAX_LOAD_GAP_S
+
+    def delta(new, old):
+        if not fresh or new is None or old is None or new < old:
+            return None
+        return new - old
+
+    line = {"kind": "load", "utc": integrity._utc_text(now)}
+    state = {"t": now}
+
+    cores = _cpu_counters(texts.get("stat"))
+    line["cores"] = len(cores) if cores else None
+    busy = steal_pct = None
+    old = prev.get("cpu")
+    if cores and fresh and isinstance(old, list) and len(old) == len(cores):
+        busy, st, tt = [], 0, 0
+        for (b, s_, t), (ob, os_, ot) in zip(cores, old):
+            if t <= ot or b < ob:
+                busy = None
+                break
+            busy.append(round(100.0 * (b - ob) / (t - ot), 1))
+            st, tt = st + s_ - os_, tt + t - ot
+        if busy is not None and tt > 0:
+            steal_pct = round(100.0 * st / tt, 2)
+    line["cpu_core_busy_pct"] = busy
+    line["cpu_busy_mean_pct"] = round(sum(busy) / len(busy), 1) if busy else None
+    line["cpu_busy_max_pct"] = max(busy) if busy else None
+    line["cpu_busiest_core"] = busy.index(max(busy)) if busy else None
+    line["cpu_steal_pct"] = steal_pct
+    state["cpu"] = [list(c) for c in cores] if cores else None
+
+    line["mem_available_mb"] = _meminfo_mb(texts.get("meminfo"))
+
+    state["psi"] = {}
+    for res in ("cpu", "memory", "io"):
+        avg60, total = _psi(texts.get(f"pressure_{res}"))
+        d = delta(total, (prev.get("psi") or {}).get(res))
+        line[f"psi_{res}_some_avg60"] = avg60
+        line[f"psi_{res}_some_stall_ms"] = round(d / 1000.0, 1) if d is not None else None
+        state["psi"][res] = total
+
+    udp = _udp(texts.get("snmp"))
+    old = prev.get("udp") if isinstance(prev.get("udp"), list) else [None, None]
+    line["udp_in_errors"] = delta(udp[0], old[0]) if udp else None
+    line["udp_rcvbuf_errors"] = delta(udp[1], old[1]) if udp else None
+    state["udp"] = list(udp) if udp else None
+
+    nd = _netdev(texts.get("netdev"))
+    if iface and iface in nd:
+        name, rx = iface, nd[iface]
+    elif nd:
+        name = "total"
+        rx = (sum(v[0] for k, v in nd.items() if k != "lo"),
+              sum(v[1] for k, v in nd.items() if k != "lo"))
+    else:
+        name, rx = None, None
+    old = prev.get("net") if isinstance(prev.get("net"), dict) else {}
+    same = old.get("iface") == name
+    d_bytes = delta(rx[0], old.get("rx")) if rx and same else None
+    line["net_iface"] = name
+    line["net_rx_Bps"] = round(d_bytes / dt, 1) if d_bytes is not None else None
+    line["net_rx_drops"] = delta(rx[1], old.get("drops")) if rx and same else None
+    state["net"] = {"iface": name, "rx": rx[0], "drops": rx[1]} if rx else {}
+
+    line["clients"] = sorted(clients or [])
+    return line, state
 
 
 def status_from_packets(packets):
@@ -259,9 +463,42 @@ class Sources:
 
     def unit_downtime(self, unit, since, now):
         out = _run(["systemctl", "show", "--timestamp=unix", "-p",
-                    "ActiveState,ActiveEnterTimestamp,InactiveEnterTimestamp,NRestarts",
-                    unit]).stdout
-        return downtime_from_show(out, since, now)
+                    "ActiveState,ActiveEnterTimestamp,InactiveEnterTimestamp,NRestarts,"
+                    "ControlGroup,MainPID", unit]).stdout
+        return {**downtime_from_show(out, since, now), **unit_identity(out)}
+
+    def cpu_usec(self, cgroup, pid):
+        """The unit's CPU time: its cgroup's usage_usec (every process and
+        thread), else its main PID's utime + stime."""
+        if cgroup:
+            try:
+                usec = usec_from_cpu_stat(
+                    Path(CGROUP_ROOT + cgroup, "cpu.stat").read_text())
+                if usec is not None:
+                    return {"usec": usec, "key": cgroup}
+            except OSError:
+                pass
+        if pid:
+            try:
+                usec = usec_from_proc_stat(Path(f"/proc/{pid}/stat").read_text(),
+                                           os.sysconf("SC_CLK_TCK"))
+                if usec is not None:
+                    return {"usec": usec, "key": f"pid:{pid}"}
+            except (OSError, ValueError):
+                pass
+        return None
+
+    def load_texts(self):
+        out = {}
+        for key, path in LOAD_FILES.items():
+            try:
+                out[key] = Path(path).read_text()
+            except OSError:
+                out[key] = None
+        return out
+
+    def radiod_iface(self, rid):
+        return radiod_iface(rid)
 
     def sdr_events_since(self, path, since):
         kinds = []
@@ -292,7 +529,7 @@ class Sources:
             d = self.unit_downtime(unit, since, now)
             lines.append({"kind": "client", "utc": integrity._utc_text(now),
                           "client": unit, "down_s": d["radiod_down_s"],
-                          "nrestarts": d["nrestarts"]})
+                          "nrestarts": d["nrestarts"], "active": d.get("active")})
         return lines
 
     def authority(self):
@@ -411,6 +648,7 @@ def sample_once(now: float, paths: dict, sources, write: bool = True) -> list:
         cursor, new_n = rs.get("cursor"), rs.get("nrestarts")
         journal, status, drops = [], None, None
         downtime = {"radiod_down_s": None, "restarts": None, "causes": list(events)}
+        cpu_pct, cpu_state = None, rs.get("cpu")
         try:
             if time.monotonic() - t0 > RUN_DEADLINE_S:
                 raise TimeoutError("run deadline passed before this radiod")
@@ -420,6 +658,13 @@ def sample_once(now: float, paths: dict, sources, write: bool = True) -> list:
             downtime["radiod_down_s"] = dt.get("radiod_down_s")
             downtime["restarts"] = ((new_n - old_n) if isinstance(old_n, int)
                                     and isinstance(new_n, int) else None)
+            reader = getattr(sources, "cpu_usec", None)
+            if reader is not None and (dt.get("cgroup") or dt.get("main_pid")):
+                try:
+                    cpu_pct, cpu_state = radiod_cpu_pct(
+                        rs.get("cpu"), reader(dt.get("cgroup"), dt.get("main_pid")), now)
+                except Exception:                                # noqa: BLE001
+                    cpu_pct, cpu_state = None, None
             journal, cursor = sources.journal_since(unit, rs.get("cursor"))
             cursor = cursor or rs.get("cursor")
             if active:
@@ -439,18 +684,41 @@ def sample_once(now: float, paths: dict, sources, write: bool = True) -> list:
         row["a_declared_note"] = declared["note"]
         row["a_config_disagrees"] = declared.get("config_disagrees")
         row["a_measured_note"] = measured["note"]
+        row["radiod_cpu_pct"] = cpu_pct
+        row["channels"] = len(drops) if drops else None
         out.append(row)
-        state[rid] = {"prev": new_prev, "cursor": cursor, "nrestarts": new_n}
+        state[rid] = {"prev": new_prev, "cursor": cursor, "nrestarts": new_n,
+                      "cpu": cpu_state}
 
     if len(radiods) != 1 and sidecars:
         fill = sum(int(r[1]) - int(r[0]) for sc in sidecars
                    for r in sc.get("fill_runs") or [] if len(r) == 2)
         out.append({"kind": "timestd", "utc": integrity._utc_text(now),
                     "client_fill_samples": fill, "sidecars": len(sidecars)})
+    clients = []
     try:
-        out.extend(sources.client_lines(now, since))
+        clients = sources.client_lines(now, since)
+        out.extend(clients)
     except Exception as exc:                                     # noqa: BLE001
         errors.append(f"clients: {exc.__class__.__name__}: {exc}")
+    # Load beside the minute: never fails the run; absent sources read null.
+    texts = {}
+    try:
+        reader = getattr(sources, "load_texts", None)
+        texts = reader() if reader is not None else {}
+    except Exception as exc:                                     # noqa: BLE001
+        errors.append(f"load: {exc.__class__.__name__}: {exc}")
+    iface = None
+    try:
+        find = getattr(sources, "radiod_iface", None)
+        if find is not None:
+            iface = next((i for i in (find(r[0]) for r in radiods) if i), None)
+    except Exception:                                            # noqa: BLE001
+        iface = None
+    active = [c["client"] for c in clients if isinstance(c, dict) and (
+        c.get("active") if "active" in c else c.get("down_s") == 0)]
+    load, state["_load"] = load_minute(texts, state.get("_load"), now, iface, active)
+    out.append(load)
     sampler = {"kind": "sampler", "utc": integrity._utc_text(now),
                "radiods": len(radiods),
                "cpu_s": round(time.process_time() - cpu0, 4),
