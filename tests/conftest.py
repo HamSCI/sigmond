@@ -458,3 +458,34 @@ def _station_role_in_tmp(tmp_path, monkeypatch):
     monkeypatch.setattr("sigmond.station_role.ROLE_PATH", p)
     monkeypatch.setenv("SIGMOND_STATION_ROLE_PATH", str(p))
     monkeypatch.setenv("SIGMOND_FIRSTRUN_ROLE_FILE", str(p))
+
+
+@pytest.fixture(scope='session')
+def _healthy_sysctl_tree(tmp_path_factory):
+    """One healthy sysctl.d tree for the whole session: sigmond's file
+    current, rmem_max 64 MiB, rmem_default 8 MiB.  Built once, since the
+    devbox's /tmp is a tmpfs with a fixed inode count."""
+    from sigmond import sysctl_rmem
+    root = tmp_path_factory.mktemp('no-host-sysctl')
+    d = root / 'sysctl.d'
+    d.mkdir()
+    (d / sysctl_rmem.SIGMOND_CONF_NAME).write_text(sysctl_rmem.SIGMOND_CONF_TEXT)
+    (root / 'rmem_max').write_text(f'{sysctl_rmem.CEILING}\n')
+    (root / 'rmem_default').write_text(f'{sysctl_rmem.DEFAULT}\n')
+    return root
+
+
+@pytest.fixture(autouse=True)
+def _no_host_sysctl(monkeypatch, _healthy_sysctl_tree):
+    """Point sigmond.sysctl_rmem at the healthy tree, so `smd align`,
+    `smd apply` and `smd doctor` never read or rewrite the host's
+    /etc/sysctl.d in a test, and a devbox's stock 208 KiB ceiling reads as
+    nothing to do.  On that tree a repair changes nothing, so tests share
+    it.  A test that patches these itself runs after this and wins."""
+    from sigmond import sysctl_rmem
+    root = _healthy_sysctl_tree
+    monkeypatch.setattr(sysctl_rmem, 'SYSCTL_D', root / 'sysctl.d')
+    monkeypatch.setattr(sysctl_rmem, 'SYSCTL_DIRS', (root / 'sysctl.d',))
+    monkeypatch.setattr(sysctl_rmem, 'SYSCTL_CONF', root / 'sysctl.conf')
+    monkeypatch.setattr(sysctl_rmem, 'RMEM_PROC', root / 'rmem_max')
+    monkeypatch.setattr(sysctl_rmem, 'RMEM_DEFAULT_PROC', root / 'rmem_default')

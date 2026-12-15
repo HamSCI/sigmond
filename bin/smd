@@ -7132,7 +7132,7 @@ _PRELOAD_MODULES = {
                'sigmond.receivers', 'sigmond.bringup', 'sigmond.sources',
                'sigmond.environment', 'sigmond.paths', 'sigmond.safe_write',
                'sigmond.station_role'),
-    'align': ('sigmond.radiod_confs', 'sigmond.align', 'sigmond.service_events',
+    'align': ('sigmond.radiod_confs', 'sigmond.align', 'sigmond.sysctl_rmem', 'sigmond.service_events',
               # coordination.write_host_identity's grid check
               'sigmond.client_identity',
               # _align_units_started_at's systemd 249 fallback
@@ -10769,6 +10769,13 @@ def _align_apply(args) -> int:
             # them down, so a station installed before one arrived never got
             # it (the RX888 wait, v3.98).
             steps = steps + _align_radiod_dropins(Path(base) / 'sigmond')
+        # The socket-buffer ceiling: hf-timestd's old 99-timestd.conf beat
+        # sigmond's 64 MiB, and only its install.sh moved it.  Restarts
+        # nothing; the restarts below pick the new ceiling up.
+        try:
+            steps = steps + _align_sysctl_rmem(True)
+        except Exception as exc:  # never blocks the run
+            steps = steps + [align_apply.Step('sysctl-rmem', 'left', str(exc))]
         # Every pin comes from the release (v3.94 Task 9): the station pin
         # file goes, and the operator catalog keeps only what differs.
         pins_failed = (_align_station_pins(True)
@@ -11827,6 +11834,11 @@ def cmd_align(args) -> int:
     for timer in own_due:
         print(f'  would enable {timer} (sigmond)')
     pins_due = (_align_station_pins(False) | _align_catalog_prune(False))
+    try:
+        rmem_due = bool(_align_sysctl_rmem(False))
+    except Exception as exc:
+        print(f'  socket buffers: could not read sysctl.d ({exc})')
+        rmem_due = False
     # A candidate has no tag on GitHub yet: read its files at its commit.
     files = align.image_file_drift(rel.appliance_commit if rel.candidate else rel.tag)
     from sigmond import align_apply as _aa
@@ -11882,7 +11894,7 @@ def cmd_align(args) -> int:
     else:
         _align_print_drift(report)
     pending = (counts['move'] or rebuilds or native_due or counts['refuse'] or counts['missing'] or stale
-               or unverified or stale_now or pins_due or moves_due)
+               or unverified or stale_now or pins_due or moves_due or rmem_due)
     return 1 if pending else 0
 
 
@@ -12841,6 +12853,13 @@ def collect_findings(base='/opt/git/sigmond', strict: bool = True) -> tuple:
     _guarded('chrony-refclock-captured', _chrony_captured)
     _guarded('radiod-dropins', _radiod_dropins)
     _guarded('qga-dropin', _qga_dropin)
+    def _rmem() -> None:
+        # The socket-buffer ceiling, and the sysctl.d file that sets it.
+        # 99-timestd.conf capped seven stations at 16 MiB (2026-12-15).
+        # See _rmem_findings.
+        findings.extend(_rmem_findings())
+
+    _guarded('rmem', _rmem)
     def _decoders() -> None:
         # Which decoder build is actually live, and does it match the one
         # asked for?  A station decodes happily with the wrong one.
@@ -17154,12 +17173,9 @@ def _ensure_multicast_rcvbuf(dry_run: bool = False) -> bool:
 
     conf_path = Path('/etc/sysctl.d/99-sigmond-multicast.conf')
     mib = RCVBUF_RECOMMENDED_BYTES // (1024 * 1024)
-    desired = (
-        "# Managed by sigmond (smd apply).  Raises the kernel socket-buffer\n"
-        "# ceiling so ka9q-python's 8 MiB SO_RCVBUF multicast request is not\n"
-        "# clamped — stock Debian's ~208 KiB drops every multicast subscriber.\n"
-        f"net.core.rmem_max = {RCVBUF_RECOMMENDED_BYTES}\n"
-    )
+    # One text for this and align's repair (sigmond.sysctl_rmem), so the two
+    # never rewrite each other's file.
+    from sigmond.sysctl_rmem import SIGMOND_CONF_TEXT as desired
     try:
         live = int(RCVBUF_PROC_PATH.read_text().strip())
     except Exception:
@@ -17404,6 +17420,18 @@ def cmd_apply(args) -> int:
     # so they bind against the raised ceiling; harmonize.py checks it.
     something_changed |= _ensure_multicast_rcvbuf(dry_run=dry_run)
     something_changed |= _ensure_usbfs_memory(dry_run=dry_run)
+    # hf-timestd's old 99-timestd.conf beat sigmond's ceiling; move it as
+    # its install.sh does (sigmond.sysctl_rmem).  Restarts nothing.
+    try:
+        if dry_run:
+            _align_sysctl_rmem(False)
+        else:
+            for st in _align_sysctl_rmem(True):
+                (_ok if st.outcome == 'installed' else _warn)(
+                    f'socket buffers: {st.detail}')
+                something_changed |= st.outcome == 'installed'
+    except Exception as exc:  # best-effort, like the steps around it
+        _warn(f'socket buffers: {exc}')
     # A radiod declared on another host: the 239/8→lo route must go, or this
     # host hears nothing from it.  `smd install` did this alone before, so a
     # decoder host that gained a remote radiod kept the route (2026-11-01).
@@ -17993,6 +18021,79 @@ def _ready_pairs(pairs) -> tuple:
 # (_align_radiod_dropins): before v3.98 only install.sh did, so a station
 # installed before a helper arrived never got it.
 _RADIOD_DROPIN_HELPERS = ('sigmond-sdr-event', 'sigmond-rx888-wait')
+
+
+def _align_sysctl_rmem(apply: bool, *, run=None) -> list:
+    """Repair a stale socket-buffer ceiling (sigmond.sysctl_rmem.repair):
+    hf-timestd's old 99-timestd.conf (16 MiB) sorted after sigmond's
+    99-sigmond-multicast.conf (64 MiB) and won.  hf-timestd's install.sh
+    renames it 60-timestd.conf since f6872a80, and updates never rerun
+    install.sh, so align and apply make the move.  Restarts nothing.
+
+    With ``apply`` False, print what --apply would do and change nothing;
+    return a truthy list when something is due.  With ``apply`` True,
+    return at most one align_apply.Step naming what changed and rmem_max
+    before and after; a file this does not own that undercuts sigmond's
+    value is warned about and left as it stands."""
+    from sigmond import align_apply, sysctl_rmem
+    r = sysctl_rmem.repair(apply=apply, run=run or _run)
+    for w in r.warnings:
+        if apply:
+            _warn(f'socket buffers: {w}')
+        else:
+            print(f'  socket buffers: {w}')
+    if not apply:
+        if r.pending:
+            print(f'  socket buffers: {r.line()}')
+            return [r.line()]
+        return []
+    if r.errors:
+        return [align_apply.Step('sysctl-rmem', 'left',
+                                 f'{r.line()}; could not finish: {"; ".join(r.errors)}')]
+    if r.changed:
+        return [align_apply.Step('sysctl-rmem', 'installed', r.line())]
+    return []
+
+
+def _rmem_findings() -> list:
+    """The effective net.core.rmem_max or rmem_default below what sigmond's
+    99-sigmond-multicast.conf sets, naming the sysctl.d file that wins.
+    Only where sigmond's own file is installed: a host without it is
+    `smd apply`'s first job, and harmonize's kernel_rcvbuf_adequate rule
+    reports it."""
+    from sigmond import sysctl_rmem
+    from sigmond.doctor import Finding
+    if not (Path(sysctl_rmem.SYSCTL_D) / sysctl_rmem.SIGMOND_CONF_NAME).exists():
+        return []
+    out = []
+    for key, ours, proc, kind in (
+            (sysctl_rmem.RMEM_MAX, sysctl_rmem.CEILING, sysctl_rmem.RMEM_PROC, 'rmem-low'),
+            (sysctl_rmem.RMEM_DEFAULT, sysctl_rmem.DEFAULT,
+             sysctl_rmem.RMEM_DEFAULT_PROC, 'rmem-default-low')):
+        now = sysctl_rmem.live(proc)
+        if now is None or now >= ours:
+            continue
+        win = sysctl_rmem.winner(key)
+        name = win[0].name if win else None
+        if win is None:
+            where = 'no sysctl.d file sets it'
+        elif name == sysctl_rmem.SIGMOND_CONF_NAME:
+            where = f'{win[0]} sets {win[1]} but is not loaded'
+        else:
+            where = f'{win[0]} wins with {win[1]}'
+        if name == sysctl_rmem.TIMESTD_OLD:
+            fix = 'smd align --apply (or smd apply) moves it to 60-timestd.conf'
+        elif name == sysctl_rmem.SIGMOND_CONF_NAME or (
+                win is not None and win[0].name < sysctl_rmem.SIGMOND_CONF_NAME
+                and win[0].parent.name.endswith('sysctl.d')):
+            # Sorts before sigmond's file: sigmond's file is stale or unloaded.
+            fix = 'smd align --apply (or smd apply) rewrites and reloads sigmond\'s file'
+        else:
+            fix = 'edit or remove that file by hand, then run sysctl --system'
+        out.append(Finding('sigmond', kind,
+                           f'{key} is {now}, below sigmond\'s {ours}: {where}; '
+                           f'{fix}.  Services pick up the change at their next restart'))
+    return out
 
 
 def _align_radiod_dropins(sigmond_repo, *, systemd_dir: Path = Path('/etc/systemd/system'),
