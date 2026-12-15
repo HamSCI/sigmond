@@ -311,6 +311,21 @@ def migrate_routing(topology, *, lowered: Optional[frozenset],
                 res.already.append(unit)
                 if client == "psk-recorder":
                     psk_routed.append(unit)
+                # Review of 96ff95b (#7): the run that routed it refused to
+                # start it; this run finds it routed and must keep saying so
+                # while it stays uninstalled and stopped.
+                if apply and not_ready is not None:
+                    try:
+                        state = unit_state(unit)[0] if unit_state else None
+                    except Exception:                        # noqa: BLE001
+                        state = None
+                    if state != "active":
+                        try:
+                            why = list(not_ready(unit) or [])
+                        except Exception:                    # noqa: BLE001
+                            why = []
+                        if why:
+                            res.not_ready.append((unit, "; ".join(why)))
                 if apply and unit_state is not None and client not in lowered:
                     try:
                         epath = env_path_for(

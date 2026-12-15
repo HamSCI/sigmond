@@ -122,3 +122,29 @@ def test_align_device_step_enables_no_never_installed_unit():
     text = "\n".join(lines)
     assert "user magrec does not exist yet" in text
     assert "smd install mag-recorder --yes" in text
+
+
+def test_the_refusal_holds_on_the_next_run_until_installed(rig):
+    """Review of 96ff95b, #7: the first run routes the env; the next finds
+    the unit already routed and must still read failed."""
+    run(rig, not_ready=never_installed)
+    again = run(rig, not_ready=never_installed,
+                unit_state=lambda unit: ("inactive", None))
+    assert UNIT in again.already
+    assert again.not_ready == [(UNIT, "user meteorscat does not exist yet")]
+    assert not again.ok
+    assert all(UNIT not in batch for batch in rig.restarts)
+
+
+def test_an_already_routed_running_unit_is_not_judged(rig):
+    run(rig, not_ready=lambda u: [])
+    again = run(rig, not_ready=never_installed,
+                unit_state=lambda unit: ("active", None))
+    assert again.not_ready == [] and again.ok
+
+
+def test_once_installed_the_next_run_reads_ok(rig):
+    run(rig, not_ready=never_installed)
+    again = run(rig, not_ready=lambda u: [],
+                unit_state=lambda unit: ("inactive", None))
+    assert again.ok and again.not_ready == []
