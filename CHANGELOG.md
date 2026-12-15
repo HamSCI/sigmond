@@ -10,6 +10,51 @@ what has run on real hardware.  A release that no station has yet installed says
 
 ---
 
+## sigmond v3.98 (draft)
+
+### What moves, and why
+
+- **radiod counts the RX888's own losses** (ka9q-radio 0f89ef7d, HamSCI fork; ka9q-python
+  d85b3ee pins it).  Each minute's rate line now ends with `; FX3 PIB errors +N`, the FX3
+  firmware's overflow count, and `; FX3 DMA <ppm> ppm`, the FX3's own sample rate.  When our
+  rate runs low while the FX3's holds, samples went missing on the host; when both run low,
+  inside the RX888.  The line takes fixed-width fields.  Only `rx888.c` changed.  sigmond must
+  reach a station before this radiod does, or the integrity sampler stops matching the line.
+- **The offset judge ages each radiod time reading** (hf-timestd e74bed92).  The judge took a
+  status pair as fresh however long ago it arrived.  On a radiod with no static channels,
+  pairs arrive only with the client's 30 s keepalive, so the judge saw a 0-30 s sawtooth and
+  called it an error in radiod's clock (Firebat, +19.97 s).  Every pair now carries the age
+  measured when it was received, and a pair older than 45 s is skipped.  The same fault had
+  come back about eight times since August.
+- **Clients use the A0 coast** (hamsci-dsp 0.19.0, hf-timestd, and coast labels in hfdl,
+  codar and wspr recorders).  A station that loses its timing reference keeps labelling on
+  the last measured rate, with an uncertainty U that grows at twice that rate, and says
+  "coast".  hf-timestd also falls back to the fleet copy of the IRI indices, and its core
+  recorder now stops within its timeout.
+- **The integrity monitor weighs its rulers and records load** (sigmond).  The radiod-side
+  check decides alone only where the FX3 counts; each hour carries per-core busy, steal,
+  memory, pressure, UDP receive errors, radiod CPU, channels and clients.
+- **Clients follow a moved or re-wizarded station** (`smd config reconcile`, and
+  sigmond-proxmox 42c2dc9's location check).  Each client declares its identity fields, and
+  the wizard renames a preloaded radiod.
+- **radiod waits for its RX888 at boot.**  radiod started before the card enumerated, failed
+  once, and logged a false "RX888 lost" episode on every boot.
+- **chirp-recorder** (c41b407): admission waits instead of respawning every 5 s and ignores
+  idle jobs; one BLAS thread per process (B4: 2.06 to 1.09 cores); FFTs through FFTW in
+  single precision with the sweep FFT computed once per interval (detector about 4.8x less
+  CPU; on B4 the dropped intervals, 623 on 12-15, went to none).  A transmitter without a
+  measured TDMA offset runs no physics.
+- **sdr-recover** cycles the card's own hub port, both halves, and clears a stuck
+  port-disable (uhubctl sets it on power-off).  **align** refuses to start a client whose
+  installer never ran.  **mag-recorder** exits cleanly on a second upload run.
+  **hfdl-recorder** ships squitter rows, and hs-uploader 0d11919 carries them.
+
+### How it was proven
+
+(To finish at step 9: the image tests, and the canaries on AC0G-B4 and SIGMA.)
+
+---
+
 ## sigmond v3.97 — blessed 2026-12-14
 
 ### What moves, and why
