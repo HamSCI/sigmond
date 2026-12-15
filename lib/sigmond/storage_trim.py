@@ -8,10 +8,14 @@ for them), nothing ever deletes their rows and the queue grows
 unbounded.
 
 This module provides a TTL-based DELETE: rows older than a given
-``max_age`` are removed regardless of which (target_db, target_table)
-they belong to.  Acked rows would already be gone via the source's
-``commit()``; unacked rows that have aged out are presumed
-unreachable or unwanted.
+``max_age`` are removed -- but never a row an hs-uploader pipeline still
+has to ship (sigmond.sink_shipped: the row is behind some consuming
+pipeline's watermark).  Rows nothing consumes keep the plain age trim.
+KC4AAA-2, 2026-12-10: the age trim deleted every FT spot decoded during a
+5-hour satellite gap before it could ship.  Since 2026-12-15 (Rob) the
+queue is bounded by size instead: ``enforce_space_cap`` drops shipped rows
+first and, only past SINK_MAX_MB, the oldest unshipped ones, logged at
+WARNING and recorded for `smd doctor` (sink-dropped-unshipped).
 
 Same shape as ``sigmond.storage_migrate``:
 
@@ -29,14 +33,27 @@ stays library-only so the same logic is unit-testable + reusable.
 
 from __future__ import annotations
 
+import json
+import logging
 import os
 import sqlite3
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from typing import Callable, Dict, List, Optional, Tuple
 
 
 DEFAULT_DB_PATH = "/var/lib/sigmond/sink.db"
+
+log = logging.getLogger(__name__)
+
+# The space cap (Rob, 2026-12-15): an unshipped row is never trimmed by age;
+# the queue is bounded by size instead.  A busy station queues ~60k FT rows a
+# day plus a few thousand WSPR/noise rows, so a week-long outage is tens of MB.
+# SINK_MAX_MB overrides.  Past the cap, shipped rows go first, then the oldest
+# unshipped ones, loudly, and the drop is recorded for `smd doctor`.
+DEFAULT_SINK_MAX_MB = 2048
+DROP_RECORD_PATH = "/var/lib/sigmond/sink-dropped.json"
 
 # Floor for any retention window applied via this module.  Below this,
 # the local SQLite sink stops serving its second-consumer role (a
@@ -243,6 +260,7 @@ def plan_trim(
     now_fn: Optional[Callable[[], datetime]] = None,
     opener: Optional[Opener] = None,
     enforce_floor: bool = True,
+    guard=None,
     floor_seconds: Optional[float] = None,
 ) -> TrimPlan:
     """Inspect `db_path` and report rows with `queued_at < now - max_age`.
@@ -294,6 +312,9 @@ def plan_trim(
         if target_table is not None:
             clauses.append("target_table = ?")
             params.append(target_table)
+        gsql, gparams = _guard_clause(conn, guard)
+        clauses.append(gsql)
+        params += gparams
         where = " AND ".join(clauses)
         cur = conn.execute(
             f"SELECT target_db, target_table, COUNT(*) "
@@ -322,6 +343,7 @@ def execute_trim(
     plan: TrimPlan,
     *,
     opener: Optional[Opener] = None,
+    guard=None,
 ) -> TrimReport:
     """Apply the plan: DELETE rows with `queued_at < plan.cutoff_iso`.
 
@@ -364,6 +386,9 @@ def execute_trim(
     BATCH_ROWS = 100_000
     try:
         conn = opener(plan.db_path)
+        gsql, gparams = _guard_clause(conn, guard)
+        where = f"{where} AND {gsql}"
+        params = [*params, *gparams]
         while True:
             with conn:
                 cur = conn.execute(
@@ -404,6 +429,7 @@ def plan_trim_all(
     policies: Optional[List[RetentionPolicy]] = None,
     now_fn: Optional[Callable[[], datetime]] = None,
     opener: Optional[Opener] = None,
+    guard=None,
 ) -> List[PolicyPlan]:
     """Walk every retention policy and plan a per-(db,table) trim.
 
@@ -413,6 +439,7 @@ def plan_trim_all(
     psk.spots — uploader is keeping up").
     """
     policies = policies if policies is not None else policy_from_env()
+    guard = guard if guard is not None else load_guard()
     out: List[PolicyPlan] = []
     for pol in policies:
         plan = plan_trim(
@@ -424,6 +451,7 @@ def plan_trim_all(
             opener=opener,
             # policy_from_env already clamped; don't double-enforce.
             enforce_floor=False,
+            guard=guard,
         )
         out.append(PolicyPlan(policy=pol, plan=plan))
     return out
@@ -433,6 +461,7 @@ def execute_trim_all(
     policy_plans: List[PolicyPlan],
     *,
     opener: Optional[Opener] = None,
+    guard=None,
 ) -> List[Tuple[RetentionPolicy, TrimReport]]:
     """Execute every plan in `policy_plans` and return per-policy reports.
 
@@ -441,10 +470,137 @@ def execute_trim_all(
     immediately — no partial execution.
     """
     out: List[Tuple[RetentionPolicy, TrimReport]] = []
+    guard = guard if guard is not None else load_guard()
     for pp in policy_plans:
-        report = execute_trim(pp.plan, opener=opener)
+        report = execute_trim(pp.plan, opener=opener, guard=guard)
         out.append((pp.policy, report))
     return out
+
+
+# ---- the shipped guard and the space cap ---------------------------------
+
+
+def load_guard():
+    """The ShippedGuard for this host's hs-uploader manifest and watermarks."""
+    from sigmond.sink_shipped import ShippedGuard
+    return ShippedGuard.load()
+
+
+def _guard_clause(conn: sqlite3.Connection, guard) -> Tuple[str, list]:
+    """SQL limiting an age trim to rows no pipeline still has to ship."""
+    from sigmond.sink_shipped import has_local_column
+    guard = guard if guard is not None else load_guard()
+    return guard.deletable_clause(local_column=has_local_column(conn))
+
+
+def sink_cap_bytes(env: Optional[dict] = None) -> int:
+    e = env if env is not None else os.environ
+    raw = (e.get("SINK_MAX_MB") or "").strip()
+    try:
+        mb = float(raw) if raw else DEFAULT_SINK_MAX_MB
+    except ValueError:
+        mb = DEFAULT_SINK_MAX_MB
+    return int(max(mb, 1) * 1024 * 1024)
+
+
+def sink_used_bytes(db_path: str, opener: Optional[Opener] = None) -> int:
+    """Bytes the sink's live pages hold (page_count - freelist_count): a
+    DELETE frees pages at once, without a VACUUM shrinking the file."""
+    conn = (opener or _default_opener)(db_path)
+    try:
+        pc = conn.execute("PRAGMA page_count").fetchone()[0]
+        fl = conn.execute("PRAGMA freelist_count").fetchone()[0]
+        ps = conn.execute("PRAGMA page_size").fetchone()[0]
+        return int((pc - fl) * ps)
+    finally:
+        conn.close()
+
+
+@dataclass
+class CapReport:
+    cap_bytes: int = 0
+    used_before: int = 0
+    used_after: int = 0
+    dropped_shipped: Dict[str, int] = field(default_factory=dict)
+    dropped_unshipped: Dict[str, int] = field(default_factory=dict)
+    errors: List[str] = field(default_factory=list)
+
+
+def _drop_oldest(conn, where: str, params: list, cap: int, counts: Dict[str, int],
+                 batch: int = 500) -> None:
+    def used() -> int:
+        pc = conn.execute("PRAGMA page_count").fetchone()[0]
+        fl = conn.execute("PRAGMA freelist_count").fetchone()[0]
+        ps = conn.execute("PRAGMA page_size").fetchone()[0]
+        return (pc - fl) * ps
+    while used() > cap:
+        rows = conn.execute(
+            f"SELECT id, target_db, target_table FROM pending_uploads "
+            f"WHERE {where} ORDER BY queued_at, id LIMIT ?", [*params, batch]).fetchall()
+        if not rows:
+            return
+        with conn:
+            conn.executemany("DELETE FROM pending_uploads WHERE id = ?",
+                             [(r[0],) for r in rows])
+        for _, db, tbl in rows:
+            k = f"{db}.{tbl}"
+            counts[k] = counts.get(k, 0) + 1
+
+
+def enforce_space_cap(
+    db_path: str,
+    cap_bytes: Optional[int] = None,
+    *,
+    guard=None,
+    opener: Optional[Opener] = None,
+    now_fn: Optional[Callable[[], datetime]] = None,
+) -> CapReport:
+    """Bound the sink by size: past ``cap_bytes``, delete rows already shipped
+    (oldest first), then -- only if still over -- the oldest unshipped rows,
+    logged at WARNING with per-target counts and recorded in DROP_RECORD_PATH."""
+    from sigmond.sink_shipped import has_local_column
+    cap = int(cap_bytes if cap_bytes is not None else sink_cap_bytes())
+    rep = CapReport(cap_bytes=cap)
+    if not Path(db_path).exists():
+        return rep
+    guard = guard if guard is not None else load_guard()
+    conn = None
+    try:
+        conn = (opener or _default_opener)(db_path)
+        pc = conn.execute("PRAGMA page_count").fetchone()[0]
+        fl = conn.execute("PRAGMA freelist_count").fetchone()[0]
+        ps = conn.execute("PRAGMA page_size").fetchone()[0]
+        rep.used_before = (pc - fl) * ps
+        if rep.used_before > cap:
+            gsql, gparams = guard.deletable_clause(local_column=has_local_column(conn))
+            _drop_oldest(conn, gsql, gparams, cap, rep.dropped_shipped)
+            _drop_oldest(conn, "1", [], cap, rep.dropped_unshipped)
+            try:
+                conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+            except sqlite3.Error:
+                pass
+        pc = conn.execute("PRAGMA page_count").fetchone()[0]
+        fl = conn.execute("PRAGMA freelist_count").fetchone()[0]
+        rep.used_after = (pc - fl) * ps
+    except sqlite3.Error as exc:
+        rep.errors.append(f"space cap on {db_path}: {exc}")
+    finally:
+        if conn is not None:
+            conn.close()
+    if rep.dropped_unshipped:
+        log.warning(
+            "sink over its %d MB cap: DROPPED UNSHIPPED rows (never uploaded): %s",
+            cap // (1024 * 1024),
+            ", ".join(f"{k} {n}" for k, n in sorted(rep.dropped_unshipped.items())))
+        now = (now_fn or (lambda: datetime.now(timezone.utc)))()
+        try:
+            Path(DROP_RECORD_PATH).write_text(json.dumps({
+                "at": now.isoformat(), "cap_bytes": cap,
+                "dropped_unshipped": rep.dropped_unshipped,
+                "dropped_shipped": rep.dropped_shipped}, indent=2) + "\n")
+        except OSError as exc:
+            rep.errors.append(f"could not record the drop in {DROP_RECORD_PATH}: {exc}")
+    return rep
 
 
 def parse_duration(spec: str) -> float:

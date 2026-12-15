@@ -1547,9 +1547,12 @@ def test_the_wire_contract_stands():
                                            "INDETERMINATE": 2, "INVALID": 3}
 
 
-def test_only_sdr_recovered_counts_as_soft():
+def test_only_past_recovered_events_count_as_soft():
+    # Soft = something happened, the station works again, someone should know:
+    # the RX888 came back (sdr-recovered), or the sink space cap dropped
+    # unshipped rows (sink-dropped-unshipped; reported for 7 days).
     from sigmond.doctor import SOFT_FINDING_KINDS
-    assert SOFT_FINDING_KINDS == frozenset({"sdr-recovered"})
+    assert SOFT_FINDING_KINDS == frozenset({"sdr-recovered", "sink-dropped-unshipped"})
 
 
 # ---------------------------------------------------------------------------

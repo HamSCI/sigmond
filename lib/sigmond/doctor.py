@@ -50,7 +50,7 @@ class Finding:
 #: exits 0, and the heartbeat's doctor block reads INCONCLUSIVE when they
 #: stand alone.  The station works again, and someone should know what it
 #: took.  sdr-recovered: the RX888 went away and came back (sdr_events.py).
-SOFT_FINDING_KINDS = frozenset({"sdr-recovered"})
+SOFT_FINDING_KINDS = frozenset({"sdr-recovered", "sink-dropped-unshipped"})
 
 
 def hard_findings(findings) -> list:

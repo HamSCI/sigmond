@@ -12842,7 +12842,13 @@ def collect_findings(base='/opt/git/sigmond', strict: bool = True) -> tuple:
         # (sigmond.doctor.SOFT_FINDING_KINDS).  See _sdr_findings.
         findings.extend(_sdr_findings())
 
+    def _sink_drop() -> None:
+        # Did the sink's space cap drop rows that were never uploaded in the
+        # last 7 days?  Reports without failing doctor.  See _sink_drop_findings.
+        findings.extend(_sink_drop_findings())
+
     _guarded('ownership', _ownership)
+    _guarded('sink-drop', _sink_drop)
     _guarded('git', _git)
     _guarded('venv-skew', _venv)
     _guarded('manifest', _manifest)
@@ -18451,6 +18457,36 @@ def _decoder_findings(*, bindir=None, decdir=None, want=None) -> list:
                 f'decoding with the {got} build, but coordination.toml asks '
                 f'for {want} — run `smd admin decoders --select {want}`'))
     return found
+
+
+def _sink_drop_findings(*, path=None, now=None, window_s=7 * 86400) -> list:
+    """sink-dropped-unshipped when the sink's space cap deleted rows that no
+    pipeline had uploaded, within ``window_s``.  The record is written by
+    storage_trim.enforce_space_cap (Rob, 2026-12-15: an unshipped row is never
+    trimmed by age; only the size cap drops one, and loudly)."""
+    import json
+    from datetime import datetime
+    from sigmond import storage_trim
+    from sigmond.doctor import Finding
+    p = Path(path) if path is not None else Path(storage_trim.DROP_RECORD_PATH)
+    if not p.is_file():
+        return []
+    try:
+        rec = json.loads(p.read_text())
+        at = datetime.fromisoformat(str(rec["at"]))
+    except (OSError, ValueError, KeyError, TypeError) as e:
+        return [Finding('hs-uploader', 'sink-dropped-unshipped',
+                        f'cannot read {p}: {e}')]
+    now = time.time() if now is None else now
+    if now - at.timestamp() > window_s:
+        return []
+    counts = rec.get("dropped_unshipped") or {}
+    what = ", ".join(f"{k} {n}" for k, n in sorted(counts.items())) or "rows"
+    mb = int(rec.get("cap_bytes", 0)) // (1024 * 1024)
+    return [Finding('hs-uploader', 'sink-dropped-unshipped',
+                    f'the sink passed its {mb} MB cap at {rec["at"]} and dropped '
+                    f'rows that were never uploaded: {what} (raise SINK_MAX_MB, '
+                    f'or find why uploads stopped)')]
 
 
 def _sdr_findings(*, path=None, sysfs=None, now=None) -> list:
@@ -26337,13 +26373,26 @@ def _cmd_storage_trim_all(db_path, apply, *, plan_trim_all, execute_trim_all):
             any_rows = True
             for tdb, ttbl, n in plan.rows_per_target:
                 print(f"      → {tdb}.{ttbl}: {n} rows")
-    if not any_rows:
+    try:
+        from sigmond.storage_trim import (enforce_space_cap, sink_cap_bytes,
+                                          sink_used_bytes)
+        cap = sink_cap_bytes()
+        used = sink_used_bytes(db_path) if Path(db_path).exists() else 0
+        print(f"  Space cap: {used / 1048576:.1f} MB used of {cap // 1048576} MB "
+              f"[SINK_MAX_MB]; unshipped rows are never trimmed by age")
+    except Exception as exc:
+        enforce_space_cap = None
+        used = cap = 0
+        print(f"  Space cap: unavailable ({exc})")
+    over = bool(cap) and used > cap
+    if not any_rows and not over:
         print()
         print("Nothing to trim.")
         return 0
     if not apply:
         print()
-        print("Dry run.  Re-run with --yes to apply the DELETEs above.")
+        print("Dry run.  Re-run with --yes to apply the DELETEs above"
+              + (" and the space cap." if over else "."))
         return 0
     print()
     print("Executing trim...")
@@ -26370,6 +26419,16 @@ def _cmd_storage_trim_all(db_path, apply, *, plan_trim_all, execute_trim_all):
                   f"deleted {rep.rows_deleted} rows")
             total_deleted += rep.rows_deleted
     print(f"  Total: {total_deleted} rows deleted")
+    if enforce_space_cap is not None:
+        rep = enforce_space_cap(db_path)
+        for err in rep.errors:
+            any_errors = True
+            print(f"  ERROR space cap: {err}")
+        for k, n in sorted(rep.dropped_shipped.items()):
+            print(f"  space cap: {k}: dropped {n} shipped rows")
+        if rep.dropped_unshipped:
+            _warn("space cap: DROPPED UNSHIPPED rows (never uploaded): "
+                  + ", ".join(f"{k} {n}" for k, n in sorted(rep.dropped_unshipped.items())))
     return 2 if any_errors else 0
 
 
