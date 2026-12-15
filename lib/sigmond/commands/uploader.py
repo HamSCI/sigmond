@@ -619,7 +619,15 @@ def _migrate(lowered: Optional[frozenset], why: str = "", *, apply: bool):
         show=lambda unit: ips._systemctl_show(unit, run=sc),
         restart=lambda units: sink_levers.restart_units(units, systemctl=sc),
         unit_state=lambda unit: uniform_routing.unit_state(unit, systemctl=sc),
-        shim_py=uniform_routing.WSPR_SHIM)
+        shim_py=uniform_routing.WSPR_SHIM,
+        not_ready=lambda unit: _unit_not_ready(unit, sc))
+
+
+def _unit_not_ready(unit: str, systemctl) -> list:
+    """`installer.unit_not_ready` through the lever step's systemctl."""
+    from ..installer import unit_not_ready
+    return unit_not_ready(unit, run=lambda argv: systemctl(
+        argv, capture_output=True, text=True, check=False, timeout=15))
 
 
 ROUTING_DEFERRED = ("routing: the manifest render waits for the next "

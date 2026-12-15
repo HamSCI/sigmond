@@ -9673,7 +9673,17 @@ def _align_follow_devices(apply: bool, *, say=print, start: bool = True,
             say(f'  would enable and start {name}: {label} present '
                 f'({", ".join(off)})')
         else:
+            from sigmond.installer import unit_not_ready
             for u in off:
+                # A unit whose user or executable is missing would only fail
+                # 217/USER or 203/EXEC: its installer never ran here (W0WWV,
+                # 2026-12-14, meteor-scatter@W0WWV after smd align).
+                missing = unit_not_ready(u, run=lambda argv: _align_run(
+                    argv, run=run, timeout=15, action=' '.join(argv)))
+                if missing:
+                    say(f'  {name}: not enabled {u}: {"; ".join(missing)} -- its '
+                        f'installer has not run here (smd install {name} --yes)')
+                    continue
                 r = _align_run(['systemctl', 'enable', '--now', u], run=run,
                                timeout=60, action=f'systemctl enable --now {u}')
                 if r.returncode != 0:

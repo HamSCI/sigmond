@@ -170,12 +170,14 @@ class RoutingResult:
     unforwarded: list = field(default_factory=list)  # (meteor unit, receiver)
     notes: list = field(default_factory=list)        # lines; ok unchanged
     stale_failed: list = field(default_factory=list) # stale restart failed
+    not_ready: list = field(default_factory=list)    # (unit, why) not started
     undecided: str = ""
 
     @property
     def ok(self) -> bool:
         return not (self.failures or self.no_carrier or self.stranded
-                    or self.unreadable or self.unforwarded or self.undecided)
+                    or self.unreadable or self.unforwarded or self.undecided
+                    or self.not_ready)
 
     def lines(self) -> list:
         if self.undecided:
@@ -210,6 +212,11 @@ class RoutingResult:
                 for u, rx in self.unforwarded]
         out += [f"routing: {u}: restart failed; its running process may "
                 "hold old settings" for u in self.stale_failed]
+        out += [f"routing: ERROR {u} not started: {why} -- "
+                f"{u.partition('@')[0]}'s installer has not run on this host "
+                f"(smd install {u.partition('@')[0]} --yes, then "
+                f"smd config init {u.partition('@')[0]})"
+                for u, why in self.not_ready]
         out += [f"routing: {n}" for n in self.notes]
         if self.already:
             out.append(f"routing: {len(self.already)} instance(s) already "
@@ -240,7 +247,7 @@ def migrate_routing(topology, *, lowered: Optional[frozenset],
                     restart=sink_levers.restart_units,
                     undecided_why: str = "",
                     unit_state=None, shim_py: Optional[Path] = None,
-                    now=time.time) -> RoutingResult:
+                    now=time.time, not_ready=None) -> RoutingResult:
     """Put each enabled psk-recorder / meteor-scatter instance on the
     wsprdaemon.org route, restarting only the instances it changed.
 
@@ -250,7 +257,14 @@ def migrate_routing(topology, *, lowered: Optional[frozenset],
     ``unit_state`` (see :func:`unit_state`) turns on the stale heal; None
     leaves every instance already on the route alone.  With ``unit_state``
     and ``shim_py`` both given, the stale-shim restart of wspr-recorder
-    runs too."""
+    runs too.
+
+    ``not_ready`` (unit -> list of what it lacks; `installer.unit_not_ready`)
+    keeps a unit out of the restarts when its service user or executable
+    does not exist: `systemctl restart` starts a unit that was not running,
+    and one whose installer never ran fails 217/USER (W0WWV, 2026-12-14,
+    meteor-scatter@W0WWV).  Such a unit is named and the result is not ok;
+    its env file is still written, for when the install runs."""
     res = RoutingResult(applied=apply)
     if lowered is None:
         res.undecided = undecided_why or "no reason given"
@@ -362,6 +376,17 @@ def migrate_routing(topology, *, lowered: Optional[frozenset],
     if apply and carrier and unit_state is not None and shim_py is not None:
         shim_stale = _stale_shim_units(topology, instance_units, unit_state,
                                        shim_py, t_now, res)
+    if apply and not_ready is not None:
+        for u in list(dict.fromkeys(queued + [u for u, _ in stale])):
+            try:
+                why = list(not_ready(u) or [])
+            except Exception:                                   # noqa: BLE001
+                why = []                     # a check that fails judges nothing
+            if why:
+                res.not_ready.append((u, "; ".join(why)))
+        held = {u for u, _ in res.not_ready}
+        queued = [u for u in queued if u not in held]
+        stale = [(u, w) for u, w in stale if u not in held]
     todo = queued + [u for u, _ in stale] + [u for u, _ in shim_stale]
     bad: set = set()
     if apply and todo:
