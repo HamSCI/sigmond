@@ -63,6 +63,25 @@ CPU_PROFILES: dict[str, CpuProfile] = {
         reduced_samprate_hz=64_800_000,
         decoder_mba_gbps=8,
         source='KFS-OMNI / KFS-OMNI-SW-PM, 2026-11-06'),
+    # AMD Ryzen 7 5825U (Barcelo): 8 cores / 16 threads, sequential SMT
+    # pairs, one 16 MB L3, L3 CAT + MBA (AC0G-B4-PM, 2026-12-15).
+    #
+    # Decoder MBA, AC0G-B4 2026-12-15 (resctrl mbm_total_bytes, full suite:
+    # WSPR, FT8/FT4, HFDL, CODAR, chirp, GRAPE): radiod pair steady
+    # 4.7-4.9 GB/s; everything else 8-13 GB/s, p90 15.5, peaks 17-23 GB/s at
+    # the minute boundary.  A 12 GB/s cap held the others at avg 10.9 / max
+    # 12.2 with FT8/FT4 decode counts unchanged.  That night radiod's block
+    # drops (~460 per 14 h, worst 21-00Z) fell to near zero, but the decoder
+    # clocks were raised (1.4 -> 2.4 GHz) and the v398 RX888 driver went in
+    # within the same 90 minutes, so the cap's own share is not separated.
+    # Sample rates: not measured on this CPU, so every RX888 radiod keeps
+    # 129.6 Msps (no change from an unprofiled CPU).
+    'amd-ryzen-7-5825u': CpuProfile(
+        name='Ryzen 7 5825U',
+        full_rate_radiods=99,
+        reduced_samprate_hz=FULL_SAMPRATE_HZ,
+        decoder_mba_gbps=12,
+        source='AC0G-B4 / AC0G-B4-PM, 2026-12-15'),
 }
 
 

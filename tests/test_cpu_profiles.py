@@ -60,3 +60,14 @@ def test_cli_prints_the_cap_or_nothing(capsys):
     assert capsys.readouterr().out.strip() == "8"
     assert cpu_profiles.main(["decoder-mba-gbps", "Unknown"]) == 0
     assert capsys.readouterr().out.strip() == ""
+
+
+BARCELO = "AMD Ryzen 7 5825U with Radeon Graphics"
+
+
+def test_5825u_caps_decoders_at_12_gbps_and_keeps_full_rate():
+    p = cpu_profiles.profile_for(BARCELO)
+    assert p is not None and "amd-ryzen-7-5825u" in cpu_profiles.CPU_PROFILES
+    assert cpu_profiles.decoder_mba_gbps(BARCELO) == 12
+    for n in range(4):
+        assert cpu_profiles.rx888_samprate_hz(n, p) == 129_600_000
