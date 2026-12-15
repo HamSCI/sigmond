@@ -468,19 +468,24 @@ class StaleBusPathTests(unittest.TestCase):
     4, which was EMPTY, while the card sat on the SuperSpeed half untouched.
     rob replugged by hand and it returned instantly at 5 Gbps.
 
-    So an absent card must cycle the learned path AND every device-less port.
+    That case first got a union of the learned path with every device-less
+    port.  WB6CXC, 2026-12-13, showed the cost: the union cycled an empty
+    neighbour (6-1 port 3) and never reached the card's port 4.  The learned
+    port now carries its hubs' vid:pid, a renumbered bus is followed to the
+    unique hub with that identity, and an absent card never sweeps empty
+    ports (tests/test_sdr_recover_card_port.py holds the behaviour).
     """
 
     SRC = (REPO / "bin" / "sigmond-sdr-recover").read_text()
 
-    def test_absent_card_unions_the_learned_path_with_bootstrap(self):
-        self.assertIn("extra = [l for l in bootstrap_locations() "
-                      "if l not in targets]", self.SRC)
+    def test_absent_card_no_longer_unions_with_every_empty_port(self):
+        self.assertNotIn("extra = [l for l in bootstrap_locations() "
+                         "if l not in targets]", self.SRC)
 
-    def test_the_union_happens_only_when_the_card_is_absent(self):
-        """A present card is never cycled — that rule is not relaxed here."""
+    def test_absent_card_resolves_its_own_port_by_identity(self):
         i = self.SRC.index("targets = list(locations or [])")
-        self.assertIn("if not present:", self.SRC[i:i + 200])
+        self.assertIn("resolve_card_port(state.get(\"card_port\"))",
+                      self.SRC[i:i + 300])
 
     def test_bootstrap_still_refuses_ports_with_devices(self):
         """The union is only safe because bootstrap skips populated ports."""
