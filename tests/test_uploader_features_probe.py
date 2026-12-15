@@ -149,6 +149,7 @@ class RealCheckoutTests(unittest.TestCase):
             self.assertEqual(um.hs_uploader_features(self.py),
                              frozenset({"gate", "pipelines.d", "send-log-v3",
                                         "sender-key", "sigmondb-hfdl-probe",
+                                        "sigmondb-hfdl-squitter",
                                         "sigmondb-scout",
                                         "sigmondb-station-drift",
                                         "sigmondb-tar",
