@@ -395,8 +395,10 @@ def build_row(radiod_id, now, prev, status, drops, journal, sidecars,
     # The ruler: a check inside radiod outranks the status ruler, which reads
     # the host clock through radiod's status thread (5-12 ms/h of noise on B4
     # and SIGMA, 12-14).  The status shortfall is still computed and carried.
+    # One precedence for both fields, fork > rob > status (review of 24c2d6b,
+    # #5: journal_source once preferred rob while ruler preferred fork).
     ruler = "fork" if rates else ("rob" if robs else "status")
-    journal_source = "rob" if robs else ("fork" if rates else None)
+    journal_source = ruler if ruler != "status" else None
 
     # --- radiod's zero blocks ---------------------------------------------
     old_drops = (prev or {}).get("drops") or {}
@@ -452,6 +454,12 @@ def build_row(radiod_id, now, prev, status, drops, journal, sidecars,
         "shutdown_steps": shutdown_steps,
         "stops": stops,
         "fork_rate_lines": len(rates),
+        # True when every rate line this minute carried an FX3 count, False
+        # when any read "n/a" or had no FX3 field (the slipfix fork, SDDC 2.2
+        # firmware), None with no rate line.  Without it an FX3 overflow below
+        # the 50 ms step threshold shows nowhere in the fork's lines.
+        "fork_fx3": (all(r["fx3_pib"] is not None for r in rates)
+                     if rates else None),
         "fork_xfers_failed": sum(r["xfers_failed"] for r in rates) if rates else None,
         "fork_xfers_short": sum(r["xfers_short"] for r in rates) if rates else None,
         "fork_ppm": [r["ppm"] for r in rates],

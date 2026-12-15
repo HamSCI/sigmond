@@ -346,9 +346,12 @@ def test_a_non_finite_u_leaves_the_label_without_u():
 # status ruler (INPUT_SAMPLES against the host clock, 5-12 ms/h of noise).
 
 def fork_hour(**kw):
+    # A fork whose rate lines carry an FX3 count (fork_fx3); the slipfix fork
+    # on B4 and SIGMA carries none: see no_fx3_hour.
     base = dict(ruler="fork", journal_source="fork", fork_rate_lines=1,
                 fork_xfers_failed=0, fork_xfers_short=0, usb_failed_samples=0,
-                floor_samples=648_000, floor_ms=5.0, fork_ppm=[0.0])
+                floor_samples=648_000, floor_ms=5.0, fork_ppm=[0.0],
+                fork_fx3=True, fx3_pib=0)
     base.update(kw)
     return hour(**base)
 
@@ -358,7 +361,7 @@ def _status_noise(rows, at=20, size=674_502):
     return rows
 
 
-def test_b4_1214_fork_hour_with_status_noise_is_valid():
+def test_fork_fx3_hour_with_status_noise_is_valid():
     b = _map_integrity({"rows": _status_noise(fork_hour()), "now": NOW})
     d = b["data"]["radiods"]["b4"]
     assert b["verdict"] == "VALID", b["reason"]
@@ -367,13 +370,14 @@ def test_b4_1214_fork_hour_with_status_noise_is_valid():
     assert d["status_lost_samples"] == 674_502 and d["status_loss_minutes"] == 1
     assert d["ruler_coverage"] == 1.0
     assert d["floor_samples"] == 259_200
-    assert b["reason"].startswith("b4: input 0 smp (fork, floor 1 xfer, total)")
+    assert b["reason"].startswith("b4: input 0 smp (fork+fx3, floor 1 xfer, total)")
+    assert d["fork_fx3"] is True
 
 
 def test_rows_from_before_the_fix_still_pick_the_fork_ruler():
     # 12-14 rows say ruler "status" and carry no fork_* fields, only journal_source.
     rows = _status_noise(hour(journal_source="fork", usb_failed_samples=0,
-                              floor_samples=648_000, floor_ms=5.0))
+                              floor_samples=648_000, floor_ms=5.0, fx3_pib=0))
     b = _map_integrity({"rows": rows, "now": NOW})
     assert b["verdict"] == "VALID", b["reason"]
     assert b["data"]["radiods"]["b4"]["ruler"] == "fork"
@@ -470,3 +474,65 @@ def test_stock_status_hour_reads_as_before():
     assert d["ruler"] == "status" and b["verdict"] == "INVALID"
     assert b["reason"].startswith("b4: input 674502 smp (floor 5 ms, total)")
     assert d["status_lost_samples"] == d["input_lost_samples"] == 674_502
+
+
+# --- review of 24c2d6b: the fork ruler judges alone only with an FX3 count ------
+# STEPPED fires only above the clock-step threshold (50 ms) and never adds up
+# smaller moves, so on a fork whose rate lines say "FX3 PIB errors n/a" (the
+# slipfix fork on B4 and SIGMA, SDDC 2.2 firmware) an FX3 overflow below 50 ms
+# shows nowhere in the fork's lines.  The status ruler (5 ms floor) still sees it.
+
+def no_fx3_hour(**kw):
+    return fork_hour(**{"fork_fx3": False, "fx3_pib": None, **kw})
+
+
+def test_no_fx3_fork_hour_with_a_status_loss_is_invalid_and_says_status():
+    b = _map_integrity({"rows": _status_noise(no_fx3_hour()), "now": NOW})
+    d = b["data"]["radiods"]["b4"]
+    assert b["verdict"] == "INVALID", b["reason"]
+    assert d["ruler"] == "fork" and d["fork_fx3"] is False
+    assert d["input_lost_samples"] == 0 and d["status_lost_samples"] == 674_502
+    assert b["reason"].startswith(
+        "b4: input 0 smp (fork (no FX3), floor 50 ms steps + status 5 ms, total)")
+    assert "status 674502 smp past its floor" in b["reason"]
+
+
+def test_no_fx3_fork_hour_with_a_fork_loss_is_invalid_and_says_fork():
+    rows = no_fx3_hour()
+    rows[30]["steps"] = [{"kind": "stepped", "move_s": 0.07, "over_s": 1.0,
+                          "samples": 926_124, "missing": True, "usb_failures": 0,
+                          "cumulative_s": 0.07}]
+    b = _map_integrity({"rows": rows, "now": NOW})
+    assert b["verdict"] == "INVALID"
+    assert "input 926124 smp (fork (no FX3)" in b["reason"]
+    assert "past its floor" not in b["reason"]
+
+
+def test_no_fx3_fork_hour_without_loss_on_either_ruler_is_valid():
+    b = _map_integrity({"rows": no_fx3_hour(), "now": NOW})
+    assert b["verdict"] == "VALID", b["reason"]
+
+
+def test_one_no_fx3_minute_takes_the_fx3_ruler_away():
+    rows = fork_hour()
+    rows[5].update(fork_fx3=False)
+    b = _map_integrity({"rows": _status_noise(rows), "now": NOW})
+    assert b["verdict"] == "INVALID"
+    assert b["data"]["radiods"]["b4"]["fork_fx3"] is False
+
+
+def test_old_fork_rows_without_an_fx3_count_fall_back_on_status():
+    rows = _status_noise(hour(journal_source="fork", usb_failed_samples=0,
+                              floor_samples=648_000, floor_ms=5.0))
+    b = _map_integrity({"rows": rows, "now": NOW})
+    assert b["data"]["radiods"]["b4"]["ruler"] == "fork"
+    assert b["verdict"] == "INVALID"
+
+
+def test_old_rows_naming_rob_beside_fork_lines_pick_fork():
+    """Rows from 24c2d6b with both lines said ruler fork, journal_source rob."""
+    rows = _status_noise(fork_hour(journal_source="rob"))
+    b = _map_integrity({"rows": rows, "now": NOW})
+    assert b["data"]["radiods"]["b4"]["ruler"] == "fork"
+    assert b["verdict"] == "VALID", b["reason"]
+

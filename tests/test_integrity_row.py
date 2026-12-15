@@ -92,7 +92,8 @@ def test_drops_not_read_this_minute():
 def test_rob_and_fork_both_present():
     r, nxt = row(prev(), status(7_776_000_000),
                  journal=[parse_line(ROB), parse_line(RATE)])
-    assert r["ruler"] == "fork" and r["journal_source"] == "rob"
+    # one precedence, fork > rob > status, for both fields (review #5)
+    assert r["ruler"] == "fork" and r["journal_source"] == "fork"
     assert r["input_total_samples"] == -34889
     assert r["usb_failed_samples"] == 4096
     assert r["fx3_pib"] == 2
@@ -264,3 +265,36 @@ def test_step_without_a_timestamp_is_never_excused():
     r, _ = row(prev(), status(7_776_000_000),
                journal=[parse_line(B4_STEPPED), at("rx888 stopped", NOW - 5)])
     assert len(r["steps"]) == 1 and r["shutdown_steps"] == []
+
+
+# --- review of 24c2d6b: the fork ruler needs FX3 to judge alone ---------------
+
+def test_journal_source_follows_the_ruler_with_both_lines_in_either_order():
+    for journal in ([parse_line(ROB), parse_line(B4_RATE)],
+                    [parse_line(B4_RATE), parse_line(ROB)]):
+        r, _ = row(prev(), status(7_776_000_000), journal=journal)
+        assert (r["ruler"], r["journal_source"]) == ("fork", "fork")
+
+
+def test_a_rate_line_with_an_fx3_count_marks_the_row_fx3():
+    r, _ = row(prev(), status(7_776_000_000), journal=[parse_line(RATE)])
+    assert r["fork_fx3"] is True
+
+
+def test_a_rate_line_without_fx3_marks_the_row_no_fx3():
+    na = RATE.replace("FX3 PIB errors +2", "FX3 PIB errors n/a")
+    for line in (B4_RATE, na):
+        r, _ = row(prev(), status(7_776_000_000), journal=[parse_line(line)])
+        assert r["fork_fx3"] is False, line
+
+
+def test_one_rate_line_without_fx3_in_the_minute_marks_it_no_fx3():
+    r, _ = row(prev(), status(7_776_000_000),
+               journal=[parse_line(RATE), parse_line(B4_RATE)])
+    assert r["fork_fx3"] is False
+
+
+def test_no_rate_line_leaves_fork_fx3_unmeasured():
+    r, _ = row(prev(), status(7_776_000_000))
+    assert r["fork_fx3"] is None
+

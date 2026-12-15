@@ -496,6 +496,7 @@ def _map_integrity(raw) -> dict:
                      if len(rob) > 1 else None)
         ruler, coverage = _hour_ruler(rs)
         fork = _fork_steps(rs)
+        fork_fx3 = _fork_fx3(rs) if ruler == "fork" else None
         ppm = sorted(p for r in rs for p in r.get("fork_ppm") or []
                      if isinstance(p, (int, float)))
         status_lost = sum(steps) if ok else None
@@ -533,6 +534,7 @@ def _map_integrity(raw) -> dict:
             "shutdown_steps": fork["shutdown"],
             "fork_ppm_median": ppm[len(ppm) // 2] if ppm else None,
             "fork_ppm_max_abs": max(abs(p) for p in ppm) if ppm else None,
+            "fork_fx3": fork_fx3,
         }
         if ruler == "fork":
             d.update(input_lost_samples=fork["lost"], loss_minutes=fork["loss_minutes"],
@@ -545,6 +547,13 @@ def _map_integrity(raw) -> dict:
         radiods[rid] = d
         input_loss = (bool(steps) if ruler == "status"
                       else (d["input_lost_samples"] or 0) > 0)
+        # The fork ruler judges alone only when its rate lines carried an FX3
+        # count for every minute it covers.  STEPPED fires only past the clock
+        # step threshold (50 ms) and never adds up smaller moves, so without
+        # FX3 a sub-threshold overflow is invisible to it, and the status
+        # ruler's verdict stands beside it (the behaviour before 24c2d6b).
+        status_says = ruler == "fork" and fork_fx3 is False and bool(steps)
+        input_loss = input_loss or status_says
         loss = input_loss or bool(rob_steps) or any((d[k] or 0) > 0 for k in (
             "usb_failed_samples", "fx3_pib", "zero_blocks", "rob_xfers_failed",
             "client_fill_samples", "radiod_down_s", "fork_xfers_failed",
@@ -561,15 +570,23 @@ def _map_integrity(raw) -> dict:
         if ruler == "status":
             head = (f"{rid}: input {show(d['input_lost_samples'] if ok else None)} smp "
                     f"(floor {_floor_text(last, floor)}, ")
-        else:
+        elif ruler == "fork" and not fork_fx3:
             head = (f"{rid}: input {show(d['input_lost_samples'])} smp "
-                    f"({ruler}, floor {_floor_text({}, INTEGRITY_TRANSFER_SAMPLES)}, ")
+                    f"(fork (no FX3), floor {FORK_STEP_THRESHOLD_MS:g} ms steps + "
+                    f"status {_floor_text(last, floor)}, ")
+        else:
+            label = "fork+fx3" if ruler == "fork" else ruler
+            head = (f"{rid}: input {show(d['input_lost_samples'])} smp "
+                    f"({label}, floor {_floor_text({}, INTEGRITY_TRANSFER_SAMPLES)}, ")
         parts.append(
             head + f"{'total' if keeps_total else 'steps'}) · "
             f"zeros {show(d['zero_blocks'])} blk · "
             f"down {show(d['radiod_down_s'], '{:.0f}')} s"
             + "".join(f" · {word} {d[k]:g}{unit}" for k, word, unit in _EXTRA_LOSS
-                      if (d[k] or 0) > 0))
+                      if (d[k] or 0) > 0)
+            + (f" · status {d['status_lost_samples']:g} smp past its floor "
+               f"(no FX3 count, so the status ruler judges too)"
+               if status_says else ""))
     reason = "; ".join(parts)
     data = {"radiods": radiods, "load": _load_summary((raw or {}).get("load"))}
     if any_loss:
@@ -590,6 +607,21 @@ _EXTRA_LOSS = (
     ("fork_xfers_short", "fork xfers short", ""),
     ("client_fill_samples", "client fill", " smp"),
 )
+
+#: ka9q-radio's default clock-step-threshold: the fork logs STEPPED only for a
+#: move past it, per ~1 s interval (rx888.c), and never sums smaller moves.
+FORK_STEP_THRESHOLD_MS = 50
+
+
+def _fork_fx3(rows) -> bool:
+    """True when every fork minute of the hour carried an FX3 count.  A row
+    from before fork_fx3 existed counts when its fx3_pib is a number."""
+    fork = [r for r in rows if _row_source(r) == "fork"]
+    if not fork:
+        return False
+    return all((r["fork_fx3"] is True) if "fork_fx3" in r
+               else (r.get("fx3_pib") is not None) for r in fork)
+
 
 #: Share of the hour's running minutes an in-radiod ruler must cover before it
 #: judges the hour.  The rate line lands once a minute and the sampler runs
