@@ -164,7 +164,10 @@ FALLBACK: dict = {
               restart=('superdarn-sounder@*.service',)),
     ],
     # The receiver call reaches wsprdaemon.org from the instance env; the
-    # grid comes from STATION_GRID in coordination.env.
+    # grid comes from STATION_GRID in coordination.env, unless the instance
+    # env sets WD_RECEIVER_GRID (the shim and the sink read it first).
+    # Reconcile never adds that key, so a station without it keeps none (the
+    # appliance's nested test requires none on a fresh install).
     'wspr-recorder': [
         _decl('wspr-recorder', '/etc/wspr-recorder/config.toml',
               (('radiod.status', 'radiod_status'),),
@@ -173,7 +176,8 @@ FALLBACK: dict = {
               (('radiod.status', 'radiod_status'),), scope='instance',
               restart=('wspr-recorder@{instance}.service',)),
         _decl('wspr-recorder', '/etc/wspr-recorder/env/{instance}.env',
-              (('WD_RECEIVER_CALL', 'reporter_id'),), scope='instance',
+              (('WD_RECEIVER_CALL', 'reporter_id'),
+               ('WD_RECEIVER_GRID', 'grid')), scope='instance',
               fmt='env', restart=('wspr-recorder@{instance}.service',)),
     ],
     # Never restarts the timing units from here: the recorder's restarts
@@ -352,6 +356,87 @@ def in_grid(lat, lon, grid: str) -> bool:
         return False
 
 
+@dataclass
+class Location:
+    grid: str = ''
+    lat: Optional[float] = None
+    lon: Optional[float] = None
+    precise: bool = False
+    source: str = ''          # 'gpsdo' | 'operator' | ''
+    warning: str = ''
+
+
+def resolve_location(typed_grid: str, lat=None, lon=None, source: str = '',
+                     live=None) -> Location:
+    """The one location rule (Michael, 2026-12-15): the GPSDO first, else the
+    typed grid.
+
+    ``live`` is a current GPSDO fix (lat, lon) or None; ``lat``/``lon`` with
+    ``source`` are a recorded position.  A live fix, or a recorded position
+    the GPSDO set, wins over a typed grid; the grid then comes from it (grid6)
+    unless the typed grid contains it, and ``warning`` says the two disagree.
+    Without a GPSDO, a recorded position counts only inside the typed grid
+    (or with no grid typed); outside it was left from an earlier site and
+    drops.  coordination.write_host_identity and station_identity both use
+    this function, so the two files cannot disagree by order of writing."""
+    typed = (typed_grid or '').strip()
+    try:
+        if typed:
+            grid_bounds(typed)
+    except ValueError:
+        return Location(warning=f'grid {typed!r} is not a Maidenhead grid')
+
+    def gps(la, lo, what):
+        la, lo = float(la), float(lo)
+        if typed and in_grid(la, lo, typed):
+            return Location(normalize_grid(typed), la, lo, True, 'gpsdo')
+        return Location(grid6(la, lo), la, lo, True, 'gpsdo',
+                        f'the typed grid {typed} disagrees with {what} '
+                        f'({la:.6f}, {lo:.6f}, grid {grid6(la, lo)}); the GPSDO '
+                        f'sets the location' if typed else '')
+    if live is not None:
+        return gps(live[0], live[1], 'the live GPSDO fix')
+    has = bool(lat or lon)
+    if has and source == 'gpsdo':
+        return gps(lat, lon, 'the GPSDO position on record')
+    if has and (not typed or in_grid(lat, lon, typed)):
+        return Location(normalize_grid(typed) if typed else grid6(lat, lon),
+                        float(lat), float(lon), True, source)
+    if typed:
+        return Location(normalize_grid(typed), None, None, False, source,
+                        f'position ({lat}, {lon}) lies outside grid {typed}, '
+                        f'left from an earlier site; dropped' if has else '')
+    return Location()
+
+
+#: A fix older than this, or from fewer satellites, does not count (the
+#: same gate as sigmond-location-check).
+GPSDO_MAX_FIX_AGE_S = 120
+GPSDO_MIN_SATS = 4
+
+
+def live_gpsdo_fix(gpsdo_dir) -> Optional[tuple]:
+    """(lat, lon) of a current 2D/3D GPSDO fix from gpsdo-monitor's
+    /run/gpsdo/*.json, or None."""
+    import json
+    for p in sorted(glob.glob(str(Path(gpsdo_dir) / '*.json'))):
+        if p.endswith('index.json'):
+            continue
+        try:
+            with open(p) as fh:
+                h = json.load(fh).get('health', {})
+        except (OSError, ValueError, AttributeError):
+            continue
+        la, lo = h.get('latitude'), h.get('longitude')
+        age = h.get('fix_age_sec')
+        if (isinstance(la, (int, float)) and isinstance(lo, (int, float))
+                and h.get('gps_fix') in ('2D', '3D')
+                and (h.get('sats_used') or 0) >= GPSDO_MIN_SATS
+                and age is not None and age <= GPSDO_MAX_FIX_AGE_S):
+            return float(la), float(lo)
+    return None
+
+
 def is_placeholder(value) -> bool:
     if not isinstance(value, str):
         return False
@@ -385,6 +470,9 @@ class StationIdentity:
     client_radiods: dict = field(default_factory=dict)     # (client, reporter) -> status
     known_radiods: set = field(default_factory=set)        # lower-case statuses
     station_radiod: Optional[str] = None
+    # Radiod names a rename just retired (follow-host's --from): only these,
+    # and placeholders, get rewritten to the radiod the station names now.
+    retired_radiods: set = field(default_factory=set)
     notes: list = field(default_factory=list)
 
     def radiod_for(self, reporter: str, client: Optional[str] = None):
@@ -436,37 +524,37 @@ def station_identity(root: Path = Path('/')) -> StationIdentity:
            or coord.station.reporter_id or st.call)
     st.reporter_id = _display_id(rid) if rid else ''
 
-    # Position.  Each source's lat/lon count when its own record says GPSDO,
-    # or when they lie inside the station's grid (or no grid is known).
+    # Position: the one rule (resolve_location).  The profile's record
+    # first, then coordination's, each against the typed grid.
     grid0 = ((prof.grid if prof else '') or coord.host.grid or '').strip()
-    cands = []
+    live = live_gpsdo_fix(root / 'run/gpsdo')
+    recs = []
     if prof and (prof.lat or prof.lon):
-        cands.append(('site-profile.toml', prof.lat, prof.lon,
-                      prof.location_source == 'gpsdo'))
+        recs.append(('site-profile.toml', prof.lat, prof.lon, prof.location_source))
     if coord.host.lat or coord.host.lon:
-        cands.append(('coordination.toml', coord.host.lat, coord.host.lon,
-                      coord.host.location_source == 'gpsdo'))
-    chosen = None
-    for name, la, lo, gps in cands:
-        if gps or not grid0 or in_grid(la, lo, grid0):
-            chosen = (name, la, lo, gps)
+        recs.append(('coordination.toml', coord.host.lat, coord.host.lon,
+                     coord.host.location_source))
+    recs.append(('grid', None, None,
+                 (prof.location_source if prof else coord.host.location_source) or ''))
+    loc, name = Location(), ''
+    for name, la, lo, src in recs:
+        loc = resolve_location(grid0, la, lo, src, live=live)
+        if loc.precise or name == 'grid':
             break
-    if chosen:
-        name, la, lo, gps = chosen
-        st.lat, st.lon, st.precise, st.position_from = float(la), float(lo), True, name
-        st.location_source = 'gpsdo' if gps else (
-            (prof.location_source if prof else coord.host.location_source) or '')
-        st.grid = (normalize_grid(grid0) if grid0 and in_grid(la, lo, grid0)
-                   else grid6(la, lo))
+    if live is not None:
+        name = 'the live GPSDO fix'
+    if loc.warning and loc.precise:
+        st.notes.append(loc.warning)
+    st.grid, st.location_source = loc.grid, loc.source
+    if loc.precise:
+        st.lat, st.lon, st.precise, st.position_from = loc.lat, loc.lon, True, name
+    elif st.grid:
+        st.lat, st.lon = grid_centre(st.grid)
+        st.position_from = 'grid'
     elif grid0:
-        try:
-            st.grid = normalize_grid(grid0)
-            st.lat, st.lon = grid_centre(st.grid)
-            st.position_from = 'grid'
-        except ValueError:
-            st.notes.append(f'station grid {grid0!r} is not a Maidenhead grid')
-            st.grid = ''
+        st.notes.append(f'station grid {grid0!r} is not a Maidenhead grid')
     if (coord.host.lat or coord.host.lon) and st.grid and \
+            coord.host.location_source != 'gpsdo' and \
             not in_grid(coord.host.lat, coord.host.lon, st.grid):
         st.notes.append(
             f'coordination.toml [host] lat/lon ({coord.host.lat}, '
@@ -788,12 +876,23 @@ def _fmt(v) -> str:
     return f'{v!r}' if not isinstance(v, str) else f'"{v}"'
 
 
+def retired_names(names) -> set:
+    """Lower-case radiod status names for ``names`` (ids or status names)."""
+    out = set()
+    for n in names or ():
+        n = (n or '').strip().lower()
+        if n:
+            out.add(n)
+            if not n.endswith('.local'):
+                out.add(f'{n}-status.local')
+    return out
+
+
 def _decide(fp: FilePlan, spec: KeySpec, concrete: str, cur, st: StationIdentity):
-    """Append a Change or a note for one key."""
+    """Append a Change or a note for one key (lat/lon go to _decide_position)."""
     role = spec.role
     instance_rid = fp.instance
-    ph = is_placeholder(cur) or (role in ('lat', 'lon')
-                                 and isinstance(cur, (int, float)) and cur == 0)
+    ph = is_placeholder(cur)
     if spec.placeholder_only and not ph:
         return
     if role == 'call':
@@ -802,8 +901,6 @@ def _decide(fp: FilePlan, spec: KeySpec, concrete: str, cur, st: StationIdentity
         want = instance_rid or st.reporter_id
     elif role == 'grid':
         want = st.grid
-    elif role in ('lat', 'lon'):
-        want = st.lat if role == 'lat' else st.lon
     else:
         want = (st.radiod_for(instance_rid, fp.component) if instance_rid
                 else st.station_radiod)
@@ -811,18 +908,26 @@ def _decide(fp: FilePlan, spec: KeySpec, concrete: str, cur, st: StationIdentity
         c = cur.strip().lower() if isinstance(cur, str) else ''
         if want and c == want.lower():
             return
-        if not ph and c in st.known_radiods:
-            if instance_rid and want:
-                fp.notes.append(f'{concrete} names {cur}, a radiod this '
-                                f'station declares, but {instance_rid} is bound '
-                                f'to {want}; left as it is (smd admin sources bind)')
+        if not (ph or c in st.retired_radiods):
+            # A radiod name is a binding, not an identity: another radiod
+            # (BEE1 recording bee1) is a choice.  Only a placeholder or a
+            # name a rename retired gets replaced.
+            if c in st.known_radiods:
+                if instance_rid and want:
+                    fp.notes.append(f'{concrete} names {cur}, a radiod this '
+                                    f'station declares, but {instance_rid} is '
+                                    f'bound to {want}; left as it is '
+                                    f'(smd admin sources bind)')
+            elif st.known_radiods:
+                fp.notes.append(f'{concrete} names {cur}, a radiod this station '
+                                f'does not declare; left as it is.  If a rename '
+                                f'retired it: smd config reconcile '
+                                f'--retired-radiod {cur}')
             return
         if not want:
-            if ph or st.known_radiods:
-                fp.notes.append(f'{concrete} = {_fmt(cur)}: '
-                                + ('a placeholder' if ph else
-                                   'a radiod this station does not declare')
-                                + '; no single radiod to name in its place')
+            fp.notes.append(f'{concrete} = {_fmt(cur)}: '
+                            + ('a placeholder' if ph else 'a retired radiod')
+                            + '; no single radiod to name in its place')
             return
         fp.changes.append(Change(concrete, cur, want, role))
         return
@@ -832,24 +937,68 @@ def _decide(fp: FilePlan, spec: KeySpec, concrete: str, cur, st: StationIdentity
                             f'the station has no {role} to fill it')
         return
     if role in ('call', 'reporter_id'):
-        if not ph and isinstance(cur, str) and cur.strip().upper() == want.upper():
-            return
+        if not ph and isinstance(cur, str):
+            if cur.strip().upper() == want.upper():
+                return
+            # A station-wide file may carry one receiver's own id (a legacy
+            # single-instance psk on a several-receiver station): that is a
+            # choice among this station's ids, not drift.
+            if (role == 'reporter_id' and fp.scope == 'station'
+                    and _display_id(cur).upper() in st.reporters):
+                return
     elif role == 'grid':
         if not ph and isinstance(cur, str) and cur.strip().upper().startswith(want.upper()):
             return
-    else:
-        num = cur if isinstance(cur, (int, float)) and not isinstance(cur, bool) else None
-        if num is not None and not ph:
-            if st.precise:
-                if abs(num - want) <= POSITION_TOLERANCE_DEG:
-                    return
-            else:
-                la0, la1, lo0, lo1 = grid_bounds(st.grid)
-                lo, hi = (la0, la1) if role == 'lat' else (lo0, lo1)
-                if lo <= num < hi:
-                    return          # never trade a precise position for a centre
-        want = float(f'{want:.6f}')
     fp.changes.append(Change(concrete, cur, want, role))
+
+
+def _num(v):
+    return v if isinstance(v, (int, float)) and not isinstance(v, bool) else None
+
+
+def _decide_position(fp: FilePlan, found: list, st: StationIdentity) -> None:
+    """lat and lon as ONE position: both move or neither.  A grid centre
+    only fills a placeholder; it never replaces a numeric position."""
+    if not found:
+        return
+    cur = {spec.role: (concrete, v) for spec, concrete, v in found}
+    nums = {r: _num(v) for r, (_c, v) in cur.items()}
+    ph = (any(n is None for n in nums.values())
+          or all(n == 0 for n in nums.values()))
+    shown = ', '.join(f'{c} = {_fmt(v)}' for c, v in cur.values())
+    if st.lat is None:
+        if ph:
+            fp.notes.append(f'{shown}: a placeholder, and the station has no '
+                            f'position to fill it')
+        return
+    want = {'lat': float(f'{st.lat:.6f}'), 'lon': float(f'{st.lon:.6f}')}
+    if not ph:
+        if st.precise:
+            if all(abs(nums[r] - want[r]) <= POSITION_TOLERANCE_DEG for r in nums):
+                return
+        else:
+            la0, la1, lo0, lo1 = grid_bounds(st.grid)
+            inside = all((la0 <= n < la1) if r == 'lat' else (lo0 <= n < lo1)
+                         for r, n in nums.items())
+            if not inside:
+                kept = (nums.get('lat'), nums.get('lon'))
+                if None not in kept:
+                    # The file's own grid, where it agrees with the position
+                    # it keeps, stays too: no grid/position hybrid.
+                    for c in list(fp.changes):
+                        if (c.role == 'grid' and isinstance(c.old, str)
+                                and in_grid(kept[0], kept[1], c.old)):
+                            fp.changes.remove(c)
+                            fp.notes.append(f'{c.key} = {_fmt(c.old)} agrees '
+                                            f'with the position kept; left as it is')
+                fp.notes.append(
+                    f'{shown}: lies outside the station grid {st.grid}; left '
+                    f'as it is, since the station knows only its grid.  Give '
+                    f'it a position: smd config location --from-gps, or smd '
+                    f'config identity --lat --lon')
+            return
+    for r, (concrete, v) in cur.items():
+        fp.changes.append(Change(concrete, v, want[r], r))
 
 
 def _plan_file(fp: FilePlan, decl: FileDecl, st: StationIdentity) -> None:
@@ -859,11 +1008,15 @@ def _plan_file(fp: FilePlan, decl: FileDecl, st: StationIdentity) -> None:
         fp.notes.append(why)
         return
     fp.before = text
+    position = []
     if decl.fmt == 'env':
         vals = env_values(text)
         for spec in decl.keys:
             if spec.path in vals:
-                _decide(fp, spec, spec.path, vals[spec.path], st)
+                if spec.role in ('lat', 'lon'):
+                    position.append((spec, spec.path, vals[spec.path]))
+                else:
+                    _decide(fp, spec, spec.path, vals[spec.path], st)
     else:
         try:
             doc = tomllib.loads(text)
@@ -877,7 +1030,11 @@ def _plan_file(fp: FilePlan, decl: FileDecl, st: StationIdentity) -> None:
                 fp.notes.append(str(e))
                 continue
             for concrete, cur in found:
-                _decide(fp, spec, concrete, cur, st)
+                if spec.role in ('lat', 'lon'):
+                    position.append((spec, concrete, cur))
+                else:
+                    _decide(fp, spec, concrete, cur, st)
+    _decide_position(fp, position, st)
     if not fp.changes:
         return
     edits = {c.key: c.new for c in fp.changes}
@@ -918,11 +1075,14 @@ def _toml_reporter(path: Path) -> Optional[str]:
 
 
 def plan(root: Path = Path('/'), base: Optional[Path] = None,
-         components: Optional[list] = None) -> Plan:
-    """Every declared key that differs from the station, and the edits."""
+         components: Optional[list] = None, retired_radiods=()) -> Plan:
+    """Every declared key that differs from the station, and the edits.
+    ``retired_radiods`` names radiods a rename retired (ids or status
+    names); a client still naming one moves to the radiod it should read."""
     root = Path(root)
     base = Path(base) if base is not None else root / DEFAULT_BASE.relative_to('/')
     st = station_identity(root)
+    st.retired_radiods = retired_names(retired_radiods)
     pl = Plan(st, notes=list(st.notes))
     names = components or declared_components(base)
     for comp in names:
@@ -996,6 +1156,51 @@ def _default_run(argv) -> int:
     return subprocess.run(argv, check=False).returncode
 
 
+def _open_dir(parent_fd: int, name: str, *, private: bool) -> int:
+    """Open (creating if missing) directory ``name`` under ``parent_fd``,
+    never through a symlink.  ``private``: mode 0700 and owned by us."""
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
+    try:
+        os.mkdir(name, 0o700 if private else 0o755, dir_fd=parent_fd)
+    except FileExistsError:
+        pass
+    try:
+        fd = os.open(name, flags, dir_fd=parent_fd)
+    except OSError as e:
+        raise OSError(e.errno, f'backup directory component {name!r} is not '
+                      f'a plain directory (a symlink?); refusing') from None
+    if private:
+        st = os.fstat(fd)
+        if st.st_uid != os.geteuid():
+            os.close(fd)
+            raise OSError(f'backup directory component {name!r} belongs to '
+                          f'uid {st.st_uid}, not us; refusing')
+        os.fchmod(fd, 0o700)
+    return fd
+
+
+def _write_backup(root: Path, stamp: str, shown: str, text: str) -> None:
+    """Copy ``text`` to <root>/var/lib/sigmond/reconcile-backup/<stamp>/<shown>,
+    walking each directory by descriptor with O_NOFOLLOW: no component may
+    be a symlink, and from reconcile-backup down each is ours, mode 0700."""
+    fds = [os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)]
+    try:
+        parts = BACKUP_DIR.split('/')               # var lib sigmond reconcile-backup
+        rel = [p for p in shown.strip('/').split('/') if p]
+        if not rel or any(p in ('.', '..') for p in rel):
+            raise OSError(f'{shown}: not a plain path')
+        dirs = parts + [stamp] + rel[:-1]
+        for i, name in enumerate(dirs):
+            fds.append(_open_dir(fds[-1], name, private=i >= len(parts) - 1))
+        fd = os.open(rel[-1], os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
+                     | os.O_CLOEXEC, 0o600, dir_fd=fds[-1])
+        with os.fdopen(fd, 'w', encoding='utf-8') as out:
+            out.write(text)
+    finally:
+        for d in fds:
+            os.close(d)
+
+
 def apply(pl: Plan, root: Path = Path('/'), *, run: Optional[Callable] = None,
           restart: bool = True, stamp: Optional[str] = None) -> ApplyResult:
     """Write each changed file (after a backup), then try-restart the units
@@ -1012,12 +1217,7 @@ def apply(pl: Plan, root: Path = Path('/'), *, run: Optional[Callable] = None,
     done = []
     for f in todo:
         try:
-            bk = res.backup_dir / f.shown.lstrip('/')
-            bk.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-            fd = os.open(bk, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW,
-                         0o600)
-            with os.fdopen(fd, 'w', encoding='utf-8') as out:
-                out.write(f.before)
+            _write_backup(root, stamp, f.shown, f.before)
 
             def edit(cur, f=f):
                 if cur != f.before:

@@ -542,7 +542,8 @@ def _passthrough_extras_for(client_type: str) -> list:
 def write_host_identity(call: str = '', grid: str = '', *,
                         lat: float = 0.0, lon: float = 0.0,
                         location_source: str = '',
-                        path: Path = COORDINATION_PATH) -> bool:
+                        path: Path = COORDINATION_PATH,
+                        gpsdo_dir=None) -> bool:
     """Merge a ``[host]`` identity section into coordination.toml.
 
     This is the source of station identity for the whole suite: client config
@@ -556,28 +557,47 @@ def write_host_identity(call: str = '', grid: str = '', *,
     so a later richer config isn't clobbered with blanks) and text-merges the
     section so existing ``[radiod.*]`` / ``[cpu]`` / ``[[clients]]`` blocks are
     preserved verbatim.  Idempotent: returns True only when the file changed.
+
+    The location follows client_identity.resolve_location, the one rule
+    station_identity uses too: a live GPSDO fix (``gpsdo_dir``, default
+    /run/gpsdo) or a GPSDO-tagged position wins over a typed grid, and the
+    grid then comes from it, with a warning on stderr; without a GPSDO,
+    coordinates outside a newly typed grid were left from an earlier site and
+    drop (N0AX-S kept Scranton's after the move to EM47jw, 2026-12-14).
     """
+    from .client_identity import live_gpsdo_fix, resolve_location
     cur = load_coordination(path).host
     call = call or cur.call
-    new_grid = bool(grid)
-    grid = grid or cur.grid
-    if new_grid and not (lat or lon) and (cur.lat or cur.lon):
-        # Coordinates kept from an earlier site would contradict the new
-        # grid (and ride STATION_LAT/LON to every client): N0AX-S kept
-        # Scranton's after the move to EM47jw, 2026-12-14.  Inside the grid
-        # they are a more precise position than the grid: they stay.
-        from .client_identity import grid_bounds, in_grid
-        try:
-            grid_bounds(grid)
-            stale = not in_grid(cur.lat, cur.lon, grid)
-        except ValueError:
-            stale = False
-        if stale:
-            cur.lat = cur.lon = 0.0
-            cur.location_source = ''
-    lat = lat or cur.lat
-    lon = lon or cur.lon
-    location_source = location_source or cur.location_source
+    if gpsdo_dir is None:
+        gpsdo_dir = Path('/run/gpsdo')
+    live = live_gpsdo_fix(gpsdo_dir)
+    if lat or lon:
+        rec = (lat, lon, location_source)
+    else:
+        rec = (cur.lat, cur.lon, location_source or cur.location_source)
+    if grid or live is not None or (rec[0] or rec[1]):
+        loc = resolve_location(grid or cur.grid, rec[0], rec[1], rec[2], live=live)
+        if loc.warning:
+            print(f'sigmond: coordination.toml [host]: {loc.warning}',
+                  file=sys.stderr)
+        if loc.grid:
+            grid = loc.grid
+            lat, lon = (loc.lat or 0.0), (loc.lon or 0.0)
+            if loc.lat is None:
+                location_source = (location_source
+                                   if location_source != 'gpsdo' else '')
+            else:
+                location_source = loc.source or (
+                    cur.location_source if (lat, lon) == (cur.lat, cur.lon)
+                    else '')
+        else:
+            grid = grid or cur.grid
+            lat, lon = lat or cur.lat, lon or cur.lon
+            location_source = location_source or cur.location_source
+    else:
+        grid = cur.grid
+        lat, lon = cur.lat, cur.lon
+        location_source = location_source or cur.location_source
 
     fields = []
     if call:

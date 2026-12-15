@@ -758,3 +758,59 @@ def set_station_location_source(text: str, source: str):
         i += 1
     out += lines[i:]
     return "".join(out)
+
+
+#: set_station_keys: remove the key's line.
+DROP = object()
+
+
+def set_station_keys(text: str, **keys) -> str:
+    """``text`` with the named [station] keys set; every other line, and a
+    replaced line's trailing comment, stays.  A str is written quoted, a
+    float or int bare, ``DROP`` removes the line, None leaves the key alone.
+    A missing key is added under the header; a missing [station] table is
+    appended.  `smd config identity` uses it so site-profile.toml and
+    coordination.toml agree before clients are reconciled."""
+    from .client_identity import EditError, _split_value
+
+    def fmt(v):
+        if isinstance(v, bool):
+            return 'true' if v else 'false'
+        if isinstance(v, (int, float)):
+            return repr(float(v)) if isinstance(v, float) else str(v)
+        return _q(v)
+    keys = {k: v for k, v in keys.items() if v is not None}
+    lines = text.splitlines(keepends=True)
+    if lines and not lines[-1].endswith('\n'):
+        lines[-1] += '\n'
+    head = next((i for i, ln in enumerate(lines)
+                 if re.match(r"\s*\[\s*station\s*\]\s*(#.*)?$", ln.rstrip('\n'))),
+                None)
+    if head is None:
+        add = [f'{k} = {fmt(v)}\n' for k, v in keys.items() if v is not DROP]
+        if not add:
+            return text
+        sep = '\n' if ''.join(lines).strip() else ''
+        return ''.join(lines) + sep + '[station]\n' + ''.join(add)
+    end = head + 1
+    while end < len(lines) and not lines[end].lstrip().startswith('['):
+        end += 1
+    body = lines[head + 1:end]
+    for k, v in keys.items():
+        pat = re.compile(r'^(\s*' + re.escape(k) + r'\s*=\s*)(.*?)(\r?\n)?$')
+        idx = next((i for i, ln in enumerate(body) if pat.match(ln)), None)
+        if v is DROP:
+            if idx is not None:
+                del body[idx]
+            continue
+        if idx is None:
+            last = max((i for i, ln in enumerate(body) if ln.strip()), default=-1)
+            body.insert(last + 1, f'{k} = {fmt(v)}\n')
+            continue
+        m = pat.match(body[idx])
+        try:
+            _old, gap, comment = _split_value(m.group(2))
+        except EditError:
+            gap, comment = '', ''
+        body[idx] = f'{m.group(1)}{fmt(v)}{gap}{comment}{m.group(3) or ""}'
+    return ''.join(lines[:head + 1] + body + lines[end:])
