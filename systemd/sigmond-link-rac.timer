@@ -3,6 +3,7 @@ Description=Every minute: probe the gateways (every probe_min), pause remote acc
 
 [Timer]
 OnBootSec=1min
+OnActiveSec=1min
 OnUnitActiveSec=1min
 AccuracySec=5s
 

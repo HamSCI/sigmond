@@ -6,6 +6,7 @@ Description=Run sigmond-recorder-watchdog every minute
 # The rules themselves carry the waits: a 1320 s fresh-start grace, a
 # 20-minute T6 unlock, a 30-minute cooldown.
 OnBootSec=300
+OnActiveSec=300
 OnUnitActiveSec=60
 AccuracySec=10s
 

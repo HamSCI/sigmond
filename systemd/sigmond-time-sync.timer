@@ -3,6 +3,7 @@ Description=Check every 10 minutes that chrony has the clock synchronised
 
 [Timer]
 OnBootSec=5min
+OnActiveSec=5min
 OnUnitActiveSec=10min
 AccuracySec=1min
 

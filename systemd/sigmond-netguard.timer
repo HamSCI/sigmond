@@ -7,6 +7,7 @@ Description=sigmond public-IP guard (boot + every 5 min)
 
 [Timer]
 OnBootSec=45s
+OnActiveSec=45s
 OnUnitActiveSec=5min
 
 [Install]

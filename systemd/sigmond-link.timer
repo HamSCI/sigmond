@@ -3,6 +3,7 @@ Description=Refresh the satellite-pass schedule (fetches only while the link is 
 
 [Timer]
 OnBootSec=2min
+OnActiveSec=2min
 OnUnitActiveSec=15min
 AccuracySec=1min
 
