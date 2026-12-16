@@ -44,7 +44,7 @@ def _with(monkeypatch, radiods):
 
 def test_single_local_radiod_is_unchanged(smd, monkeypatch):
     _with(monkeypatch, [Radiod(id="b4", host="localhost", status_dns="AC0G-B4-status.local")])
-    assert smd._ka9q_web_targets() == [("ka9q-web.service", "AC0G-B4-status.local", 8081)]
+    assert smd._ka9q_web_targets() == [("ka9q-web-b4.socket", "AC0G-B4-status.local", 8081)]
 
 
 def test_two_local_radiods_get_two_units(smd, monkeypatch):
@@ -53,16 +53,16 @@ def test_two_local_radiods_get_two_units(smd, monkeypatch):
         Radiod(id="ac0g-b1-a", host="localhost", status_dns="ac0g-b1-a-status.local"),
     ])
     assert smd._ka9q_web_targets() == [
-        ("ka9q-web.service", "ac0g-b1-a-status.local", 8081),
-        ("ka9q-web@ac0g-b1-b.service", "ac0g-b1-b-status.local", 8083),
+        ("ka9q-web-ac0g-b1-a.socket", "ac0g-b1-a-status.local", 8081),
+        ("ka9q-web-ac0g-b1-b.socket", "ac0g-b1-b-status.local", 8083),
     ]
 
 
 def test_second_radiod_skips_gmag_webui_port(smd, monkeypatch):
     _with(monkeypatch, [Radiod(id="a", host="localhost", status_dns="a-status.local"),
                         Radiod(id="b", host="localhost", status_dns="b-status.local")])
-    assert smd._ka9q_web_targets() == [("ka9q-web.service", "a-status.local", 8081),
-                                      ("ka9q-web@b.service", "b-status.local", 8083)]
+    assert smd._ka9q_web_targets() == [("ka9q-web-a.socket", "a-status.local", 8081),
+                                      ("ka9q-web-b.socket", "b-status.local", 8083)]
 
 
 def test_first_radiod_always_8081(smd):
@@ -83,8 +83,8 @@ def test_remote_radiods_get_units_after_the_local_ones(smd, monkeypatch):
         Radiod(id="aa-there", host="AI6VN-R1", status_dns="aa-there-status.local"),
     ])
     assert smd._ka9q_web_targets() == [
-        ("ka9q-web.service", "zz-here-status.local", 8081),
-        ("ka9q-web@aa-there.service", "aa-there-status.local", 8083),
+        ("ka9q-web-zz-here.socket", "zz-here-status.local", 8081),
+        ("ka9q-web-aa-there.socket", "aa-there-status.local", 8083),
     ]
 
 
@@ -119,11 +119,11 @@ def test_targets_for_is_pure_and_sorted(smd, monkeypatch):
     monkeypatch.setattr(coordination, "load_coordination",
                         lambda *a, **k: pytest.fail("targets_for must not load"))
     before = smd._ka9q_web_targets_for([_loc("omni"), _loc("AI6VN")])
-    assert before == [("ka9q-web.service", "AI6VN-status.local", 8081),
-                      ("ka9q-web@omni.service", "omni-status.local", 8083)]
+    assert before == [("ka9q-web-AI6VN.socket", "AI6VN-status.local", 8081),
+                      ("ka9q-web-omni.socket", "omni-status.local", 8083)]
     after = smd._ka9q_web_targets_for([_loc("se"), _loc("omni")])
-    assert after == [("ka9q-web.service", "omni-status.local", 8081),
-                     ("ka9q-web@se.service", "se-status.local", 8083)]
+    assert after == [("ka9q-web-omni.socket", "omni-status.local", 8081),
+                     ("ka9q-web-se.socket", "se-status.local", 8083)]
 
 
 def test_targets_still_reads_coordination(smd, monkeypatch):
@@ -133,27 +133,27 @@ def test_targets_still_reads_coordination(smd, monkeypatch):
 
 
 def test_port_map_lines(smd):
-    assert smd._ka9q_web_port_map([("ka9q-web.service", "a-status.local", 8081)]) \
-        == ["ka9q-web: ka9q-web.service  a-status.local  :8081"]
+    assert smd._ka9q_web_port_map([("ka9q-web-a.socket", "a-status.local", 8081)]) \
+        == ["ka9q-web: ka9q-web-a.socket  a-status.local  :8081"]
 
 
 def test_port_map_marks_a_changed_8081_holder(smd, monkeypatch):
     # AI6VN renamed to zz: omni now sorts first and takes 8081.
     _with(monkeypatch, [_loc("AI6VN"), _loc("omni")])
     before, after = smd._ka9q_web_port_map_for_rename("AI6VN", "zz")
-    assert before == ["ka9q-web: ka9q-web.service  AI6VN-status.local  :8081",
-                      "ka9q-web: ka9q-web@omni.service  omni-status.local  :8083"]
-    assert after == ["ka9q-web: ka9q-web.service  omni-status.local  :8081"
+    assert before == ["ka9q-web: ka9q-web-AI6VN.socket  AI6VN-status.local  :8081",
+                      "ka9q-web: ka9q-web-omni.socket  omni-status.local  :8083"]
+    assert after == ["ka9q-web: ka9q-web-omni.socket  omni-status.local  :8081"
                      "  <- 8081 holder changes",
-                     "ka9q-web: ka9q-web@zz.service  zz-status.local  :8083"]
+                     "ka9q-web: ka9q-web-zz.socket  zz-status.local  :8083"]
 
 
 def test_port_map_keeps_8081_holder_unmarked(smd, monkeypatch):
     # omni -> se: AI6VN still sorts first; only the templated unit moves.
     _with(monkeypatch, [_loc("AI6VN"), _loc("omni")])
     _, after = smd._ka9q_web_port_map_for_rename("omni", "se")
-    assert after == ["ka9q-web: ka9q-web.service  AI6VN-status.local  :8081",
-                     "ka9q-web: ka9q-web@se.service  se-status.local  :8083"]
+    assert after == ["ka9q-web: ka9q-web-AI6VN.socket  AI6VN-status.local  :8081",
+                     "ka9q-web: ka9q-web-se.socket  se-status.local  :8083"]
     # Renaming the 8081 holder itself, keeping it first, is no holder change.
     _, after = smd._ka9q_web_port_map_for_rename("AI6VN", "AA")
     assert "holder" not in after[0]

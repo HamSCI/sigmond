@@ -16701,11 +16701,12 @@ def _ka9q_web_targets_for(radiods: list) -> list:
     """[(unit_name, status_dns, port)] for these radiods, local or remote; pure.
 
     Anything with ``.id`` and ``.effective_status_dns`` will do.  Sorted by
-    id: the first gets the plain ``ka9q-web.service`` on 8081, each further
-    one ``ka9q-web@<id>.service`` on the next free port (see
+    id: every radiod gets its ``ka9q-web-<id>.socket``; the first is on 8081,
+    each further one on the next free port (see
     _ka9q_web_targets).  `smd admin radiod rename` calls it on the radiod
     list as it will be after the rename to show the port map in its plan.
     """
+    from sigmond.ka9q_web_units import socket_unit
     try:
         from sigmond import gmag_webui as _gw
         reserved = frozenset({_gw.PORT, 8000})
@@ -16716,8 +16717,7 @@ def _ka9q_web_targets_for(radiods: list) -> list:
     local = sorted(radiods, key=lambda r: (not getattr(r, 'is_local', True), r.id))
     out = []
     for i, r in enumerate(x for x in local if x.effective_status_dns):
-        unit = 'ka9q-web.service' if i == 0 else f'ka9q-web@{r.id}.service'
-        out.append((unit, r.effective_status_dns,
+        out.append((socket_unit(r.id), r.effective_status_dns,
                     _ka9q_web_port(i, reserved)))
     return out
 
@@ -16725,10 +16725,10 @@ def _ka9q_web_targets_for(radiods: list) -> list:
 def _ka9q_web_targets() -> list:
     """[(unit_name, status_dns, port)] — one ka9q-web per radiod in coordination.
 
-    The first local radiod (by id) keeps the plain ``ka9q-web.service`` on
-    port 8081, the RAC web proxy's localPort, so a single-radiod station is
-    unchanged.  Each further local radiod gets ``ka9q-web@<id>.service`` on
-    the next free port counting up from 8082, skipping ports other viewers
+    Every radiod gets its own ``ka9q-web-<id>.socket``.  The first local
+    radiod (by id) keeps port 8081, the RAC web proxy's localPort, so a
+    single-radiod station's port is unchanged.  Each further local radiod
+    gets the next free port counting up from 8082, skipping ports other viewers
     own (gmag-webui's 8082, station-web's 8000), so the second is 8083.
     AC0G-B1 (2026-09-30) runs two radiods, one per RX888;
     SIGMOND_RADIOD_STATUS is deliberately unset there (CLIENT-CONTRACT §14.2),
@@ -16743,7 +16743,8 @@ def _ka9q_web_targets() -> list:
             if line.startswith('SIGMOND_RADIOD_STATUS='):
                 status = line.partition('=')[2].strip().strip('"\'')
                 if status:
-                    return [('ka9q-web.service', status, 8081)]
+                    from sigmond.ka9q_web_units import socket_unit
+                    return [(socket_unit('primary'), status, 8081)]
     except OSError:
         pass
     return []
@@ -16902,10 +16903,12 @@ def _radiods_renamed(radiods: list, old: str, new: str) -> list:
 
 
 def _ka9q_web_holder(radiods: list):
-    """The id of the radiod the plain unit (port 8081) serves, or None."""
-    local = sorted((r for r in radiods if r.effective_status_dns),
-                   key=lambda r: r.id)
-    return local[0].id if local else None
+    """The id of the radiod whose page is on port 8081, or None."""
+    from sigmond.ka9q_web_units import radiod_id_of
+    for unit, _status, port in _ka9q_web_targets_for(radiods):
+        if port == 8081:
+            return radiod_id_of(unit)
+    return None
 
 
 def _ka9q_web_port_map_for_rename(old: str, new: str):
