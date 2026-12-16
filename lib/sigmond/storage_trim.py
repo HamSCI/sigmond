@@ -37,6 +37,7 @@ import json
 import logging
 import os
 import sqlite3
+import time
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -46,6 +47,10 @@ from typing import Callable, Dict, List, Optional, Tuple
 DEFAULT_DB_PATH = "/var/lib/sigmond/sink.db"
 
 log = logging.getLogger(__name__)
+
+# Between two delete batches.  SQLite's waiting writers poll rather than
+# queue, so back-to-back transactions could still starve them.
+PAUSE_S = 0.02
 
 # The space cap (Rob, 2026-12-15): an unshipped row is never trimmed by age;
 # the queue is bounded by size instead.  A busy station queues ~60k FT rows a
@@ -375,36 +380,44 @@ def execute_trim(
         clauses.append("target_table = ?")
         params.append(plan.target_table)
     where = " AND ".join(clauses)
-    # Batched delete.  A single-transaction DELETE of millions of rows
-    # journals ~the whole table into the WAL before the one commit —
-    # SQLite's auto-checkpoint only runs at commit boundaries, so the
-    # WAL grows unbounded (observed on B4 2026-07-23: a 12.8M-row trim
-    # wrote a 13.6 GB WAL beside a 14.9 GB db and filled the disk).
-    # Committing per batch lets auto-checkpoint recycle the WAL; the
-    # explicit TRUNCATE checkpoint additionally shrinks the file when
-    # no reader blocks it (busy is fine — the next one catches up).
-    BATCH_ROWS = 100_000
+    # Look first, then delete by id in small transactions.  Looking takes no
+    # write lock, so the recorders and hs-uploader keep writing while it
+    # scans.  A DELETE that looks for its own rows holds the lock for the
+    # whole scan: on B4's 1.9 GB sink (2026-12-16) that outlasted the
+    # writers' busy timeout ("database is locked", 79 times in 24 h).
+    # Ids are AUTOINCREMENT, so a row hs-uploader takes meanwhile is simply
+    # gone; its id never names another row.
+    #
+    # Small commits also let the auto-checkpoint recycle the WAL: one
+    # 12.8M-row transaction wrote a 13.6 GB WAL and filled B4's disk
+    # (2026-07-23).  A long trim also shrinks the WAL file every LOOK_ROWS
+    # (busy is fine -- the next one catches up); a short one leaves it alone,
+    # because that checkpoint locks writers out too.
+    LOOK_ROWS, DELETE_ROWS = 100_000, 500
     try:
         conn = opener(plan.db_path)
         gsql, gparams = _guard_clause(conn, guard)
         where = f"{where} AND {gsql}"
         params = [*params, *gparams]
+        last_id = -1
         while True:
-            with conn:
-                cur = conn.execute(
-                    f"DELETE FROM pending_uploads WHERE id IN ("
-                    f"SELECT id FROM pending_uploads WHERE {where} "
-                    f"ORDER BY id LIMIT ?)",
-                    [*params, BATCH_ROWS],
-                )
-                n = int(cur.rowcount)
-            report.rows_deleted += n
+            ids = conn.execute(
+                f"SELECT id FROM pending_uploads WHERE {where} AND id > ? "
+                f"ORDER BY id LIMIT ?", [*params, last_id, LOOK_ROWS]).fetchall()
+            for i in range(0, len(ids), DELETE_ROWS):
+                with conn:
+                    cur = conn.executemany(
+                        "DELETE FROM pending_uploads WHERE id = ?",
+                        ids[i:i + DELETE_ROWS])
+                report.rows_deleted += int(cur.rowcount)
+                time.sleep(PAUSE_S)
+            if len(ids) < LOOK_ROWS:
+                break
+            last_id = ids[-1][0]
             try:
                 conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
             except sqlite3.Error:
                 pass
-            if n < BATCH_ROWS:
-                break
     except Exception as exc:
         report.errors.append(f"DELETE on {plan.db_path}: {exc}")
     finally:

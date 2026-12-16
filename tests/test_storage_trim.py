@@ -307,6 +307,88 @@ class TestExecuteTrim(unittest.TestCase):
 # ---- parse_duration ------------------------------------------------------
 
 
+class TestTrimLeavesRoomForWriters(unittest.TestCase):
+    """AC0G-B4, 2026-12-16: the trim found and deleted 13,000 rows in one
+    transaction on a 1.9 GB sink, every 15 min.  It held the write lock past
+    the recorders' busy timeout: 79 "database is locked" lines in 24 h."""
+
+    ROWS = 4500
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.db = str(Path(self.tmp.name) / "sink.db")
+        conn = _seed_db(self.db)
+        conn.execute("PRAGMA journal_mode=WAL")
+        now = datetime(2026, 12, 16, tzinfo=timezone.utc)
+        for when in (now - timedelta(days=2), now):
+            conn.executemany(
+                "INSERT INTO pending_uploads (target_db, target_table, "
+                "payload_json, queued_at) VALUES ('psk', 'spots', '{}', ?)",
+                [(when.isoformat(),)] * self.ROWS)
+        conn.commit()
+        conn.close()
+        self.plan = plan_trim(self.db, 86400.0, now_fn=lambda: now)
+        self.plan.confirmed = True
+
+    def test_a_writer_gets_in_while_the_trim_looks_for_rows(self):
+        other = sqlite3.connect(self.db, timeout=0, isolation_level=None)
+        self.addCleanup(other.close)
+        tries = {"in": 0, "locked_out": 0}
+
+        def opener(path):
+            conn = sqlite3.connect(path, timeout=5.0)
+
+            def probe():
+                if conn.total_changes == 0:         # still looking
+                    try:
+                        other.execute("BEGIN IMMEDIATE")
+                        other.execute("ROLLBACK")
+                        tries["in"] += 1
+                    except sqlite3.OperationalError:
+                        tries["locked_out"] += 1
+                return 0
+            conn.set_progress_handler(probe, 1000)
+            return conn
+        report = execute_trim(self.plan, opener=opener)
+        self.assertEqual(report.errors, [])
+        self.assertEqual(report.rows_deleted, self.ROWS)
+        self.assertGreater(tries["in"], 0)
+        self.assertLessEqual(tries["locked_out"], 2, tries)
+
+    def test_each_transaction_is_small(self):
+        sizes = []
+
+        class Counting(sqlite3.Connection):
+            def __exit__(self, *exc):
+                done = super().__exit__(*exc)
+                sizes.append(self.total_changes - sum(sizes))
+                return done
+        report = execute_trim(
+            self.plan, opener=lambda p: sqlite3.connect(p, factory=Counting))
+        self.assertEqual(report.rows_deleted, self.ROWS)
+        self.assertEqual(sum(sizes), self.ROWS)
+        self.assertLessEqual(max(sizes), 1000)
+
+    def test_a_row_shipped_meanwhile_is_not_counted(self):
+        """hs-uploader may delete a row between our look and our delete."""
+        taken = []
+
+        class Racing(sqlite3.Connection):
+            def __enter__(self2):
+                if not taken:
+                    taken.append(1)
+                    c = sqlite3.connect(self.db)
+                    with c:
+                        c.execute("DELETE FROM pending_uploads WHERE id <= 10")
+                    c.close()
+                return super().__enter__()
+        report = execute_trim(
+            self.plan, opener=lambda p: sqlite3.connect(p, factory=Racing))
+        self.assertEqual(report.errors, [])
+        self.assertEqual(report.rows_deleted, self.ROWS - 10)
+
+
 class TestParseDuration(unittest.TestCase):
 
     def test_seconds_suffix(self):
