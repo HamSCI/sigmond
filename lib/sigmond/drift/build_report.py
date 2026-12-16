@@ -61,6 +61,20 @@ def systemctl_active(unit: str) -> bool:
     return r.returncode == 0
 
 
+def systemctl_crashed(unit: str) -> bool:
+    """True when ``unit`` is down or starting without anyone having stopped
+    it: systemd calls it failed, or activating (a crash loop spends its time
+    there, and so does a slow start), and it is still enabled.  A stop by the
+    operator reads inactive."""
+    try:
+        r = subprocess.run(["systemctl", "is-active", unit],
+                           capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return ((r.stdout or "").strip() in ("failed", "activating")
+            and _systemctl_enabled(unit))
+
+
 def _systemctl_template_instances(template: str) -> int:
     """How many instances of ``x@.service`` systemd has loaded: enabled
     ones load at boot, so an enabled-but-stopped instance counts too.
@@ -104,6 +118,7 @@ class Readers:
     unit_dir: Path = Path("/etc/systemd/system")
     is_enabled: Callable[[str], bool] = _systemctl_enabled
     service_active: Callable[[str], bool] = systemctl_active
+    service_crashed: Callable[[str], bool] = systemctl_crashed
     template_instances: Callable[[str], int] = _systemctl_template_instances
     native_pins: Any = field(default_factory=dict)  # source -> full sha
     # override (Task 5)
@@ -175,6 +190,7 @@ def build(station: str, *, readers: Readers) -> Report:
                                     unit_dir=Path(r.unit_dir),
                                     is_enabled=r.is_enabled,
                                     service_active=r.service_active,
+                                    service_crashed=r.service_crashed,
                                     template_instances=r.template_instances,
                                     dormant=dormant(), left_off=left_off)),
         ("unit", lambda: unit_moves.drift_items(
