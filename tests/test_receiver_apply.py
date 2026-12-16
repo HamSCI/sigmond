@@ -282,6 +282,37 @@ def test_an_explicit_upload_with_a_config_sets_the_flag(box):
     assert _upload.read_flag(_env(box), 'PSK_USE_HS_UPLOADER') == '0'
 
 
+PSK_ON = [Receiver(reporter_id='AC0G/B1A', radiod=A, clients=('psk-recorder',),
+                   upload=True)]
+
+
+@pytest.mark.parametrize('lowered, route', [
+    (frozenset(), 'server-merge'),
+    (frozenset({'psk-recorder'}), None)])
+def test_a_sink_held_below_upload_keeps_its_route(box, lowered, route):
+    """`smd config upload --on` reads the sink before it writes the delivery
+    key; receiver apply wrote the upload route over a hold."""
+    from sigmond import upload as _upload
+    smd = _load_smd()
+    _psk_installed(box)
+    with mock.patch('sigmond.commands.config._upload_on_lowered',
+                    return_value=(lowered, '')):
+        assert _apply(smd, box, PSK_ON) == 0
+    assert _upload.read_flag(_env(box), 'PSK_USE_HS_UPLOADER') == '1'
+    assert _upload.read_flag(_env(box), 'PSK_DELIVERY_PIPELINES') == route
+
+
+def test_an_unreadable_sink_writes_no_upload_flag(box, capsys):
+    from sigmond import upload as _upload
+    smd = _load_smd()
+    _psk_installed(box)
+    with mock.patch('sigmond.commands.config._upload_on_lowered',
+                    return_value=(None, 'probe failed')):
+        assert _apply(smd, box, PSK_ON) == 1
+    assert _upload.read_flag(_env(box), 'PSK_USE_HS_UPLOADER') is None
+    assert 'probe failed' in ''.join(capsys.readouterr())
+
+
 def test_a_failed_bind_writes_no_upload_flag(box):
     smd = _load_smd()
     _psk_installed(box)

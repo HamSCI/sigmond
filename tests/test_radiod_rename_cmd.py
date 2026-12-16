@@ -154,7 +154,10 @@ def test_rename_running_ai6vn_to_omni_restarts_clients_in_order(station, capsys)
     assert "omni-status.local" in env and "AI6VN-status.local" not in env
     out = capsys.readouterr().out
     assert "ka9q-web: rewrote AI6VN -> omni" in out
-    assert "filed under receiver" in out and "receiver_override" in out
+    # Uploads name the reporter ID, never the radiod, and no code reads
+    # receiver_override: the closing line must not send anyone to it.
+    assert "receiver_override" not in out
+    assert "reporter ID" in out and "uploads do not change" in out
     # Each start is announced before it blocks, so a minute-long recorder
     # start does not look like a hang (AI6VN-PM, 2026-10-31).
     starts = [l for l in out.splitlines() if l.startswith("starting ")]

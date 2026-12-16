@@ -1622,9 +1622,7 @@ just not renamed.
 Uploader note: the rename does not change where your spots go or whose name
 they carry. The station sends them to wsprdaemon.org under its reporter ID,
 not under the radiod's name, and wsprdaemon.org forwards them to wsprnet and
-pskreporter the same way. The command's own closing line still suggests
-`receiver_override` in `pipelines.toml`; no uploader reads that key, so leave
-it out.
+pskreporter the same way.
 
 **When to stop and ask**
 

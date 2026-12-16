@@ -426,9 +426,8 @@ def _report(p, written, started, failed, radiod_was_active) -> None:
         print('history stays under the old name:')
         for x in p.history:
             print(f'  {x}')
-    print(f'Spots decoded after the rename are filed under receiver '
-          f'`{p.new}` on wsprdaemon; set `receiver_override` in pipelines.toml '
-          f'to keep `{p.old}`.')
+    print('Your uploads do not change: spots carry the reporter ID, not the '
+          'radiod name.')
     print()
     try:
         sdr_list()

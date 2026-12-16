@@ -2303,13 +2303,14 @@ def cmd_config_profile_install(args, chown=os.chown) -> int:
 # smd config upload — flip a recorder instance's per-instance upload enable flag
 # ---------------------------------------------------------------------------
 
-def _upload_on_lowered() -> "tuple[Optional[frozenset], str]":
-    """``routing_lowered`` for `smd config upload --on`: the clients whose
-    sink reads below upload, or ``(None, cause)`` when nobody can say."""
+def _upload_on_lowered(coord_path=None) -> "tuple[Optional[frozenset], str]":
+    """``routing_lowered`` for `smd config upload --on` and `receiver apply`:
+    the clients whose sink reads below upload, or ``(None, cause)`` when
+    nobody can say."""
     from . import uploader as up_cmd
     try:
         return up_cmd.routing_lowered(up_cmd._step_roots(),
-                                      load_coordination(COORDINATION_PATH))
+                                      load_coordination(coord_path or COORDINATION_PATH))
     except Exception as exc:
         return None, f'{type(exc).__name__}: {exc}'
 
