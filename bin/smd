@@ -37278,7 +37278,7 @@ def main() -> int:
         if sub == 'collect':
             if _need_root('admin service-events collect'):
                 return 1
-            doc = _se.collect(time.time())
+            doc = _se.collect(time.time(), prev=_se.last_status())
             _se.write_status(doc)
             print(f"service events: {len(doc['units'])} unit(s), "
                   f"{len(doc['global_oom'])} whole-machine OOM kill(s)"

@@ -53,3 +53,20 @@ last event, and memory peak against cap.  `smd admin service-events show` prints
 
 Any check can print one of two generic FAIL lines. See "When a check cannot
 run" in the checks README.
+
+## Log floods
+
+The same timer counts journal lines per unit per hour. A unit that writes more
+than 10,000 lines an hour in three or more of the last 24 hours appears in the
+daily drift report (`smd align --report`) as a fault named `log flood <unit>`.
+A healthy station's busiest unit writes about 3,400.
+
+A flood usually means the unit repeats one failing step, so read its last lines
+first:
+
+```
+sudo journalctl -u <unit> -n 50
+```
+
+Act soon: a flood pushes older entries out of the journal, and with them the
+record of how the fault began.

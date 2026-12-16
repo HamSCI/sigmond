@@ -23,7 +23,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Optional
 
-from sigmond import unit_moves
+from sigmond import log_rate, service_events, unit_moves
 from sigmond.drift import exceptions as drift_exceptions
 from sigmond.drift.builds import build_items
 from sigmond.drift.devices import NEVER_GATED, device_items
@@ -139,6 +139,8 @@ class Readers:
     # units a component's own service profile leaves off (hf-timestd), or
     # None when unknown (final review I1)
     left_off: Callable = lambda name: None
+    # /run/sigmond/service-events.json: log lines per unit per hour
+    service_events: Any = None
     # exceptions (Task 7)
     exceptions_path: Optional[Path] = None  # default: the module's path
     now: Optional[datetime] = None
@@ -196,6 +198,7 @@ def build(station: str, *, readers: Readers) -> Report:
         ("unit", lambda: unit_moves.drift_items(
             base, _v(r.enabled) or {}, unit_dir=Path(r.unit_dir),
             is_enabled=r.is_enabled, service_active=r.service_active)),
+        ("unit", lambda: log_rate.drift_items(_v(r.service_events))),
         ("unit", lambda: device_items(_v(r.enabled) or {},
                                       gated=_v(r.gated) or {},
                                       ready=ready,
@@ -341,7 +344,7 @@ def station_readers(*, plan, release: Optional[str], baseline: str,
         catalog_names=_catalog_names,
         unit_refs=lambda: _unit_refs(enabled),
         gated=_gated, device_ready=_device_ready,
-        device_seen=_device_seen,
+        device_seen=_device_seen, service_events=service_events.read_status,
         left_off=lambda name: _profile_left_off(base, name))
 
 

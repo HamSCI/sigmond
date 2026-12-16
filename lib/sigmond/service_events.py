@@ -19,6 +19,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Dict, Iterable, List, Optional, Tuple
 
+from . import log_rate
+
 STATUS_PATH = Path("/run/sigmond/service-events.json")
 CGROUP_ROOT = Path("/sys/fs/cgroup/system.slice")
 WINDOW_S = 86400
@@ -168,9 +170,12 @@ def _capped_units(cgroup_root: Path) -> List[str]:
 
 
 def collect(now: float, run=subprocess.run, cgroup_root: Path = CGROUP_ROOT,
-            units: Optional[List[str]] = None) -> dict:
+            units: Optional[List[str]] = None, prev: Optional[dict] = None) -> dict:
+    """``prev``: the last status written (`last_status`), whose hourly log
+    line counts this pass adds to."""
     doc = {"generated_at": _utc(now), "window_h": WINDOW_S // 3600, "units": {},
-           "global_oom": [], "error": None}
+           "global_oom": [], "error": None,
+           "log_lines": log_rate.count((prev or {}).get("log_lines"), now, run=run)}
     try:
         # Filtered at the source: PID 1 lines with one of the four message
         # ids (same-field matches OR, different fields AND), or kernel lines;
@@ -206,6 +211,15 @@ def write_status(doc: dict, path: Path = STATUS_PATH) -> None:
     tmp.write_text(json.dumps(doc, indent=1, sort_keys=True) + "\n")
     os.chmod(tmp, 0o644)
     os.replace(tmp, path)
+
+
+def last_status(path: Path = STATUS_PATH) -> Optional[dict]:
+    """The last status written, however old, or None."""
+    try:
+        doc = json.loads(Path(path).read_text())
+    except (OSError, ValueError):
+        return None
+    return doc if isinstance(doc, dict) else None
 
 
 def read_status(path: Path = STATUS_PATH, now: Optional[float] = None) -> Optional[dict]:
