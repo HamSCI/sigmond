@@ -62,6 +62,8 @@ def worker_text(rid: str, status: str) -> str:
         "[Service]\n"
         "StandardInput=socket\n"
         "DynamicUser=yes\n"
+        "AmbientCapabilities=CAP_SYS_NICE\n"
+        "TimeoutStopSec=5\n"
         f"ExecStart=/usr/local/sbin/ka9q-web -m {status}\n"
     )
 
