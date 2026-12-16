@@ -649,7 +649,8 @@ def _converted(root: Path, key: str, rid: str, *, verdicts=None,
     if verdicts:
         doc["verdicts"] = [
             {"night": (STARTED.date() + timedelta(days=1 + i)).isoformat(),
-             "status": s, "rows": [], "covered": True}
+             "status": s, "rows": [], "covered": True,
+             "basis": "neighbour"}
             for i, s in enumerate(verdicts)]
     p = d / f"{key}.json"
     p.write_text(json.dumps(doc))
@@ -691,20 +692,16 @@ def b2_states(chirp_root):
 
 
 VERDICT = {
-    "status": "pass", "match": "bin", "codar_bin_ns": {},
+    "status": "pass", "basis": "neighbour", "neighbour": "AC0G/S", "shared": 900,
     "rows": [
-        {"name": "matched", "value": 4, "limit": 3, "gating": True, "passed": True},
-        {"name": "coverage", "value": 1.0, "limit": 0.9, "gating": True, "passed": True},
-        {"name": "doppler", "value": 1.0, "limit": 0.9, "gating": True, "passed": True},
-        {"name": "s4", "value": 0.05, "limit": None, "gating": False, "passed": True},
-        {"name": "sigma_phi", "value": 0.01, "limit": None, "gating": False, "passed": True}],
-    "matched": [[4_120_000, 4_121_500, -1500, "G"]],
-    "explained": [[20_000_000, "rung 1"]],
-    "codar_unmatched": [61_000_000], "chirp_only": [70_000_000]}
+        {"name": "recorded", "value": 0.99, "limit": 0.9, "gating": True, "passed": True},
+        {"name": "t6_share", "value": 0.95, "limit": 0.9, "gating": True, "passed": True},
+        {"name": "slipped", "value": 0.0, "limit": 0.01, "gating": True, "passed": True},
+        {"name": "matched", "value": 0.65, "limit": None, "gating": False, "passed": True}]}
 
 
 class CheckRun(FakeRun):
-    """FakeRun that answers `chirp-recorder compare` with ``verdict`` and
+    """FakeRun that answers `chirp-recorder agree` with ``verdict`` and
     `hs-uploader sink status --json` with ``sink``."""
 
     def __init__(self, root, capsys):
@@ -716,9 +713,9 @@ class CheckRun(FakeRun):
              "effective": "fill"}], "errors": []}
 
     def _answer(self, argv):
-        if argv[:2] == ["chirp-recorder", "compare"]:
+        if argv[:2] == ["chirp-recorder", "agree"]:
             if tuple(argv[:2]) in self.fail:
-                return 2, "", "chirp-recorder: no sink to read"
+                return 2, "", "chirp-recorder: no such instance"
             return (self.compare_rc if self.verdict.get("status") == "pass"
                     else 1), json.dumps(self.verdict), ""
         if argv[:3] == ["hs-uploader", "sink", "status"]:
@@ -809,38 +806,58 @@ def test_night_covered_needs_the_whole_local_night_and_12_hours():
 
 # -- check ---------------------------------------------------------------------
 
-def test_check_runs_compare_over_the_night_and_stores_the_verdict(state_after_convert, check_run):
-    out = check("AC0G-B4", run=check_run, now=STARTED + timedelta(hours=20))
-    (c,) = [c for c in check_run.calls if c[:2] == ["chirp-recorder", "compare"]]
-    assert c == ["chirp-recorder", "compare", "--instance", "AC0G-B4",
-                 "--since", "2026-11-20T18:00:00Z",
-                 "--until", "2026-11-21T14:00:00Z",
-                 "--codar-rows", str(state_after_convert / "var/lib/codar-sounder/arrivals"),
-                 "--json"]
+def _agree_calls(run):
+    return [c for c in run.calls if c[:2] == ["chirp-recorder", "agree"]]
+
+
+def test_check_judges_the_night_against_a_neighbour(state_after_convert, check_run, tmp_path):
+    out = check("AC0G-B4", run=check_run, now=STARTED + timedelta(hours=20),
+                neighbour="AC0G/S", neighbour_rows=tmp_path)
+    assert _agree_calls(check_run) == [[
+        "chirp-recorder", "agree", "--instance", "AC0G-B4",
+        "--since", "2026-11-20T18:00:00Z", "--until", "2026-11-21T14:00:00Z",
+        "--neighbour", "AC0G/S", "--neighbour-rows", str(tmp_path), "--json"]]
     assert out["status"] == "pass" and out["night"] == "2026-11-21"
-    st = json.loads(STATE("AC0G-B4").read_text())
-    (v,) = st["verdicts"]
+    (v,) = json.loads(STATE("AC0G-B4").read_text())["verdicts"]
     assert v["night"] == "2026-11-21" and v["status"] == "pass"
-    assert v["rows"] == VERDICT["rows"] and v["match"] == "bin"
-    text = check_run.output
-    for word in ("matched", "coverage", "doppler", "s4", "sigma_phi",
-                 "gates", "reported", "explained", "unmatched", "61000000"):
-        assert word in text, word
+    assert (v["basis"], v["neighbour"]) == ("neighbour", "AC0G/S")
+    assert v["rows"] == VERDICT["rows"]
+    for word in ("recorded", "t6_share", "slipped", "gates", "reported", "AC0G/S"):
+        assert word in check_run.output, word
 
 
-def test_check_tolerates_a_verdict_without_match(state_after_convert, check_run):
-    del check_run.verdict["match"]
+def test_check_judges_a_receiver_with_no_neighbour_alone(state_after_convert, check_run):
+    check_run.verdict.update(basis="alone", neighbour=None)
     check("AC0G-B4", run=check_run, now=STARTED + timedelta(hours=20))
+    (c,) = _agree_calls(check_run)
+    assert "--neighbour" not in c
     (v,) = json.loads(STATE("AC0G-B4").read_text())["verdicts"]
-    assert "match" not in v and v["status"] == "pass"
+    assert v["basis"] == "alone" and "neighbour" not in v
+    assert "constant timing error" in check_run.output
 
 
-def test_check_takes_mode_when_match_is_absent(state_after_convert, check_run):  # R1 I-1
-    del check_run.verdict["match"]
-    check_run.verdict["mode"] = "exact"
+def test_check_never_asks_codar_sounder(state_after_convert, check_run):
+    """Its own delays wander by ms, so nothing right could agree with them
+    (AC0G-B4 against AC0G-SIGMA, 2026-12-16)."""
     check("AC0G-B4", run=check_run, now=STARTED + timedelta(hours=20))
-    (v,) = json.loads(STATE("AC0G-B4").read_text())["verdicts"]
-    assert v["match"] == "exact"
+    assert not [c for c in check_run.calls if "compare" in c or "--codar-rows" in c]
+
+
+@pytest.mark.parametrize("kw", [{"neighbour": "AC0G/S"}, {"neighbour_rows": "/x"}])
+def test_check_refuses_half_a_neighbour(state_after_convert, check_run, kw):
+    with pytest.raises(MigrateRefused, match="together"):
+        check("AC0G-B4", run=check_run, now=STARTED + timedelta(hours=20), **kw)
+    assert not check_run.calls
+
+
+def test_retire_does_not_count_a_pass_from_the_old_comparison(state_with_passes):
+    state_with_passes("AC0G-B4", ["pass"])
+    p = STATE("AC0G-B4")
+    doc = json.loads(p.read_text())
+    del doc["verdicts"][0]["basis"]
+    p.write_text(json.dumps(doc))
+    with pytest.raises(MigrateRefused, match="no passing check"):
+        retire_steps("AC0G-B4")
 
 
 def test_check_keeps_one_verdict_per_night(state_after_convert, check_run):
@@ -855,9 +872,9 @@ def test_check_keeps_one_verdict_per_night(state_after_convert, check_run):
 
 
 def test_check_stores_nothing_when_compare_breaks(state_after_convert, check_run):
-    check_run.fail.add(("chirp-recorder", "compare"))
+    check_run.fail.add(("chirp-recorder", "agree"))
     out = check("AC0G-B4", run=check_run, now=STARTED + timedelta(hours=20))
-    assert out["status"] == "error" and "no sink to read" in check_run.output
+    assert out["status"] == "error" and "no such instance" in check_run.output
     assert json.loads(STATE("AC0G-B4").read_text())["verdicts"] == []
 
 
@@ -1136,29 +1153,10 @@ def test_no_child_command_takes_the_lifecycle_lock(state_with_pass, check_run): 
 
 # == Task 22, fix round 1 ======================================================
 
-def test_check_stores_compares_real_match_field(state_after_convert, check_run):  # I-1
-    assert "mode" not in check_run.verdict          # what compare emits
-    check("AC0G-B4", run=check_run, now=STARTED + timedelta(hours=20))
-    (v,) = json.loads(STATE("AC0G-B4").read_text())["verdicts"]
-    assert v["match"] == "bin" and "mode" not in v
-
-
-def test_check_reads_codar_rows_from_the_default_output_dir(state_after_convert):  # I-3
-    root = state_after_convert
-    cfg = root / "etc/codar-sounder/AC0G-B4.toml"
-    cfg.write_text(cfg.read_text().split("[paths]")[0])
-    assert CM.codar_rows_dir(root / "etc", "AC0G-B4") == \
-        root / "var/lib/codar-sounder/arrivals"
-
-
-def test_check_without_codar_arrivals_reads_insufficient(state_after_convert, check_run):  # I-3
+def test_check_needs_no_codar_rows(state_after_convert, check_run):
     import shutil
     shutil.rmtree(state_after_convert / "var/lib/codar-sounder/arrivals")
-    out = check("AC0G-B4", run=check_run, now=STARTED + timedelta(hours=20))
-    assert out["status"] == "insufficient"
-    assert "bf3f360" in out["message"] and "arrivals" in out["message"]
-    assert not any(c[:2] == ["chirp-recorder", "compare"] for c in check_run.calls)
-    assert json.loads(STATE("AC0G-B4").read_text())["verdicts"] == []
+    assert check("AC0G-B4", run=check_run, now=STARTED + timedelta(hours=20))["status"] == "pass"
 
 
 def test_a_check_cannot_strand_a_half_retired_receiver(state_with_pass, check_run):  # I-2
@@ -1253,13 +1251,21 @@ def test_check_a_named_night(state_after_convert, check_run):  # M6
     now = STARTED + timedelta(hours=68)               # 14:00Z 11-23
     out = check("AC0G-B4", run=check_run, now=now, night="2026-11-21")
     assert out["night"] == "2026-11-21"
-    (c,) = [c for c in check_run.calls if c[:2] == ["chirp-recorder", "compare"]]
+    (c,) = _agree_calls(check_run)
     assert c[c.index("--since") + 1] == "2026-11-20T18:00:00Z"
     assert c[c.index("--until") + 1] == "2026-11-21T18:00:00Z"
     with pytest.raises(MigrateRefused, match="2026-11-20"):
         check("AC0G-B4", run=check_run, now=now, night="2026-11-20")   # before start
     with pytest.raises(MigrateRefused, match="2026-11-24"):
         check("AC0G-B4", run=check_run, now=now, night="2026-11-24")   # not closed
+
+
+def test_verb_parses_the_neighbour():
+    smd = _load_smd()
+    a = _args(smd, 'check', 'AC0G-B4', '--neighbour', 'AC0G/S', '--neighbour-rows', '/tmp/s')
+    assert (a.neighbour, a.neighbour_rows) == ('AC0G/S', '/tmp/s')
+    a = _args(smd, 'check', 'AC0G-B4')
+    assert a.neighbour is None and a.neighbour_rows is None
 
 
 def test_verb_parses_check_night():  # M6

@@ -773,11 +773,13 @@ def _convert(etc_root, want, run, dry_run, say, pin=None) -> int:
 # Task 22: `smd admin chirp check` and `smd admin chirp retire`
 # ==========================================================================
 #
-# check: after a side-by-side night, `chirp-recorder compare` sets
-# chirp-recorder's rows against codar-sounder's over that night, and the
-# verdict lands in the state file, one per night.  codar-sounder's side
-# comes from its daily arrival JSONL (`--codar-rows`, codar-sounder bf3f360
-# and later), never from the sink queue its uploader empties.
+# check: after a covered night, `chirp-recorder agree` judges the receiver's
+# own rows, and the verdict lands in the state file, one per night.  With a
+# second chirp-recorder at the same site (`--neighbour`, its daily rows
+# copied here) the two receivers' delays must agree; without one the recorder
+# must have run, held T6, and repeated its delays from interval to interval.
+# codar-sounder is not asked: its own delays stood ms apart between AC0G-B4
+# and AC0G-SIGMA (2026-12-16), so nothing right could agree with them.
 #
 # retire: once the last N stored verdicts pass on consecutive covered
 # nights, all within the last 14 days, codar-sounder goes for that receiver.  First a pre-flight that
@@ -820,8 +822,7 @@ CHECK_STATUSES = ("pass", "fail", "insufficient")
 RETIRE_REASON = "codar-sounder retired"
 RETIRE_BY = "smd admin chirp retire"
 _NIGHT = "00:00-06:00 local solar time"
-#: The codar-sounder commit that first keeps arrival rows in daily JSONL.
-CODAR_ROWS_SINCE = "bf3f360"
+CHECK_BASES = ("neighbour", "alone")
 
 #: The brief's step number for each retire phase, as `--dry-run` prints them.
 RETIRE_STEP = {"disable": 1, "aside": 2, "topology": 3, "manifest": 3,
@@ -991,20 +992,6 @@ def receiver_lon(etc_root: Path, key: str) -> float:
                              f"nor a grid_square") from None
 
 
-def codar_rows_dir(etc_root: Path, key: str) -> Path:
-    """codar-sounder's daily arrival JSONL for this receiver:
-    ``<output_dir>/arrivals``, with ``output_dir`` from
-    /etc/codar-sounder/KEY.toml's ``[paths]`` (default
-    /var/lib/codar-sounder, beside ``etc_root``)."""
-    cfg = Path(etc_root) / CODAR / f"{key}.toml"
-    paths = _read_toml(cfg, "codar-sounder's config names its output "
-                       "directory").get("paths") or {}
-    out = paths.get("output_dir")
-    if isinstance(out, str) and out.startswith("/"):
-        return Path(out) / "arrivals"
-    return Path(etc_root).parent / "var" / "lib" / CODAR / "arrivals"
-
-
 # ---- verdicts -----------------------------------------------------------
 
 #: Only passes from nights this recent count toward a retire (Michael,
@@ -1023,8 +1010,10 @@ def _passing_run(verdicts, max_age_days: Optional[int] = VERDICT_MAX_AGE_DAYS
     n = 0
     prev = None
     for v in reversed(verdicts if isinstance(verdicts, list) else []):
+        # No basis: the old comparison with codar-sounder, which proves nothing.
         if not isinstance(v, dict) or v.get("status") != "pass" \
-                or v.get("covered") is False:
+                or v.get("covered") is False \
+                or v.get("basis") not in CHECK_BASES:
             break
         try:
             night = date.fromisoformat(str(v.get("night")))
@@ -1049,53 +1038,44 @@ def _print_verdict(d: dict, say) -> None:
                 f"{r.get('limit')!s:>8}  "
                 f"{'gates' if gating else 'reported'}  "
                 f"{'ok' if r.get('passed') else 'FAIL'}")
-    for label, field in (("matched", "matched"), ("explained", "explained"),
-                         ("unmatched (codar-sounder)", "codar_unmatched"),
-                         ("chirp-recorder only", "chirp_only")):
-        items = d.get(field) or []
-        say(f"  {label}: {len(items)}")
-        for it in items:
-            if field == "matched" and isinstance(it, list) and len(it) == 4:
-                say(f"    chirp {it[0]} ns  codar {it[1]} ns  diff {it[2]} ns"
-                    f"  {it[3]}")
-            elif field == "explained" and isinstance(it, list) and len(it) == 2:
-                say(f"    codar {it[0]} ns: {it[1]}")
-            else:
-                say(f"    {it} ns")
 
 
 def check(key: str, *, run: Runner = default_run, now=None, root=None,
-          night: Optional[str] = None,
-          say: Callable[[str], None] = print) -> dict:
-    """Compare chirp-recorder with codar-sounder over the latest covered
-    night (or the one dated ``night``) and append the verdict to the state
-    file's ``verdicts`` (one per night; a second check of the same night
-    replaces the first).
+          night: Optional[str] = None, neighbour: Optional[str] = None,
+          neighbour_rows=None, say: Callable[[str], None] = print) -> dict:
+    """Judge chirp-recorder's delays over the latest covered night (or the
+    one dated ``night``) and append the verdict to the state file's
+    ``verdicts`` (one per night; a second check of the same night replaces
+    the first).  ``neighbour`` names a second chirp-recorder at the same site
+    and ``neighbour_rows`` the directory its daily rows were copied to.
 
     Returns ``{"status": ...}``: ``window`` while no night is covered,
-    ``insufficient`` without comparing when codar-sounder keeps no arrival
-    JSONL, ``error`` when the comparison gave no verdict (nothing stored in
+    ``error`` when `chirp-recorder agree` gave no verdict (nothing stored in
     either case), else the verdict's own ``pass``, ``fail`` or
     ``insufficient``.  Raises MigrateRefused for a receiver it cannot check,
     a half-finished retire among them."""
     key = _key(key)
+    if bool(neighbour) != bool(neighbour_rows):
+        raise MigrateRefused("--neighbour and --neighbour-rows go together")
     etc_root = _root(root) / "etc"
     now = now or datetime.now(timezone.utc)
+    beside = (("--neighbour", str(neighbour), "--neighbour-rows", str(neighbour_rows))
+              if neighbour else ())
     lock = _lock(etc_root)
     try:
-        return _check(etc_root, key, run, now, night, say)
+        return _check(etc_root, key, run, now, night, beside, say)
     finally:
         os.close(lock)
 
 
-def _check(etc_root, key, run, now, night, say) -> dict:
+def _check(etc_root, key, run, now, night, beside, say) -> dict:
     st = read_state(etc_root, key)
     if st is None:
         raise MigrateRefused(f"{key} has no conversion state: run `smd admin "
                              f"chirp convert {key}` first")
     if st.get("retired_at"):
         raise MigrateRefused(f"{key}: codar-sounder retired already "
-                             f"({st['retired_at']}); nothing to compare")
+                             f"({st['retired_at']}); nothing to check")
     if _retire_begun(st):
         raise MigrateRefused(_half_retired(key, st))
     try:
@@ -1111,23 +1091,14 @@ def _check(etc_root, key, run, now, night, say) -> dict:
     if win is None:
         first = max(_first_midnight(started, lon) + timedelta(hours=6),
                     started + timedelta(hours=12))
-        msg = (f"{key}: no whole night yet; the comparison waits for a window "
+        msg = (f"{key}: no whole night yet; the check waits for a window "
                f"that holds {_NIGHT} (longitude {lon:.2f}) and spans 12 h: "
                f"from {_iso(first)}")
         say(msg)
         return {"status": "window", "message": msg, "ready_at": _iso(first)}
     night, since, until = win
-    rows_dir = codar_rows_dir(etc_root, key)
-    if not os.path.isdir(rows_dir):
-        msg = (f"{key}: insufficient for the night of {night}: {rows_dir} is "
-               f"missing.  codar-sounder at {CODAR_ROWS_SINCE} or later keeps "
-               f"its arrival rows there (arrivals-YYYYMMDD.jsonl); update "
-               f"codar-sounder and check after its next covered night.  "
-               f"Nothing stored")
-        say(msg)
-        return {"status": "insufficient", "message": msg, "night": night}
-    argv = (CHIRP, "compare", "--instance", key, "--since", _iso(since),
-            "--until", _iso(until), "--codar-rows", str(rows_dir), "--json")
+    argv = (CHIRP, "agree", "--instance", key, "--since", _iso(since),
+            "--until", _iso(until), *beside, "--json")
     say(f"{key}: night {night}, {_iso(since)} to {_iso(until)}")
     rc, out, err = _call(run, argv)
     for line in err.strip().splitlines():
@@ -1137,7 +1108,7 @@ def _check(etc_root, key, run, now, night, say) -> dict:
     except ValueError:
         d = None
     status = d.get("status") if isinstance(d, dict) else None
-    if status not in CHECK_STATUSES or not isinstance(d.get("rows"), list) \
+    if status not in CHECK_STATUSES or d.get("basis") not in CHECK_BASES or not isinstance(d.get("rows"), list) \
             or rc not in (0, 1):
         msg = (f"FAILED: {' '.join(argv)} (exit {rc}) gave no verdict"
                + (f" (status {status!r})" if status else ""))
@@ -1146,9 +1117,9 @@ def _check(etc_root, key, run, now, night, say) -> dict:
     entry = {"night": night, "status": status, "rows": d["rows"],
              "since": _iso(since), "until": _iso(until), "covered": True,
              "checked_at": _iso(now)}
-    match = d.get("match", d.get("mode"))      # compare names it `match`
-    if match is not None:
-        entry["match"] = match
+    entry["basis"] = d["basis"]
+    if beside:
+        entry["neighbour"] = beside[1]
     verdicts = [v for v in st.get("verdicts") or []
                 if isinstance(v, dict) and v.get("night") != night]
     verdicts.append(entry)
@@ -1157,7 +1128,8 @@ def _check(etc_root, key, run, now, night, say) -> dict:
     st["verdict"] = status
     _write_state(etc_root, key, st)
     say(f"{key}: {status} for the night of {night}"
-        + (f", match {match}" if match is not None else ""))
+        + (f", against {beside[1]}" if beside else
+           ", judged alone (a constant timing error would not show)"))
     _print_verdict(d, say)
     run_n = _passing_run(verdicts)
     say(f"{key}: {run_n} passing night{'s' if run_n != 1 else ''} in a row "

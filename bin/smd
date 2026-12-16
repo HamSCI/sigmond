@@ -32622,10 +32622,11 @@ def cmd_chirp_convert(args, *, run=None, root=None, pin=None) -> int:
 
 
 def cmd_chirp_check(args, *, run=None, root=None) -> int:
-    """`smd admin chirp check KEY [--night YYYY-MM-DD]`: compare
-    chirp-recorder with codar-sounder over the latest covered night (or the
-    named one) and store the verdict in
-    the receiver's state file (plan Task 22).  0 on a pass, and while the
+    """`smd admin chirp check KEY [--night YYYY-MM-DD] [--neighbour REPORTER
+    --neighbour-rows DIR]`: judge chirp-recorder's delays over the latest
+    covered night (or the named one), against a second chirp-recorder at the
+    same site where there is one, and store the verdict in the receiver's
+    state file (plan Task 22).  0 on a pass, and while the
     night is still running; 1 otherwise."""
     from sigmond import chirp_migrate as _cm
     if run is None and _need_root('admin chirp check'):
@@ -32636,7 +32637,10 @@ def cmd_chirp_check(args, *, run=None, root=None) -> int:
     def go() -> int:
         out = _cm.check(key, run=run or _cm.default_run,
                         root=Path(root) if root else None,
-                        night=getattr(args, 'night', None), say=_chirp_say)
+                        night=getattr(args, 'night', None),
+                        neighbour=getattr(args, 'neighbour', None),
+                        neighbour_rows=getattr(args, 'neighbour_rows', None),
+                        say=_chirp_say)
         return 0 if out.get('status') in ('pass', 'window') else 1
     try:
         return _chirp_locked('check', False, root, go)
@@ -35247,7 +35251,7 @@ def _build_parser() -> argparse.ArgumentParser:
         'chirp',
         help='move a receiver from codar-sounder to chirp-recorder: '
              'convert starts chirp-recorder beside codar-sounder, check '
-             'compares a night, retire stops codar-sounder')
+             'judges a night, retire stops codar-sounder')
     chirp_sub = p_chirp.add_subparsers(dest='chirp_command')
     p_ch_convert = chirp_sub.add_parser(
         'convert',
@@ -35262,14 +35266,23 @@ def _build_parser() -> argparse.ArgumentParser:
                               help='print the steps; run and write nothing')
     p_ch_check = chirp_sub.add_parser(
         'check',
-        help="compare chirp-recorder with codar-sounder over the latest "
-             "night that holds 00:00-06:00 local solar time, and store the "
-             "verdict")
+        help="judge chirp-recorder's delays over the latest night that "
+             "holds 00:00-06:00 local solar time, against a second "
+             "chirp-recorder at the same site where there is one, and store "
+             "the verdict")
     p_ch_check.add_argument('key', help='the receiver (AC0G-B4 or AC0G/B4)')
     p_ch_check.add_argument(
         '--night', default=None, metavar='YYYY-MM-DD',
         help='check this night (the local solar date of its midnight) '
              'instead of the latest; recovers a night a check missed')
+    p_ch_check.add_argument(
+        '--neighbour', default=None, metavar='REPORTER',
+        help='a second chirp-recorder at the same site (AC0G/S): the two '
+             "receivers' delays must agree")
+    p_ch_check.add_argument(
+        '--neighbour-rows', default=None, metavar='DIR',
+        help='its daily rows (YYYY-MM-DD.jsonl), copied here from '
+             '/var/lib/chirp-recorder/KEY/rows on its machine')
     p_ch_retire = chirp_sub.add_parser(
         'retire',
         help="after passing checks, stop the receiver's codar-sounder, move "
