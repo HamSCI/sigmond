@@ -7147,7 +7147,7 @@ _PRELOAD_MODULES = {
                'sigmond.receivers', 'sigmond.bringup', 'sigmond.sources',
                'sigmond.environment', 'sigmond.paths', 'sigmond.safe_write',
                'sigmond.station_role'),
-    'align': ('sigmond.radiod_confs', 'sigmond.align', 'sigmond.sysctl_rmem', 'sigmond.service_events',
+    'align': ('sigmond.unit_load', 'sigmond.radiod_confs', 'sigmond.align', 'sigmond.sysctl_rmem', 'sigmond.service_events',
               # coordination.write_host_identity's grid check
               'sigmond.client_identity',
               # _align_units_started_at's systemd 249 fallback
@@ -10552,6 +10552,13 @@ def _align_catalog_prune(apply: bool, *, say=print) -> int:
 _ALIGN_LOCK_WAIT_S = 300
 
 
+def _align_warn_unit_load() -> None:
+    """Print a warning when systemd holds thousands of units (read-only)."""
+    from sigmond import unit_load
+    for line in unit_load.warning_lines():
+        print(f'  {line}')
+
+
 def _align_apply(args) -> int:
     """The `--apply` path for `smd align` (Plan 2a): verify the release,
     classify every component, bring sigmond forward first if it needs it
@@ -10591,6 +10598,7 @@ def _align_apply(args) -> int:
             print(f'smd align --apply — aligning to {align.target_label(rel)} '
                   f'from {rel.manifest_path}')
 
+        _align_warn_unit_load()
         live, dirty, origins, errors = _align_live_state(base)
         catalog = {}
         try:
@@ -11734,6 +11742,7 @@ def cmd_align(args) -> int:
     last = _aa_rec.alignment_summary()
     if last:
         print(f'  last alignment: {last}')
+    _align_warn_unit_load()
     print('  components:')
     catalog = {}
     if not getattr(args, 'no_cost', False):

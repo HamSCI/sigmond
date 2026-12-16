@@ -963,7 +963,7 @@ $SUDO ln -sf "$REPO_DIR/bin/sigmond-isolation-reboot" \
 $SUDO install -m 644 "$REPO_DIR/systemd/sigmond-isolation-reboot.service" \
         /etc/systemd/system/sigmond-isolation-reboot.service
 $SUDO systemctl daemon-reload
-$SUDO systemctl enable sigmond-isolation-reboot.service >/dev/null 2>&1 || true
+$SUDO systemctl enable --no-reload sigmond-isolation-reboot.service >/dev/null 2>&1 || true
 ok "sigmond-isolation-reboot installed + enabled (runs every boot)"
 
 # ─── SDR recovery: power-cycle a vanished RX-888, restore in order ───────────
@@ -1006,7 +1006,7 @@ for _u in sigmond-recorder-watchdog.service sigmond-recorder-watchdog.timer; do
     $SUDO install -m 0644 "$REPO_DIR/systemd/$_u" "/etc/systemd/system/$_u"
 done
 $SUDO systemctl daemon-reload
-$SUDO systemctl enable --now sigmond-recorder-watchdog.timer 2>/dev/null \
+$SUDO systemctl enable --now --no-reload sigmond-recorder-watchdog.timer 2>/dev/null \
     && ok "sigmond-recorder-watchdog.timer enabled" \
     || warn "could not enable sigmond-recorder-watchdog.timer"
 ok "sigmond-sdr-recover + sigmond-radiod-ready symlinks installed"
@@ -1042,7 +1042,7 @@ $SUDO systemctl daemon-reload
 # enable, NOT --now: on an already-running station this must wait for a boot,
 # never start a bring-up under the operator mid-install.  The script itself
 # reads the marker and exits at once when nothing is owed.
-$SUDO systemctl enable sigmond-firstrun-bringup.service 2>/dev/null \
+$SUDO systemctl enable --no-reload sigmond-firstrun-bringup.service 2>/dev/null \
     && ok "sigmond-firstrun-bringup.service enabled (runs until bring-up is complete)" \
     || warn "could not enable sigmond-firstrun-bringup.service"
 
@@ -1067,7 +1067,7 @@ for _h in sigmond-mdns sigmond-time-sync sigmond-link sigmond-ts1-advertise; do
 done
 $SUDO systemctl daemon-reload
 for _t in sigmond-mdns.timer sigmond-time-sync.timer sigmond-link.timer sigmond-service-events.timer sigmond-ts1-advertise.timer; do
-    $SUDO systemctl enable --now "$_t" 2>/dev/null && ok "$_t enabled" || warn "could not enable $_t"
+    $SUDO systemctl enable --now --no-reload "$_t" 2>/dev/null && ok "$_t enabled" || warn "could not enable $_t"
 done
 # Link schedule (South Pole satellite passes, tasks/plan-constrained-link-delivery.md):
 # idle unless topology.toml [link_schedule] enabled = true.  The USAP schedule is a
@@ -1077,7 +1077,7 @@ command -v pdftotext >/dev/null 2>&1 || $SUDO apt-get install -y -q poppler-util
 $SUDO /usr/local/sbin/sigmond-link apply || true
 $SUDO install -m 0644 "$REPO_DIR/systemd/sigmond-link-rac.service" "$REPO_DIR/systemd/sigmond-link-rac.timer" /etc/systemd/system/
 $SUDO systemctl daemon-reload
-$SUDO systemctl enable --now sigmond-link-rac.timer 2>/dev/null && ok "sigmond-link-rac.timer enabled" \
+$SUDO systemctl enable --now --no-reload sigmond-link-rac.timer 2>/dev/null && ok "sigmond-link-rac.timer enabled" \
     || warn "could not enable sigmond-link-rac.timer"
 # Enforce chrony now (extra pools, makestep, waitsync) — non-fatal: the helper
 # says loudly what is wrong and the timer keeps saying it.
@@ -1214,7 +1214,7 @@ PYEOF
     # port itself (and the radiod unit when there is exactly one) and says so
     # when it has nothing to do.  Gating it on a hand-written [radiod] block
     # left every appliance with a dead recovery path (AI6VN 2026-09-05).
-    $SUDO systemctl enable --now sigmond-sdr-recover.timer 2>/dev/null \
+    $SUDO systemctl enable --now --no-reload sigmond-sdr-recover.timer 2>/dev/null \
         && ok "sigmond-sdr-recover.timer enabled" \
         || warn "could not enable sigmond-sdr-recover.timer"
 fi
@@ -1282,21 +1282,21 @@ $SUDO systemctl daemon-reload
 # never rebooted accumulates stale sink.db rows forever (the timer's
 # OnBootSec/OnUnitActiveSec have no anchor until reboot or a manual
 # service run).  Observed on B4-100 2026-05-30.
-$SUDO systemctl enable --now sigmond-storage-trim-all.timer
+$SUDO systemctl enable --now --no-reload sigmond-storage-trim-all.timer
 # Enable the gap-hourly block-drop sampler timer.  ConditionPathExists=
 # /var/lib/timestd/raw_buffer in the service unit keeps it inert on hosts
 # without hf-timestd, so it's safe to always enable (same reasoning as the
 # trim timer above re: greenfield-safe).
-$SUDO systemctl enable --now sigmond-gap-hourly.timer 2>/dev/null || true
+$SUDO systemctl enable --now --no-reload sigmond-gap-hourly.timer 2>/dev/null || true
 # Sample-integrity sampler: ConditionPathExistsGlob=/etc/radio/radiod@*.conf keeps
 # it inert on a host with no radiod, so it is safe to enable everywhere.
-$SUDO systemctl enable --now sigmond-integrity.timer 2>/dev/null || true
+$SUDO systemctl enable --now --no-reload sigmond-integrity.timer 2>/dev/null || true
 # Daily drift report (smd align --report).  Enable only: the calendar starts it
 # (Persistent=true catches a missed run on the next boot).
-$SUDO systemctl enable sigmond-drift.timer 2>/dev/null || true
+$SUDO systemctl enable --no-reload sigmond-drift.timer 2>/dev/null || true
 # Location check: the station location follows its GPSDO wherever one exists.
 # Enabled everywhere; the service's ConditionPathExists=/run/gpsdo keeps it inert without one.
-$SUDO systemctl enable --now sigmond-location-check.timer 2>/dev/null || true
+$SUDO systemctl enable --now --no-reload sigmond-location-check.timer 2>/dev/null || true
 # sigmond-heartbeat.timer is INSTALLED above (it matched the sigmond-*.timer
 # glob) but deliberately NOT enabled here — this is the one asymmetry with
 # every other timer in this block.  Unlike gap-hourly/storage-trim, `smd
@@ -1309,35 +1309,39 @@ $SUDO systemctl enable --now sigmond-location-check.timer 2>/dev/null || true
 # Enable the timing SHM pre-create oneshot (idempotent; creates NTP0-3 at boot
 # before gpsd/chrony/hf-timestd).  Only meaningful on a host running radiod +
 # a local GPS, but harmless otherwise.
-$SUDO systemctl enable sigmond-shm-precreate.service 2>/dev/null || true
+$SUDO systemctl enable --no-reload sigmond-shm-precreate.service 2>/dev/null || true
 # xhci IRQ pin at boot (no-op without a CPU-affinity-managed radiod).
-$SUDO systemctl enable --now sigmond-rx888-irq-affinity.service 2>/dev/null || true
+$SUDO systemctl enable --now --no-reload sigmond-rx888-irq-affinity.service 2>/dev/null || true
 # Herd the remaining IRQs + unbound workqueues off radiod's cpus (same condition).
-$SUDO systemctl enable --now sigmond-guest-irq-affinity.service 2>/dev/null || true
+$SUDO systemctl enable --now --no-reload sigmond-guest-irq-affinity.service 2>/dev/null || true
 # Timing-chain reconciler (docs/timing-chain-architecture.md, step 3): the single
 # owner of GPSDO/gpsd/chrony/hf-timestd recovery, replacing the hf-timestd watchdogs.
 # Service is ConditionFileIsExecutable=/usr/sbin/gpsd, so harmless where no local GPS.
-$SUDO systemctl enable --now sigmond-timing-reconcile.timer 2>/dev/null || true
+$SUDO systemctl enable --now --no-reload sigmond-timing-reconcile.timer 2>/dev/null || true
 # station-web snapshots: the 5-minute writer, the refresh-request watcher, and
 # the daily upstream fetch that keeps "behind main" honest.  All read-only
 # toward the station, so safe on greenfield; on a host without station-web
 # the files simply go unread.
-$SUDO systemctl enable --now sigmond-snapshot.timer 2>/dev/null || true
-$SUDO systemctl enable --now sigmond-snapshot-request.path 2>/dev/null || true
-$SUDO systemctl enable --now sigmond-component-fetch.timer 2>/dev/null || true
+$SUDO systemctl enable --now --no-reload sigmond-snapshot.timer 2>/dev/null || true
+$SUDO systemctl enable --now --no-reload sigmond-snapshot-request.path 2>/dev/null || true
+$SUDO systemctl enable --now --no-reload sigmond-component-fetch.timer 2>/dev/null || true
 ok "sigmond-storage-trim-all.timer enabled + started (15-min cadence)"
 # The storage capacity ledger (docs/superpowers/specs/2026-11-04-storage-capacity-design.md):
 # a 2-minute pass that alarms on filling stores, asks clients to trim, and
 # at FINAL may stop a client that fails to answer.  Safe on greenfield: with
 # no registered client it only measures and alarms.
-$SUDO systemctl enable --now sigmond-storage.timer 2>/dev/null \
+$SUDO systemctl enable --now --no-reload sigmond-storage.timer 2>/dev/null \
     && ok "sigmond-storage.timer enabled + started (2-min cadence)" \
     || warn "could not enable sigmond-storage.timer"
 # The retention pass: hourly, asks each client to delete data past the
 # retention the ledger sets.  sigmond deletes nothing itself.
-$SUDO systemctl enable --now sigmond-storage-expire.timer 2>/dev/null \
+$SUDO systemctl enable --now --no-reload sigmond-storage-expire.timer 2>/dev/null \
     && ok "sigmond-storage-expire.timer enabled + started (hourly)" \
     || warn "could not enable sigmond-storage-expire.timer"
+# Every enable above passes --no-reload: a plain `enable` reloads systemd each
+# time, even for a unit already enabled, and nothing starts while it reloads.
+# This one reload tells systemd about all of them.
+$SUDO systemctl daemon-reload
 
 # ─── smd symlink ──────────────────────────────────────────────────────────────
 info "Installing smd → $INSTALL_SMD"

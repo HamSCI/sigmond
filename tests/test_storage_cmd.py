@@ -184,7 +184,7 @@ def test_install_sh_ships_and_enables_the_timer():
 
 def test_install_sh_each_ok_follows_its_own_command():
     text = (REPO / "install.sh").read_text()
-    i = text.index("$SUDO systemctl enable --now sigmond-storage-trim-all.timer")
+    i = text.index("$SUDO systemctl enable --now --no-reload sigmond-storage-trim-all.timer")
     j = text.index('ok "sigmond-storage-trim-all.timer enabled')
     assert "sigmond-storage.timer" not in text[i:j]
 
