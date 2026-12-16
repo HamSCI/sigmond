@@ -81,6 +81,9 @@ What bring-up does to your machine:
   `smd apply` warns that it is pending.  To keep GRUB untouched, set
   `write_kernel_isolation = false` under `[cpu_affinity]` in `/etc/sigmond/topology.toml` before
   bring-up; sigmond then prints the line and writes nothing.
+- **It keeps the decoders out of radiod's way**: part of the cache is reserved for radiod, the
+  decoders' memory traffic is capped, and AMD cores stay out of deep sleep (a few watts more).
+  Each is done where the processor can.  `partition = false` under `[cpu_affinity]` turns it off.
 - **It sets up remote access** (`sigmond-rac activate`), so the machine can be reached for
   support.  `smd remote status` shows it; `smd remote off` turns it off.  See the README's
   [remote access notes](install-step-by-step.md#2-bring-up-the-station).

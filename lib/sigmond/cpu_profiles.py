@@ -2,7 +2,8 @@
 
 Stdlib-only.  One table, ``CPU_PROFILES``; another CPU is one more entry.
 A CPU that is not in the table gets today's behaviour everywhere: every
-RX888 radiod at 129.6 Msps and no decoder memory-bandwidth cap.
+RX888 radiod at 129.6 Msps.  Its decoder memory-bandwidth cap then comes from
+host-apply.sh's decoder_cap_default: 2 GB/s per decoder core, where the CPU can.
 
 Two consumers:
 

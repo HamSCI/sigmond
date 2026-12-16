@@ -24,6 +24,10 @@ smd_bin = "/usr/local/sbin/smd"
 # [cpu_affinity]
 # radiod_cpus = "0 1 2 3 4 5 6 7"     # e.g. all of CCX0 on a Ryzen 5700U
 # other_cpus  = "8 9 10 11 12 13 14 15"
+# decoder_mem_gbps = 8          # bare metal: cap on the decoders' memory traffic
+# radiod_l3_fraction = 0.62     # bare metal: radiod's share of the L3 cache
+#                               # ("none" turns either off)
+# partition = false             # bare metal: neither, and deep sleep allowed
 #
 # `smd diag cpu-affinity --apply` writes systemd drop-ins reflecting
 # this assignment.  See docs/HOST-CAPACITY-PLANNING.md for the broader
