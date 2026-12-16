@@ -75,10 +75,12 @@ What bring-up does to your machine:
   CPU it keeps radiod off the efficiency cores.  If no performance core is free it stops and says
   why.  To choose the cores yourself, set `radiod_cpus` under `[cpu_affinity]` in
   `/etc/sigmond/topology.toml`.
-- **It leaves your kernel command line alone.**  It prints the `isolcpus` line that would keep
-  other work off radiod's cores, and changes nothing.  To let sigmond write it, set
-  `write_kernel_isolation = true` under `[cpu_affinity]` in `/etc/sigmond/topology.toml`, run
-  bring-up again, and reboot.
+- **It adds CPU isolation to your kernel command line**, as the image does: a GRUB drop-in
+  (`/etc/default/grub.d/sigmond-cpu-isolation.cfg`) with `isolcpus`, `nohz_full` and `rcu_nocbs`
+  for radiod's cores, then `update-grub`.  It takes effect at the next **reboot**; until then
+  `smd apply` warns that it is pending.  To keep GRUB untouched, set
+  `write_kernel_isolation = false` under `[cpu_affinity]` in `/etc/sigmond/topology.toml` before
+  bring-up; sigmond then prints the line and writes nothing.
 - **It sets up remote access** (`sigmond-rac activate`), so the machine can be reached for
   support.  `smd remote status` shows it; `smd remote off` turns it off.  See the README's
   [remote access notes](install-step-by-step.md#2-bring-up-the-station).
