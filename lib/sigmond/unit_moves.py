@@ -233,6 +233,13 @@ def unit_state(unit: str, *, unit_dir: Path, run: Callable) -> tuple:
     return enabled, state in _ACTIVE
 
 
+def unit_in_use(unit: str, *, unit_dir: Path, run: Callable) -> bool:
+    """False only for a unit the operator stopped.  One that failed while
+    enabled crashed, and a crash is nobody's choice."""
+    enabled, word = _unit_words(unit, unit_dir=unit_dir, run=run)
+    return word in _ACTIVE or (enabled and word == "failed")
+
+
 def _clear_unit(unit: str, unit_dir: Path, backup_dir: Path, now: datetime,
                 checkout_root: str = CHECKOUT_ROOT) -> None:
     """Remove what ``systemctl disable`` leaves of an old unit: its

@@ -9886,7 +9886,8 @@ def _align_enable_declared_units(apply: bool, *, base='/opt/git/sigmond',
     A component qualifies when it has a catalog checkout under `base`,
     topology enables it, the site does not manage it by hand, and it runs
     by the drift rule (`drift.units.component_running`).  A main service
-    an operator stopped (KFS-OMNI stops hf-timestd) gets nothing.  A main
+    that crashed still counts (`build_report.systemctl_crashed`).  One
+    an operator stopped (KFS-OMNI stops hf-timestd) gets one line.  A main
     service whose unit file is missing marks a failed install: the drift
     report faults it, and align's install stages own the repair, so it is
     skipped here too.
@@ -9934,14 +9935,18 @@ def _align_enable_declared_units(apply: bool, *, base='/opt/git/sigmond',
         if not (repo / 'deploy.toml').is_file():
             continue
         units = drift_units.declared_units(base, name)
-        if not drift_units.component_running(units, True,
-                                             drift_report.systemctl_active):
-            continue
         svc = drift_units.main_service(units)
         if svc is not None and not os.path.lexists(_ALIGN_UNIT_DIR / svc):
             continue
         timers = [u for u in units if u.endswith('.timer') and '@.' not in u]
         if not timers:
+            continue
+        # A crashed main service still counts as running: nobody stopped it
+        # (WB6CXC 2026-12-14 lost its timing authority's links to this).
+        if not drift_units.component_running(
+                units, True, lambda u: drift_report.systemctl_active(u)
+                or drift_report.systemctl_crashed(u)):
+            say(f'  {name}: {svc} is stopped, so its declared timers stay as they are')
             continue
         on_off, why = drift_units.profile_units(base, name)
         if on_off is None:
@@ -10076,8 +10081,8 @@ def _align_unit_moves(apply: bool, *, base='/opt/git/sigmond', plan=None,
         if name in local:
             return f'this site manages {name} by hand (locally_managed)'
         svc = drift_units.main_service(drift_units.declared_units(base, name))
-        if svc is not None and svc not in owner_targets and not unit_moves.unit_state(
-                svc, unit_dir=_ALIGN_UNIT_DIR, run=run)[1]:
+        if svc is not None and svc not in owner_targets and not unit_moves.unit_in_use(
+                svc, unit_dir=_ALIGN_UNIT_DIR, run=run):
             return f'{svc} is stopped, so {name} stays as the operator left it'
         if no_restart:
             return '--no-restart; the move waits for an align without --no-restart'
