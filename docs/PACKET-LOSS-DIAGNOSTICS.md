@@ -130,6 +130,36 @@ or pin via `irqbalance`'s ban list.
 - **RTP sequence gaps at consumers.**  Live in the consumer projects
   (hf-timestd, ka9q-web) and surface via the contract adapter.
 
+## Garbled input blocks
+
+radiod can lose data before any packet exists.  When its FFT falls more than a few
+blocks behind, the SDR's new samples overwrite input the FFT has not read.  Every
+channel then gets a wrong block at full strength.  FILTER_DROPS and the packet
+counters all stay at 0.
+
+`smd status` reports this under "radiod input", from two lines radiod writes to its
+log: `FFT LATE` for each episode and `FFT margin` once a minute.  A radiod without
+that counter (ka9q/ka9q-radio#326) writes neither, and status says it cannot tell.
+
+The usual cause is not a busy radiod core but memory traffic from the decoders on
+the other cores.  On AI6VN-1 (Ryzen 5 5560U, 2026-12-16) radiod garbled 79 blocks in
+16 minutes with the decoders free to use up to 13 GB/s, and none in 93 minutes with
+them held to 8 GB/s.
+
+On a Proxmox station with an AMD CPU, CPU tuning sets that limit
+(`scripts/proxmox/host-apply.sh`): the measured value from
+`lib/sigmond/cpu_profiles.py`, else 2 GB/s per decoder core, 8 at least.  To see it, on
+the host:
+
+    cat /sys/fs/resctrl/decoders/schemata      # MB:0=64 is 8 GB/s; 2048 is no limit
+
+No `decoders` directory means no limit is set.  Do not restart
+`sigmond-host-resctrl.service` on a running station to set one: that steps the
+decoder VM's clock by about 2 s.
+
+Intel desktop CPUs, Raspberry Pis and stations without the Proxmox layer have no such
+limit.  There, run fewer decoders or lower the SDR's sample rate.
+
 ## Suspect-to-counter quick reference
 
 You suspect…                       | Look at…
