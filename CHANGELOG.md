@@ -14,12 +14,23 @@ what has run on real hardware.  A release that no station has yet installed says
 
 ### What moves, and why
 
-- **radiod counts the RX888's own losses** (ka9q-radio 0f89ef7d, HamSCI fork; ka9q-python
-  d85b3ee pins it).  Each minute's rate line now ends with `; FX3 PIB errors +N`, the FX3
+- **radiod counts the RX888's own losses** (ka9q-radio c2495311, HamSCI fork; ka9q-python
+  04295e6 pins it).  Each minute's rate line now ends with `; FX3 PIB errors +N`, the FX3
   firmware's overflow count, and `; FX3 DMA <ppm> ppm`, the FX3's own sample rate.  When our
   rate runs low while the FX3's holds, samples went missing on the host; when both run low,
   inside the RX888.  The line takes fixed-width fields.  Only `rx888.c` changed.  sigmond must
   reach a station before this radiod does, or the integrity sampler stops matching the line.
+- **radiod's fleet build continues v3.97's line** (ka9q-radio c2495311).  Each fleet build
+  starts again from upstream, so v3.98's shared no history with v3.97's, and
+  `smd align` refused it as "diverged from the pin" and restarted nothing.  One commit now
+  joins the two.  It changes no code.
+- **The queue trim never deletes a spot that has not been uploaded** (sigmond 57d62e4).  It
+  deleted by age alone, and KC4AAA-2 lost five hours of FT spots in a satellite gap on 10
+  December.  Now a row goes only after every upload that needs it has sent it.  The queue is
+  held to 2 GB (`SINK_MAX_MB`), about a day of outage on a busy station.  Past that, sent rows
+  go first, then the oldest unsent, and `smd doctor` reports it for seven days.
+- **The heartbeat starts its Python with one math thread** (sigmond 1c51956), which saves about
+  a tenth of its CPU time on B4.
 - **The offset judge ages each radiod time reading** (hf-timestd e74bed92).  The judge took a
   status pair as fresh however long ago it arrived.  On a radiod with no static channels,
   pairs arrive only with the client's 30 s keepalive, so the judge saw a 0-30 s sawtooth and
