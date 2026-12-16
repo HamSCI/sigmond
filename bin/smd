@@ -17651,6 +17651,7 @@ def cmd_apply(args) -> int:
             _ensure_cpu_freq_policy(topology)
         except Exception:
             pass
+        _ensure_decoder_cap(topology)
 
     # Disable hf-timestd's radiod-affinity watcher if it ever got enabled
     # (typically by a re-run of hf-timestd's deploy.sh on a host where the
@@ -19748,6 +19749,8 @@ def cmd_diag_cpu_affinity(args) -> int:
             _err(f'{gov_errors} governor write(s) failed')
             errors += gov_errors
 
+        _ensure_decoder_cap(topology, plan)
+
         if errors:
             _err(f'{errors} drop-in(s) failed to write')
             return 1
@@ -19792,6 +19795,21 @@ def _cpu_freq_policy_wanted(topology) -> tuple:
 def _cpu_freq_unit_enabled(run=None) -> bool:
     r = (run or _run)(['systemctl', 'is-enabled', _CPU_FREQ_UNIT])
     return (getattr(r, 'stdout', '') or '').strip() == 'enabled'
+
+
+def _ensure_decoder_cap(topology, plan=None) -> None:
+    """Bare metal: cap the decoders' memory traffic (sigmond.decoder_cap).
+    Best-effort: says what it did or why not, never fails the apply."""
+    try:
+        from sigmond import decoder_cap
+        ca = (topology.get('cpu_affinity') or {}) if isinstance(topology, dict) else {}
+        plan = plan or _compute_affinity_plan(ca)
+        radiod = set().union(*plan.radiod.values()) if plan.radiod else set()
+        level, text = decoder_cap.ensure(plan.other_cpus, radiod,
+                                         ca.get('decoder_mem_gbps'))
+        (_ok if level == 'ok' else _info)(text)
+    except Exception as exc:                               # noqa: BLE001
+        _warn(f'decoder memory cap not applied: {exc}')
 
 
 def _ensure_cpu_freq_policy(topology, *, dry_run: bool = False) -> bool:

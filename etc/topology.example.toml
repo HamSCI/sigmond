@@ -24,6 +24,9 @@ smd_bin = "/usr/local/sbin/smd"
 # [cpu_affinity]
 # radiod_cpus = "0 1 2 3 4 5 6 7"     # e.g. all of CCX0 on a Ryzen 5700U
 # other_cpus  = "8 9 10 11 12 13 14 15"
+# decoder_mem_gbps = 8     # bare metal, AMD: limit on the decoders' memory
+#                          # traffic; default is measured or 2 GB/s per core,
+#                          # "none" turns it off
 #
 # `smd diag cpu-affinity --apply` writes systemd drop-ins reflecting
 # this assignment.  See docs/HOST-CAPACITY-PLANNING.md for the broader

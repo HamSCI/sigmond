@@ -79,6 +79,8 @@ What bring-up does to your machine:
   other work off radiod's cores, and changes nothing.  To let sigmond write it, set
   `write_kernel_isolation = true` under `[cpu_affinity]` in `/etc/sigmond/topology.toml`, run
   bring-up again, and reboot.
+- **It limits the decoders' memory traffic** on AMD processors that can, so a burst of decoding
+  cannot garble radiod's input.  `decoder_mem_gbps` under `[cpu_affinity]` changes it.
 - **It sets up remote access** (`sigmond-rac activate`), so the machine can be reached for
   support.  `smd remote status` shows it; `smd remote off` turns it off.  See the README's
   [remote access notes](install-step-by-step.md#2-bring-up-the-station).

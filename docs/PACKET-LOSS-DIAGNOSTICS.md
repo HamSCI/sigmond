@@ -157,8 +157,14 @@ No `decoders` directory means no limit is set.  Do not restart
 `sigmond-host-resctrl.service` on a running station to set one: that steps the
 decoder VM's clock by about 2 s.
 
-Intel desktop CPUs, Raspberry Pis and stations without the Proxmox layer have no such
-limit.  There, run fewer decoders or lower the SDR's sample rate.
+On a bare-metal station with an AMD CPU, `smd apply` and
+`smd admin diag cpu-affinity --apply` set the same limit, and
+`smd-decoder-cap.service` sets it again at every boot.  To choose the number, set
+`decoder_mem_gbps` under `[cpu_affinity]` in `/etc/sigmond/topology.toml`; `"none"`
+turns it off.
+
+Intel desktop CPUs and Raspberry Pis have no such limit.  There, run fewer decoders
+or lower the SDR's sample rate.
 
 ## Suspect-to-counter quick reference
 
