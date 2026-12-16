@@ -1363,6 +1363,12 @@ _NATIVE_BUILD_DEPS = ['cmake', 'build-essential', 'libssl-dev',
 # still bounded.  Applies to every apt lock, not only dpkg's frontend.
 _APT_LOCK_WAIT = 600
 
+# Seconds to wait before each further try of an `apt-get install` that failed.
+# A mirror that drops one connection fails the whole install, and apt does not
+# try that file again (v3.98's golden VM build, 2026-12-16).  apt keeps what it
+# has already fetched, so a second run costs only the missing files.
+_APT_INSTALL_WAITS = (10, 30)
+
 
 def _apt(*args, **kwargs):
     """Run apt-get, told to WAIT for the dpkg lock rather than die on it.
@@ -1370,8 +1376,17 @@ def _apt(*args, **kwargs):
     Every apt-get invocation in smd goes through here — see _APT_LOCK_WAIT.
     """
     apt = shutil.which('apt-get') or 'apt-get'
-    return _run([apt, '-o', f'DPkg::Lock::Timeout={_APT_LOCK_WAIT}', *args],
-                **kwargs)
+    cmd = [apt, '-o', f'DPkg::Lock::Timeout={_APT_LOCK_WAIT}', *args]
+    r = _run(cmd, **kwargs)
+    if args[:1] != ('install',):
+        return r
+    for wait in _APT_INSTALL_WAITS:
+        if r.returncode == 0:
+            break
+        _warn(f'apt install failed (exit {r.returncode}); trying again in {wait} s')
+        time.sleep(wait)
+        r = _run(cmd, **kwargs)
+    return r
 
 
 def _ensure_native_build_deps(label: str = 'build') -> bool:

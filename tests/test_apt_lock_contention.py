@@ -136,6 +136,52 @@ class AptWaitsForTheLockTests(unittest.TestCase):
             "not wait for the dpkg lock:\n  " + "\n  ".join(offenders))
 
 
+class AptInstallTriesAgainTests(unittest.TestCase):
+    """One dropped connection must not fail an install.
+
+    v3.98's golden VM build, 2026-12-16: the Debian mirror reset one
+    connection out of 95 (libhackrf0).  apt gave up, smd installed none of
+    ka9q-radio's build dependencies, and the half-hour build was refused.
+    apt keeps what it has fetched, so a second run asks for the one file.
+    """
+
+    def _run_with(self, *codes):
+        calls, waits = [], []
+        left = list(codes)
+
+        def fake_run(cmd, **kw):
+            calls.append([str(c) for c in cmd])
+            return subprocess.CompletedProcess(cmd, left.pop(0), "", "")
+
+        return calls, waits, mock.patch.object(
+            smd, "_run", side_effect=fake_run), mock.patch.object(
+            smd.time, "sleep", side_effect=waits.append)
+
+    def test_an_install_that_failed_once_runs_again(self):
+        calls, waits, run, sleep = self._run_with(100, 0)
+        with run, sleep, mock.patch.object(
+                smd, "_is_raspberry_pi", return_value=False):
+            self.assertTrue(smd._install_radiod_deps())
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(calls[0], calls[1])
+        self.assertEqual(len(waits), 1)
+
+    def test_it_gives_up_after_three_and_reports_the_failure(self):
+        calls, waits, run, sleep = self._run_with(100, 100, 100)
+        with run, sleep:
+            self.assertEqual(smd._apt("install", "-y", "x").returncode, 100)
+        self.assertEqual(len(calls), 3)
+        self.assertEqual(len(waits), 2)
+
+    def test_a_good_install_runs_once_and_other_verbs_never_repeat(self):
+        calls, waits, run, sleep = self._run_with(0, 100)
+        with run, sleep:
+            smd._apt("install", "-y", "x")
+            smd._apt("update", "-qq")
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(waits, [])
+
+
 class Ka9qWebSkipsUnneededBuildTests(unittest.TestCase):
     """An up-to-date ka9q-web must reach the unit writer without apt."""
 
