@@ -26,7 +26,7 @@ SNMP_A = ("Udp: InDatagrams NoPorts InErrors OutDatagrams RcvbufErrors SndbufErr
           "Udp: 100 0 7 50 7 0 0\n"
           "UdpLite: InDatagrams NoPorts InErrors OutDatagrams RcvbufErrors SndbufErrors InCsumErrors\n"
           "UdpLite: 0 0 0 0 0 0 0\n")
-SNMP_B = SNMP_A.replace("Udp: 100 0 7 50 7 0 0", "Udp: 900 0 19 50 12 0 0")
+SNMP_B = SNMP_A.replace("Udp: 100 0 7 50 7 0 0", "Udp: 900 0 19 50 12 4 0")
 NETDEV_A = ("Inter-|   Receive                                                |  Transmit\n"
             " face |bytes    packets errs drop fifo frame compressed multicast|bytes\n"
             "    lo: 5000 10 0 0 0 0 0 0 5000 10 0 0 0 0 0 0\n"
@@ -64,8 +64,27 @@ def test_second_minute_gives_deltas():
     assert s["cpu_steal_pct"] == 5.0                # 100 of 2000 ticks
     assert s["psi_cpu_some_stall_ms"] == 3000.0
     assert s["udp_in_errors"] == 12 and s["udp_rcvbuf_errors"] == 5
+    assert s["udp_sndbuf_errors"] == 4              # what this host dropped on send
     assert s["net_iface"] == "eth0"
     assert s["net_rx_Bps"] == 100000.0 and s["net_rx_drops"] == 2
+
+
+def test_state_saved_before_the_send_counter_still_gives_the_other_deltas():
+    """The first minute after an update reads a state file with two counters."""
+    _, prev = src.load_minute(A, None, 1000.0)
+    prev["udp"] = prev["udp"][:2]
+    s, nxt = src.load_minute(B, prev, 1060.0)
+    assert s["udp_in_errors"] == 12 and s["udp_rcvbuf_errors"] == 5
+    assert s["udp_sndbuf_errors"] is None
+    s, _ = src.load_minute(B, nxt, 1120.0)
+    assert s["udp_sndbuf_errors"] == 0
+
+
+def test_kernel_without_the_send_counter_keeps_the_receive_side():
+    bare = [dict(t, snmp=t["snmp"].replace("SndbufErrors", "Other")) for t in (A, B)]
+    _, prev = src.load_minute(bare[0], None, 1000.0)
+    s, _ = src.load_minute(bare[1], prev, 1060.0)
+    assert s["udp_rcvbuf_errors"] == 5 and s["udp_sndbuf_errors"] is None
 
 
 def test_unknown_iface_sums_every_interface_but_loopback():
@@ -215,7 +234,7 @@ def lrow(t, **kw):
 
 def test_hour_load_summary():
     load = [lrow(HNOW - 60 * i) for i in range(59, -1, -1)]
-    load[10].update(cpu_busy_max_pct=99.0, mem_available_mb=1500, udp_rcvbuf_errors=7,
+    load[10].update(cpu_busy_max_pct=99.0, mem_available_mb=1500, udp_rcvbuf_errors=7, udp_sndbuf_errors=3,
                     udp_in_errors=7, net_rx_Bps=3e6, clients=["psk-recorder@B4.service"])
     load[11].update(cpu_core_busy_pct=None, cpu_busy_mean_pct=None)     # a null minute
     rows = hour(radiod_cpu_pct=30.0, channels=12)
@@ -229,6 +248,7 @@ def test_hour_load_summary():
     assert ld["mem_available_min_mb"] == 1500
     assert ld["psi_io_some_avg60_mean"] == 2.0 and ld["psi_io_some_stall_s"] == 72.0
     assert ld["udp_in_errors"] == 7 and ld["udp_rcvbuf_errors"] == 7
+    assert ld["udp_sndbuf_errors"] == 3
     assert ld["net_iface"] == "eth0" and ld["net_rx_Bps_max"] == 3e6
     assert ld["clients"] == ["psk-recorder@B4.service", "wspr-recorder@B4.service"]
     d = b["data"]["radiods"]["b4"]

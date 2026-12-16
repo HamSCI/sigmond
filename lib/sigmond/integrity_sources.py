@@ -231,13 +231,18 @@ def _psi(text):
 
 
 def _udp(text):
-    """(InErrors, RcvbufErrors) from /proc/net/snmp, or None."""
+    """(InErrors, RcvbufErrors, SndbufErrors) from /proc/net/snmp, or None.
+
+    SndbufErrors counts what this host dropped on send, radiod's multicast
+    included.  It reads None alone when the kernel does not list it."""
     rows = [l.split() for l in (text or "").splitlines() if l.startswith("Udp:")]
     if len(rows) < 2:
         return None
     d = dict(zip(rows[0][1:], rows[1][1:]))
     try:
-        return int(d["InErrors"]), int(d["RcvbufErrors"])
+        sent = d.get("SndbufErrors")
+        return (int(d["InErrors"]), int(d["RcvbufErrors"]),
+                int(sent) if sent is not None else None)
     except (KeyError, ValueError):
         return None
 
@@ -308,9 +313,11 @@ def load_minute(texts, prev, now, iface=None, clients=None):
         state["psi"][res] = total
 
     udp = _udp(texts.get("snmp"))
-    old = prev.get("udp") if isinstance(prev.get("udp"), list) else [None, None]
+    old = prev.get("udp") if isinstance(prev.get("udp"), list) else []
+    old = (old + [None] * 3)[:3]    # a state saved before SndbufErrors holds two
     line["udp_in_errors"] = delta(udp[0], old[0]) if udp else None
     line["udp_rcvbuf_errors"] = delta(udp[1], old[1]) if udp else None
+    line["udp_sndbuf_errors"] = delta(udp[2], old[2]) if udp else None
     state["udp"] = list(udp) if udp else None
 
     nd = _netdev(texts.get("netdev"))

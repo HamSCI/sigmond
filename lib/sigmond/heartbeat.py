@@ -699,6 +699,7 @@ def _load_summary(rows):
     out.update({
         "udp_in_errors": total("udp_in_errors"),
         "udp_rcvbuf_errors": total("udp_rcvbuf_errors"),
+        "udp_sndbuf_errors": total("udp_sndbuf_errors"),
         "net_iface": ifaces[-1] if ifaces else None,
         "net_rx_Bps_mean": _mean(rx),
         "net_rx_Bps_max": max(rx) if rx else None,
