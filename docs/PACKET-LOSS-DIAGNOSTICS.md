@@ -157,14 +157,20 @@ No `decoders` directory means no limit is set.  Do not restart
 `sigmond-host-resctrl.service` on a running station to set one: that steps the
 decoder VM's clock by about 2 s.
 
-On a bare-metal station with an AMD CPU, `smd apply` and
-`smd admin diag cpu-affinity --apply` set the same limit, and
-`smd-decoder-cap.service` sets it again at every boot.  To choose the number, set
-`decoder_mem_gbps` under `[cpu_affinity]` in `/etc/sigmond/topology.toml`; `"none"`
-turns it off.
+On a bare-metal station `smd apply` and `smd admin diag cpu-affinity --apply` do the
+same, and `smd-cpu-partition.service` does it again at every boot:
 
-Intel desktop CPUs and Raspberry Pis have no such limit.  There, run fewer decoders
-or lower the SDR's sample rate.
+- 62 % of the L3 cache is reserved for radiod's cores, where the CPU can divide it;
+- the other cores' memory traffic is capped, on AMD CPUs that can;
+- AMD cores stay out of deep sleep, and KSM is off;
+- 64 huge pages are set aside for radiod's input ring.
+
+Under `[cpu_affinity]` in `/etc/sigmond/topology.toml`, `decoder_mem_gbps` and
+`radiod_l3_fraction` set other numbers (`"none"` turns that part off), and
+`partition = false` turns all of it off.
+
+Intel desktop CPUs and Raspberry Pis have neither limit.  There, run fewer decoders or
+lower the SDR's sample rate.
 
 ## Suspect-to-counter quick reference
 
