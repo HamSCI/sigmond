@@ -17680,6 +17680,7 @@ def cmd_apply(args) -> int:
             _ensure_cpu_freq_policy(topology)
         except Exception:
             pass
+        _ensure_cpu_partition(topology)
 
     # Disable hf-timestd's radiod-affinity watcher if it ever got enabled
     # (typically by a re-run of hf-timestd's deploy.sh on a host where the
@@ -19777,6 +19778,8 @@ def cmd_diag_cpu_affinity(args) -> int:
             _err(f'{gov_errors} governor write(s) failed')
             errors += gov_errors
 
+        _ensure_cpu_partition(topology, plan)
+
         if errors:
             _err(f'{errors} drop-in(s) failed to write')
             return 1
@@ -19821,6 +19824,21 @@ def _cpu_freq_policy_wanted(topology) -> tuple:
 def _cpu_freq_unit_enabled(run=None) -> bool:
     r = (run or _run)(['systemctl', 'is-enabled', _CPU_FREQ_UNIT])
     return (getattr(r, 'stdout', '') or '').strip() == 'enabled'
+
+
+def _ensure_cpu_partition(topology, plan=None) -> None:
+    """Bare metal: radiod's share of the cache, the decoders' memory cap, no
+    deep sleep (sigmond.cpu_partition), as the Proxmox host does for a VM.
+    Best-effort: says what it did or why not, never fails the apply."""
+    try:
+        from sigmond import cpu_partition
+        ca = (topology.get('cpu_affinity') or {}) if isinstance(topology, dict) else {}
+        plan = plan or _compute_affinity_plan(ca)
+        radiod = set().union(*plan.radiod.values()) if plan.radiod else set()
+        for level, text in cpu_partition.ensure(radiod, plan.other_cpus, ca):
+            (_ok if level == 'ok' else _warn if level == 'warn' else _info)(text)
+    except Exception as exc:                               # noqa: BLE001
+        _warn(f'CPU partition not applied: {exc}')
 
 
 def _ensure_cpu_freq_policy(topology, *, dry_run: bool = False) -> bool:
@@ -21519,6 +21537,21 @@ def cmd_status(args) -> int:
                 any_bad = True
             else:
                 _ok('plan applied, no contention, no foreign drop-ins')
+
+    # Input radiod overwrote before its FFT read it: wrong data on every
+    # channel, which no other counter shows (sigmond.fft_late).
+    if _HAS_SIGMOND_LIB:
+        try:
+            from sigmond import fft_late as _fl
+            _fl_lines = _fl.status_lines(
+                u.unit for u in units
+                if u.unit.startswith('radiod@') and u.unit.endswith('.service'))
+        except Exception:
+            _fl_lines = []
+        if _fl_lines:
+            print('\n  radiod input:')
+            for _lvl, _text in _fl_lines:
+                (_ok if _lvl == 'ok' else _warn if _lvl == 'warn' else _info)(_text)
 
     # Timing judge — hf-timestd's offset-judge verdicts
     # (/run/hf-timestd/offset_judge.json).  Rendered only when the

@@ -40,9 +40,10 @@ VMID="${VMID:-}"
 # part — pass RADIOD_L3_FRACTION=0.8125 for that split.
 : "${RADIOD_L3_FRACTION:=0.62}"
 # AMD MBA cap, in GB/s, for the pCPUs under the guest's WORKER_CPUS (the
-# decoders).  Empty = no cap.  bootstrap.sh fills it from the host CPU's
-# entry in lib/sigmond/cpu_profiles.py (5560U: 8, measured KFS-OMNI-SW-PM
-# 2026-11-06; see sigmond-host-resctrl.sh).
+# decoders).  bootstrap.sh and the appliance's finalizer fill it from the host
+# CPU's entry in lib/sigmond/cpu_profiles.py (5560U 8, 5825U 12, both measured;
+# see sigmond-host-resctrl.sh).  Empty = decoder_cap_default works one out, so
+# a CPU with no entry is tuned too.  "none" = no cap.
 : "${DECODER_MB_GBPS:=}"
 if [[ -n "$VMID" ]]; then
     : "${VM_VCPU_COUNT:?VM_VCPU_COUNT required (VM mode)}"
@@ -67,6 +68,21 @@ vcpus_to_pcpus() {
     local -a _map; local _g
     read -r -a _map <<< "$2"
     for _g in $1; do printf '%s\n' "${_map[$_g]:-$_g}"; done | sort -n | paste -sd, -
+}
+
+# decoder_cap_default PCPUS -> GB/s for a CPU with no cpu_profiles.py entry, or
+# nothing where the hardware cannot cap.  2 GB/s per physical decoder core is
+# what both measured CPUs came to (5560U: 4 cores, 8; 5825U: 6 cores, 12).
+# Never under 8: 4 GB/s doubled the decode time on a 5560U (2026-11-06).
+# AMD only: Intel's MBA is a percentage, and its desktop chips have none.
+decoder_cap_default() {
+    local cpuinfo="${CPUINFO:-/proc/cpuinfo}" sys="${SYS_CPU:-/sys/devices/system/cpu}" c n
+    grep -qm1 AuthenticAMD "$cpuinfo" && grep -qwm1 mba "$cpuinfo" || return 0
+    n=$(for c in ${1//,/ }; do
+            cat "$sys/cpu$c/topology/thread_siblings_list" 2>/dev/null || echo "$c"
+        done | sort -u | wc -l)
+    n=$(( n * 2 )); [ "$n" -lt 8 ] && n=8
+    echo "$n"
 }
 backup_once() {
     local src="$1"
@@ -502,6 +518,11 @@ HERD_CPUS="$(herd_cpus "${FENCE_CPUS:-}" "$WORKER_CPUS")"
 RADIOD_PCPUS="$(vcpus_to_pcpus "${RADIOD_CPUS}" "${VCPU_TO_PCPU}")"
 # The decoders' pCPUs: a group of their own only when a cap is given
 # (and the script finds AMD MBA); otherwise they stay in `others`.
+if [[ -z "${DECODER_MB_GBPS}" ]]; then
+    DECODER_MB_GBPS="$(decoder_cap_default "$(vcpus_to_pcpus "${WORKER_CPUS}" "${VCPU_TO_PCPU}")")"
+elif [[ "${DECODER_MB_GBPS}" == none ]]; then
+    DECODER_MB_GBPS=""
+fi
 DECODER_PCPUS=""
 if [[ -n "${DECODER_MB_GBPS}" ]]; then
     DECODER_PCPUS="$(vcpus_to_pcpus "${WORKER_CPUS}" "${VCPU_TO_PCPU}")"
