@@ -16936,6 +16936,8 @@ def _ka9q_web_retire(rid: str, env_dir: Path, ch: _Ka9qWebChange) -> None:
     if _ka9q_web_generated(sock_path):
         ch.stale[sock] = _ka9q_web_unit_on(sock)
         _run(['systemctl', 'disable', '--now', sock], sudo=True)
+        # Accept=yes: a worker per browser outlives its socket's stop.
+        _run(['systemctl', 'stop', f'ka9q-web-{rid}@*.service'], sudo=True)
     ch.remove(env_dir / f'{rid}.env')
     for p in (sock_path, worker_path):
         if _ka9q_web_generated(p):
@@ -17003,7 +17005,10 @@ def _write_ka9q_web_units(*, http_get=_page_ok) -> bool:
     legacy = {u: _ka9q_web_unit_on(u) for u in _ka9q_web_legacy_units()}
     live = [u for u, (en, ac) in legacy.items() if en or ac]
     was_up = {s: _ka9q_web_unit_on(s)[1] for s in sockets}
-    if not ch.changed and not live and all(was_up.values()):
+    # A no-op needs the pages answering too, else repair: a run that died
+    # between `enable --now` and the nginx reload left sockets up and no page.
+    if (not ch.changed and not live and all(was_up.values())
+            and all(http_get(port) for _u, _s, port in targets)):
         for unit, status, port in targets:
             _ok(f'ka9q-web: {unit}  {status}  :{port}  (already current)')
         return True
@@ -17019,7 +17024,12 @@ def _write_ka9q_web_units(*, http_get=_page_ok) -> bool:
         ch.undo()
         return False
 
+    rolled = []
+
     def rollback(why: str) -> bool:
+        if rolled:
+            return False
+        rolled.append(why)
         _err(f'ka9q-web: {why}; putting the previous ka9q-web back')
         for s in sockets:
             if not was_up[s]:
@@ -17033,11 +17043,25 @@ def _write_ka9q_web_units(*, http_get=_page_ok) -> bool:
                 _run(['systemctl', 'start', u], sudo=True)
         return False
 
+    try:
+        return _ka9q_web_commit(targets, sockets, live, http_get, rollback)
+    except BaseException:
+        # Ctrl-C, a dropped ssh, an OSError: never leave the old units
+        # stopped with nginx not serving the new site.
+        rollback('interrupted')
+        raise
+
+
+def _ka9q_web_commit(targets, sockets, live, http_get, rollback) -> bool:
+    """Steps after `nginx -t` of _write_ka9q_web_units; any failure
+    returns rollback(why)."""
     if _run(['systemctl', 'daemon-reload'], sudo=True).returncode != 0:
         return rollback('systemctl daemon-reload failed')
     for u in live:
         if _run(['systemctl', 'disable', '--now', u], sudo=True).returncode != 0:
             return rollback(f'could not stop {u}')
+        if u == 'ka9q-web-ws.socket':      # KJ6MKI's per-browser workers
+            _run(['systemctl', 'stop', 'ka9q-web-ws@*.service'], sudo=True)
         _ok(f'ka9q-web: stopped and disabled {u} (replaced by socket activation)')
     for s in sockets:
         if _run(['systemctl', 'enable', '--now', s], sudo=True).returncode != 0:

@@ -278,8 +278,7 @@ def test_rerun_writes_and_reloads_nothing(smd_mod, monkeypatch, tmp_path):
              enabled={"ka9q-web.service"}, active={"ka9q-web.service"})
     assert smd_mod._write_ka9q_web_units(http_get=_ok) is True
     h.calls.clear()
-    assert smd_mod._write_ka9q_web_units(
-        http_get=lambda p: pytest.fail("no page check on a no-op")) is True
+    assert smd_mod._write_ka9q_web_units(http_get=_ok) is True
     assert not any(c[0] in ("install", "rm", "ln", "nginx") for c in h.calls)
     assert ["systemctl", "daemon-reload"] not in h.calls
     assert not any(c[:2] in (["systemctl", "enable"], ["systemctl", "disable"],
@@ -351,3 +350,47 @@ def test_missing_nginx_withdraws_the_new_files(smd_mod, monkeypatch, tmp_path):
     assert smd_mod._write_ka9q_web_units(http_get=_ok) is False
     assert not h.site.exists() and not os.path.lexists(h.link)
     assert {"ka9q-web.service"} <= h.enabled & h.active
+
+
+def test_interrupt_after_socket_enable_rolls_back(smd_mod, monkeypatch, tmp_path):
+    h = Host(smd_mod, monkeypatch, tmp_path, A,
+             enabled={"ka9q-web.service"}, active={"ka9q-web.service"})
+    real = h.run
+
+    def run(cmd, **k):
+        if cmd == ["systemctl", "reload-or-restart", "nginx"]:
+            h.calls.append(cmd)
+            raise KeyboardInterrupt
+        return real(cmd, **k)
+    monkeypatch.setattr(smd_mod, "_run", run)
+    with pytest.raises(KeyboardInterrupt):
+        smd_mod._write_ka9q_web_units(http_get=_ok)
+    assert ["systemctl", "enable", "--now", "ka9q-web-a.socket"] in h.calls
+    _assert_rolled_back(h)
+
+
+def test_rerun_with_page_down_repairs(smd_mod, monkeypatch, tmp_path):
+    h = Host(smd_mod, monkeypatch, tmp_path, A)
+    assert smd_mod._write_ka9q_web_units(http_get=_ok) is True
+    h.calls.clear()
+    answers = iter([False, True])
+    assert smd_mod._write_ka9q_web_units(http_get=lambda p: next(answers)) is True
+    assert ["nginx", "-t"] in h.calls
+    assert ["systemctl", "reload-or-restart", "nginx"] in h.calls
+
+
+def test_retire_stops_running_workers(smd_mod, monkeypatch, tmp_path):
+    h = Host(smd_mod, monkeypatch, tmp_path, A,
+             enabled={"ka9q-web-old.socket"}, active={"ka9q-web-old.socket"})
+    (h.systemd / "ka9q-web-old.socket").write_text(kw.socket_text("old"))
+    assert smd_mod._write_ka9q_web_units(http_get=_ok) is True
+    stop = h.index(["systemctl", "stop", "ka9q-web-old@*.service"])
+    assert h.index(["systemctl", "disable", "--now", "ka9q-web-old.socket"]) < stop
+
+
+def test_kj6mki_workers_are_stopped(smd_mod, monkeypatch, tmp_path):
+    h = Host(smd_mod, monkeypatch, tmp_path, A,
+             enabled={"ka9q-web-ws.socket"}, active={"ka9q-web-ws.socket"})
+    assert smd_mod._write_ka9q_web_units(http_get=_ok) is True
+    stop = h.index(["systemctl", "stop", "ka9q-web-ws@*.service"])
+    assert h.index(["systemctl", "disable", "--now", "ka9q-web-ws.socket"]) < stop
