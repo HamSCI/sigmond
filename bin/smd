@@ -10439,9 +10439,9 @@ def _align_bringup(*, run=subprocess.run, say=print, site_timing_refreshed: bool
     try:
         topo = _load_topology(TOPOLOGY_PATH) or {}
         wanted, _why = _cpu_freq_policy_wanted(topo)
-        if wanted and not _cpu_freq_unit_enabled(
+        if wanted and (_zen3_clock_is_stale(topo) or not _cpu_freq_unit_enabled(
                 run=lambda a: _align_run(a, run=run, timeout=15, action=' '.join(a),
-                                         stdin=subprocess.DEVNULL)):
+                                         stdin=subprocess.DEVNULL))):
             r = _align_run([sys.executable, str(_SCRIPT), 'admin', 'diag', 'cpu-freq',
                             '--apply'], run=run, timeout=120,
                            action='admin diag cpu-freq --apply', stdin=subprocess.DEVNULL)
@@ -19798,10 +19798,11 @@ def _ensure_cpu_freq_policy(topology, *, dry_run: bool = False) -> bool:
     """Apply the clock policy once and install its boot unit when this host
     wants it and does not have it yet.  Idempotent: once
     smd-cpu-freq.service is enabled it re-applies at every boot and this is
-    a no-op.  The policy's values are the operator's [cpu_freq] (defaults
+    a no-op, except on a host still at a Zen 3 laptop clock its radiods have
+    outgrown (_zen3_clock_is_stale).  The policy's values are the operator's [cpu_freq] (defaults
     3200 / 1400 MHz).  Returns True when it changed something."""
     wanted, why = _cpu_freq_policy_wanted(topology)
-    if not wanted or _cpu_freq_unit_enabled():
+    if not wanted or (_cpu_freq_unit_enabled() and not _zen3_clock_is_stale(topology)):
         return False
     if dry_run:
         _info(f'would apply the CPU clock policy and enable {_CPU_FREQ_UNIT}')
@@ -19927,12 +19928,31 @@ ZEN3_FIT_MAX_SPS = 64_800_000
 
 
 def _zen3_default_fits(nominals: list) -> bool:
-    """The Zen 3 laptop default (radiod 2000 / others 1600 MHz) fits one radiod at any rate, or
-    several that all run at <= 64.8 Msps (a conf with no samprate runs radiod's 64.8 default).
-    Rob 2026-11-16, from KX4AZ-T: three radiods at 129.6 Msps would put each FFT near 70-90 %."""
-    if len(nominals) <= 1:
-        return True
+    """The Zen 3 laptop default (radiod 2000 / others 1600 MHz) fits only radiods that all run
+    at <= 64.8 Msps (a conf with no samprate runs radiod's 64.8 default).  Until 2026-12-17 it
+    also covered a single radiod at any rate.  KJ6MKI (5560U, one RX888 at 129.6 Msps) ran
+    clean at 2.0 GHz for an hour with the FFT ~71 % busy; then one stall passed radiod's
+    3.8-block ring, the FFT never caught up, and nearly every input block was garbled for over
+    two hours.  Raising the clock alone started clearing the backlog (Rob 2026-12-17)."""
     return all((n.get('samprate') or ZEN3_FIT_MAX_SPS) <= ZEN3_FIT_MAX_SPS for n in nominals)
+
+
+def _zen3_clock_is_stale(topology) -> bool:
+    """Does this host still run the Zen 3 laptop clock although its radiods do not fit it?
+
+    smd-cpu-freq.service applies the policy at boot only, so an updated station would keep
+    2000 MHz until its next reboot.  Only that exact default counts: a station's own [cpu_freq]
+    values, and a clock someone set by hand, are left alone."""
+    cfg = (topology.get('cpu_freq', {}) or {}) if isinstance(topology, dict) else {}
+    if not cfg.get('zen3_default') or _zen3_default_fits(_radiod_rx888_nominals()):
+        return False
+    caps = []
+    for p in _CPU_SYSFS.glob('cpu[0-9]*/cpufreq/scaling_max_freq'):
+        try:
+            caps.append(int(p.read_text()))
+        except (OSError, ValueError):
+            continue
+    return bool(caps) and max(caps) == cfg.get('radiod_max_mhz', 0) * 1000
 
 
 def _cpu_freq_limits(cfg: dict, nominals: list) -> tuple:
@@ -19942,8 +19962,8 @@ def _cpu_freq_limits(cfg: dict, nominals: list) -> tuple:
     o = cfg.get('other_max_mhz', 1400)
     if cfg.get('zen3_default') and not _zen3_default_fits(nominals):
         rates = ', '.join(f"{(n.get('samprate') or ZEN3_FIT_MAX_SPS) / 1e6:g}" for n in nominals)
-        return 3200, 1400, (f'{len(nominals)} radiods ({rates} Msps): the Zen 3 laptop default '
-                            f'(2000/1600 MHz) is for one radiod or radiods at <= 64.8 Msps, so this '
+        return 3200, 1400, (f'{len(nominals)} radiod(s) ({rates} Msps): the Zen 3 laptop default '
+                            f'(2000/1600 MHz) is for radiods at <= 64.8 Msps only, so this '
                             f'host keeps 3200/1400 (set [cpu_freq] in topology.toml to override)')
     return r, o, ''
 
