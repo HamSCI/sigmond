@@ -334,6 +334,29 @@ KA9Q_WEB_LEGACY_UNIT = "ka9q-web.service"
 NGINX_UNIT = "nginx.service"
 
 
+def ka9q_web_legacy_units() -> list:
+    """The resident units an old-shape ka9q-web runs: ka9q-web.service for
+    the first radiod plus ka9q-web@<id>.service for each further radiod.
+    The old writer kept <id>.env in the same env_dir the 2.91 writer uses,
+    so the env files name the @ instances."""
+    from sigmond.lifecycle import expand_instance_units
+    sd = (_read_shim_deploy("ka9q-web") or {}).get("systemd") or {}
+    return [KA9Q_WEB_LEGACY_UNIT] + [
+        r.unit for r in expand_instance_units(
+            "", ["ka9q-web@{instance}.service"], "",
+            env_dir=str(sd.get("env_dir") or ""))]
+
+
+def ka9q_web_not_migrated(run=None) -> bool:
+    """True while the resident ka9q-web.service is still enabled or active:
+    the station runs the old shape until `smd install ka9q-web` migrates
+    it, whatever env files it already has."""
+    run = run or subprocess.run
+    return any(run(["systemctl", verb, "--quiet", KA9Q_WEB_LEGACY_UNIT],
+                   capture_output=True).returncode == 0
+               for verb in ("is-enabled", "is-active"))
+
+
 def ka9q_web_activity(run=None) -> Ka9qWebActivity:
     """ka9q-web's running state, for compute_state and `smd component list`.
 
@@ -343,26 +366,32 @@ def ka9q_web_activity(run=None) -> Ka9qWebActivity:
     (ka9q-web-<rid>@<conn>.service) exists only during a connection, so
     none is asked about.  nginx counts in the totals but is never a
     lifecycle unit: `smd stop ka9q-web` leaves it alone.  ``enabled``: every
-    socket is enabled.
+    socket is enabled.  nginx's own enablement is not read: an nginx that
+    is active but not enabled reads running now and will not come back
+    after a reboot.
 
-    An upgraded station that has not aligned yet has no env files: report
-    on the resident ka9q-web.service it still runs instead of reading
-    "not installed"."""
+    An upgraded station that has not migrated (ka9q-web.service still
+    enabled or active) reports on the old shape instead: ka9q-web.service
+    plus ka9q-web@<id>.service for every env file the old writer kept in
+    the same directory.  Reading those env files as sockets would call a
+    serving multi-radiod station down (AC0G-B1, AI6VN-PM, KFS-SE-NW,
+    KFS-OMNI-SW)."""
     run = run or subprocess.run
 
     def _ok(verb, unit):
         return run(["systemctl", verb, "--quiet", unit],
                    capture_output=True).returncode == 0
 
+    if ka9q_web_not_migrated(run):
+        units = ka9q_web_legacy_units()
+        up = [u for u in units if _ok("is-active", u)]
+        enabled = _ok("is-enabled", KA9Q_WEB_LEGACY_UNIT)
+        return Ka9qWebActivity(len(up) == len(units), enabled, len(up),
+                               len(units), units)
     sockets = [u for u in _systemd_unit_names(_read_shim_deploy("ka9q-web") or {})
                if u.endswith(".socket")]
     if not sockets:
-        unit = KA9Q_WEB_LEGACY_UNIT
-        active = _ok("is-active", unit)
-        enabled = _ok("is-enabled", unit)
-        if not (active or enabled):
-            return Ka9qWebActivity(False, False, 0, 0, [])
-        return Ka9qWebActivity(active, enabled, int(active), 1, [unit])
+        return Ka9qWebActivity(False, False, 0, 0, [])
     up = [u for u in sockets if _ok("is-active", u)]
     nginx_up = _ok("is-active", NGINX_UNIT)
     enabled = all(_ok("is-enabled", u) for u in sockets)

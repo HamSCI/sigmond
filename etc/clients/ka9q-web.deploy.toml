@@ -1,6 +1,6 @@
 # Fallback lifecycle shim for ka9q-web.
 #
-# ka9q-web (https://github.com/wa2n-code/ka9q-webant) is an upstream component
+# ka9q-web (repo: see [client.ka9q-web] in etc/catalog.toml) is an upstream component
 # that does not carry a sigmond CONTRACT-conformant deploy.toml.  Sigmond
 # ships this shim so the lifecycle helpers (resolve_units, smd
 # start/stop/restart/status) can find its units — without which `smd stop`
@@ -23,3 +23,7 @@ units = []
 templated_units = []
 instance_units = ["ka9q-web-{instance}.socket"]
 env_dir = "/etc/sigmond/ka9q-web"
+# The pre-2.91 resident unit, managed only while it is still enabled (the
+# migration in `smd install ka9q-web` disables it), so `smd stop|disable
+# ka9q-web` still reaches it on a station that has not migrated.
+optional_units = ["ka9q-web.service"]

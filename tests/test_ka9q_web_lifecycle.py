@@ -271,3 +271,76 @@ def test_stages_keep_enabled_and_running_before_any_env_file(tmp_path):
     shim = tomllib.loads(_shim_copy(tmp_path, _env(tmp_path)).read_text())
     stages = component_state.applicable_stages("ka9q-web", shim, "server")
     assert stages[-2:] == ["enabled", "running"]
+
+
+# ------------------------------------- old shape still resident (fix round 1)
+# The old writer already kept <id>.env for every further radiod in the same
+# directory, so a multi-radiod station that has not migrated has env files
+# but no sockets: AC0G-B1, AI6VN-PM, KFS-SE-NW, KFS-OMNI-SW.
+
+def test_multi_radiod_before_migration_reads_running(smd, tmp_path, monkeypatch):
+    _point_shim(monkeypatch, tmp_path, _env(tmp_path, "b"))
+    legacy = {"ka9q-web.service", "ka9q-web@b.service"}
+    run = _fake_systemctl(active=legacy, enabled={"ka9q-web.service"})
+    st = component_state.ka9q_web_activity(run=run)
+    assert st.active and st.enabled
+    assert st.units == ["ka9q-web.service", "ka9q-web@b.service"]
+    assert not any(c[-1].endswith(".socket") for c in run.calls)
+    monkeypatch.setattr(subprocess, "run", run)
+    assert _label(smd) == "enabled, running"
+    # the second page down reads not running
+    run = _fake_systemctl(active={"ka9q-web.service"}, enabled={"ka9q-web.service"})
+    assert not component_state.ka9q_web_activity(run=run).active
+
+
+def test_drift_says_not_migrated_instead_of_faults(tmp_path):
+    from sigmond.drift import units as drift_units
+    env_dir = _env(tmp_path, "b")
+    base, repo, ud = tmp_path / "git", tmp_path / "sigmond", tmp_path / "units"
+    (base / "ka9q-web").mkdir(parents=True)
+    (repo / "systemd").mkdir(parents=True)
+    ud.mkdir()
+    (base / "ka9q-web" / "deploy.toml").write_text(
+        _shim_copy(tmp_path, env_dir).read_text())
+    (ud / "ka9q-web.service").write_text("x")
+    (ud / "ka9q-web@.service").write_text("x")
+
+    def items(enabled_units):
+        return drift_units.unit_items(
+            base, {"ka9q-web": True}, sigmond_repo=repo, unit_dir=ud,
+            is_enabled=lambda n: n in enabled_units,
+            service_active=lambda s: True, template_instances=lambda t: 0)
+    got = items({"ka9q-web.service"})
+    assert [(i.severity, i.subject, i.detail, i.fix) for i in got] == [
+        ("drift", "ka9q-web.service",
+         "ka9q-web not migrated to 2.91: run smd install ka9q-web",
+         "smd install ka9q-web")]
+    # migrated (legacy disabled): the missing socket is a fault again
+    got = items(set())
+    assert [(i.severity, i.subject) for i in got] == [("fault", "ka9q-web-b.socket")]
+
+
+@pytest.mark.parametrize("reader", ["deploy", "fallback"])
+def test_stop_reaches_legacy_unit_before_migration(tmp_path, monkeypatch, reader):
+    shim = _shim_copy(tmp_path, _env(tmp_path, "b"))
+    if reader == "deploy":
+        monkeypatch.setattr("sigmond.lifecycle._find_deploy_toml",
+                            lambda c: shim if c == "ka9q-web" else None)
+    else:
+        monkeypatch.setattr("sigmond.lifecycle._find_deploy_toml", lambda c: None)
+        monkeypatch.setattr(component_state, "fallback_shim_path",
+                            lambda name, **k: shim if name == "ka9q-web" else None)
+
+    def run(cmd, *a, **k):
+        ok = "is-enabled" in cmd and cmd[-1] == "ka9q-web.service"
+        return mock.Mock(returncode=0 if ok else 1, stdout="")
+    with mock.patch("sigmond.lifecycle.subprocess.run", side_effect=run):
+        units = resolve_units(["ka9q-web"], ["ka9q-web"])
+    names = [u.unit for u in units]
+    assert "ka9q-web.service" in names
+    assert not any("nginx" in n for n in names)
+    # once migration disables it, it drops out
+    with mock.patch("sigmond.lifecycle.subprocess.run") as r:
+        r.return_value = mock.Mock(returncode=1, stdout="")
+        assert "ka9q-web.service" not in [
+            u.unit for u in resolve_units(["ka9q-web"], ["ka9q-web"])]

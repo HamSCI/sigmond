@@ -126,6 +126,11 @@ def component_running(units, enabled: bool,
 # off, so neither align nor the drift report may treat them as wanted.
 HF_TIMESTD = "hf-timestd"
 
+# ka9q-web before 2.91 ran a resident ka9q-web.service; while that is still
+# enabled the station has not migrated (`smd install ka9q-web` does it).
+KA9Q_WEB = "ka9q-web"
+KA9Q_WEB_LEGACY = "ka9q-web.service"
+
 
 def profile_left_off(base: Path, name: str, *, run=None) -> tuple:
     """(the declared units the component's own service profile leaves off,
@@ -229,6 +234,14 @@ def unit_items(base: Path, enabled: Mapping[str, bool], *,
                 out.append(Item("unit", "drift", svc,
                                 f"{name} is enabled but {svc} is not "
                                 "running", f"smd start {name}"))
+                continue
+            if (name == KA9Q_WEB and _exists(unit_dir, KA9Q_WEB_LEGACY)
+                    and is_enabled(KA9Q_WEB_LEGACY)):
+                # Old shape still resident: its env files are not sockets
+                # yet, so one pending action instead of a fault per socket.
+                out.append(Item("unit", "drift", KA9Q_WEB_LEGACY,
+                                "ka9q-web not migrated to 2.91: run smd "
+                                "install ka9q-web", "smd install ka9q-web"))
                 continue
             for u in units:
                 if not _exists(unit_dir, u):
