@@ -552,6 +552,11 @@ class Ka9qWebSocketActivatedTests(_Rig):
 
     START = datetime(2026, 12, 16, 10, 0, tzinfo=timezone.utc).timestamp()
 
+    def _builders(self):
+        # These stations serve a page: ka9q-web is enabled here (a host that
+        # serves none builds only; final review I1).
+        return dict(super()._builders(), _station_enables_ka9q_web=lambda: True)
+
     def _staleness(self, *, rebuilt=(), radiod_start=None):
         services = {"ka9q-radio": ["radiod@rx888.service"],
                     "ka9q-web": ["ka9q-web-rx888.socket"],
@@ -671,6 +676,10 @@ class Ka9qWebSocketActivatedTests(_Rig):
         self.assertFalse(step.built)
         self.assertIn("rebuild failed", step.detail)
         self.assertEqual([m[0] for m in marked], ["ka9q-web"], out)
+        # After a 2.91 build the old units serve no page (final review I2).
+        self.assertIn("page is DOWN", step.detail)
+        self.assertIn("page is down until smd align --apply", marked[0][1])
+        self.assertNotIn("stays", step.detail + marked[0][1])
 
 
 
@@ -769,6 +778,8 @@ class Ka9qWebMigrationRetryTests(_Rig):
 
     NO_RESTART_LINE = ("ka9q-web: migration to 2.91 due (skipped: --no-restart) "
                        "- run smd align --apply without --no-restart to finish")
+    BUILD_HELD_LINE = ("ka9q-web: build + migration to 2.91 due (held: --no-restart) "
+                       "- run smd align --apply without --no-restart")
 
     def test_no_restart_skips_migration_and_says_due(self):
         # The standalone retry: build current, legacy unit, a marker.
@@ -780,15 +791,19 @@ class Ka9qWebMigrationRetryTests(_Rig):
         self.assertNotIn("ka9q-web", self.cleared)
         self.assertNotIn("migration to 2.91 failed", out)
         self.assertEqual(rc, 0, out)
-        # The rebuild path: the build still happens, the migration does not.
+        # The rebuild path on a station not yet migrated: the build is held
+        # too (final review I2), since `make install` would put the 2.91
+        # page under units that cannot serve it.  One line says so.
         self.order.clear()
         self._record("ka9q-web", self.old["ka9q-web"])
         _git("checkout", "-q", "--detach", self.old["ka9q-web"], cwd=self.base / "ka9q-web")
         rc, out, m_record = self._run(no_restart=True)
-        self.assertEqual(self.order, ["_build_ka9q_web"], out)
-        self.assertEqual(out.count(self.NO_RESTART_LINE), 1, out)
+        self.assertEqual(self.order, [], out)
+        self.assertEqual(out.count(self.BUILD_HELD_LINE), 1, out)
+        self.assertNotIn(self.NO_RESTART_LINE, out)
         step = next(s for s in m_record.call_args[0][1] if s.component == "ka9q-web")
-        self.assertTrue(step.built)
+        self.assertTrue(step.build_held)
+        self.assertFalse(step.built)
         self.assertFalse(step.build_failed)
         self.assertEqual(self.marked, [])
         self.assertNotIn("ka9q-web", self.cleared)

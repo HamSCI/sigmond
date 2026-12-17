@@ -2514,8 +2514,8 @@ _NGINX_DEFAULT_SITE = Path('/etc/nginx/sites-enabled/default')
 def _ensure_nginx() -> bool:
     """nginx serves ka9q-web 2.91's page, so it must be installed.
 
-    Installs `nginx-light` when apt has a candidate for it, else `nginx`.
-    Only when THIS call installed it: write the marker (so a later removal
+    Installs `nginx-light` when apt has a candidate for it, else `nginx`;
+    a failed install runs `apt-get update` and tries once more.  Only when THIS call installed it: write the marker (so a later removal
     knows smd owns the package) and drop Debian's default site, which would
     answer on port 80 ahead of sigmond's.  A pre-existing nginx is left as
     the operator made it.  Returns False when the install fails."""
@@ -2530,6 +2530,12 @@ def _ensure_nginx() -> bool:
             break
     _info(f'ka9q-web: installing {pkg} (serves the viewer page) ...')
     r = _apt('install', '-y', '-q', pkg, sudo=True)
+    if r.returncode != 0:
+        # Stale package lists answer 404 or "no candidate" (every fleet
+        # station installs nginx during the v3.99 align): refresh, retry once.
+        _info(f'ka9q-web: {pkg} install failed; apt-get update and retry ...')
+        _apt('update', '-qq', sudo=True)
+        r = _apt('install', '-y', '-q', pkg, sudo=True)
     if r.returncode != 0:
         _err(f'ka9q-web: {pkg} install failed: {(r.stderr or "")[-300:]}')
         return False
@@ -9295,6 +9301,12 @@ def _align_native_stale(name: str, repo: Path) -> 'str | None':
 
 _KA9Q_WEB_MIGRATION_NO_RESTART = ('ka9q-web: migration to 2.91 due (skipped: --no-restart) '
                                   '- run smd align --apply without --no-restart to finish')
+_KA9Q_WEB_BUILD_HELD = ('ka9q-web: build + migration to 2.91 due (held: --no-restart) '
+                        '- run smd align --apply without --no-restart')
+# Every failure after a 2.91 build: the old units cannot serve the new
+# page (final review I2), so no message may say the old page still works.
+_KA9Q_WEB_DOWN = ('the ka9q-web page is DOWN until `smd align --apply` '
+                  '(or `smd install ka9q-web`) succeeds')
 
 
 def _align_native_build(name: str, repo: Path, *, migrate: bool = True) -> int:
@@ -9304,18 +9316,30 @@ def _align_native_build(name: str, repo: Path, *, migrate: bool = True) -> int:
     no restart (socket-activated: the next worker runs the new binary);
     a built ka9q-web is migrated instead, as `_ka9q_web_migrate` says.
 
-    ``migrate`` False (--no-restart): build only.  The migration swaps live
-    units, which --no-restart promises not to do; a station not yet
-    migrated then runs the 2.91 binary under the legacy unit, with no
-    page, until a plain align -- the line printed here says so."""
+    A host that serves no ka9q-web page (radiod-only, or ka9q-web opted
+    out: `_ka9q_web_serves_here`) builds only: no nginx, no sockets, no
+    port, no RAC tunnel (final review I1).
+
+    ``migrate`` False (--no-restart): a migrated station builds, and the
+    next worker picks the binary up.  A station not yet migrated holds the
+    build too (final review I2): `make install` would put the 2.91 page on
+    disk under the old units, which cannot serve it.  Returns
+    align_apply.NATIVE_HELD then, with one line saying so."""
     if name == 'ka9q-radio':
         return _align_build(name, repo)
+    serves = _ka9q_web_serves_here()
+    if not migrate and serves and not _ka9q_web_migrated():
+        from sigmond.align_apply import NATIVE_HELD
+        print(f'  {_KA9Q_WEB_BUILD_HELD}')
+        return NATIVE_HELD
     print(f'  building {name} ...')
     if not _build_ka9q_web(repo, force=True):
         return 1
+    if not serves:
+        print('  ka9q-web: built; this host serves no ka9q-web page '
+              '(not enabled), so no nginx or sockets')
+        return 0
     if not migrate:
-        if _ka9q_web_migration_due():
-            print(f'  {_KA9Q_WEB_MIGRATION_NO_RESTART}')
         return 0
     return 0 if _ka9q_web_migrate() else 1
 
@@ -9340,6 +9364,30 @@ def _station_enables_ka9q_web() -> bool:
         return False
 
 
+def _ka9q_web_serves_here() -> bool:
+    """A ka9q-web build here migrates (nginx, sockets, site): ka9q-web is
+    enabled in the topology, or the station already serves a page in either
+    shape -- the resident unit enabled or active (KJ6MKI's socket
+    included), or a ka9q-web-*.socket unit file.  A radiod-only or opted-out
+    VM is none of these, and gets the binary only (final review I1)."""
+    if _station_enables_ka9q_web():
+        return True
+    from sigmond.component_state import ka9q_web_not_migrated
+    if ka9q_web_not_migrated():
+        return True
+    return any(_SYSTEMD_DIR.glob('ka9q-web-*.socket'))
+
+
+def _ka9q_web_migrated() -> bool:
+    """The station serves its pages from 2.91's sockets: a socket unit
+    this writer generated, no resident unit on, and no ka9q-web
+    native-build-failed marker (a failed or interrupted migration)."""
+    from sigmond.component_state import ka9q_web_not_migrated
+    if ka9q_web_not_migrated() or 'ka9q-web' in _native_failed_markers():
+        return False
+    return any(_ka9q_web_generated(p) for p in _SYSTEMD_DIR.glob('ka9q-web-*.socket'))
+
+
 def _ka9q_web_migration_due() -> 'str | None':
     """Why ka9q-web still needs its 2.91 migration, or None.
 
@@ -9356,7 +9404,7 @@ def _ka9q_web_migration_due() -> 'str | None':
         return None
     from sigmond.component_state import ka9q_web_not_migrated
     if ka9q_web_not_migrated():
-        return 'the resident ka9q-web.service is still enabled or active'
+        return 'the resident ka9q-web unit is still enabled or active'
     if 'ka9q-web' in _native_failed_markers():
         return 'its native-build-failed marker stands'
     return None
@@ -9366,7 +9414,8 @@ def _align_ka9q_web_migration(steps, *, no_restart: bool = False) -> bool:
     """--apply: migrate ka9q-web when `_ka9q_web_migration_due` says so,
     unless this run's rebuild already tried (built, or build_failed: the
     rebuild path migrates after every successful build, so it never runs
-    twice in one align; under --no-restart it said "due" itself).
+    twice in one align) or held its build under --no-restart (build_held:
+    it printed the one "held" line itself).
     Success clears the marker; failure sets it.  False when the migration
     ran and failed.
 
@@ -9374,7 +9423,8 @@ def _align_ka9q_web_migration(steps, *, no_restart: bool = False) -> bool:
     --no-restart (the migration swaps live units), and when a step blocked
     the alignment (_ALIGN_BLOCKING).  The next plain align migrates."""
     if any(s.component == 'ka9q-web' and (getattr(s, 'built', False)
-                                          or getattr(s, 'build_failed', False))
+                                          or getattr(s, 'build_failed', False)
+                                          or getattr(s, 'build_held', False))
            for s in steps):
         return True
     why = _ka9q_web_migration_due()
@@ -9391,8 +9441,7 @@ def _align_ka9q_web_migration(steps, *, no_restart: bool = False) -> bool:
         _clear_native_build_failed('ka9q-web')
         print('  ka9q-web: migrated to 2.91 (nginx and sockets)')
         return True
-    _err('ka9q-web: migration to 2.91 FAILED - the legacy unit stays; '
-         're-run `smd align --apply` (or `smd install ka9q-web`)')
+    _err(f'ka9q-web: migration to 2.91 FAILED - {_KA9Q_WEB_DOWN}')
     _mark_native_build_failed('ka9q-web', 'smd align --apply migration to 2.91 failed')
     return False
 
@@ -10821,12 +10870,14 @@ def _align_apply(args) -> int:
         # file goes, and the operator catalog keeps only what differs.
         pins_failed = (_align_station_pins(True)
                        | _align_catalog_prune(True))
-        # A ka9q-web rebuild that failed blocks nothing (final review I3):
-        # the old binary keeps running, and smd doctor reads the marker.
+        # A ka9q-web rebuild that failed blocks nothing (final review I3);
+        # its page is down until a later run succeeds, and smd doctor and
+        # smd status read the marker.
         web_failed = [s for s in steps if getattr(s, 'build_failed', False)]
         for s in web_failed:
             _mark_native_build_failed(
-                s.component, 'smd align --apply rebuild failed; the old binary stays')
+                s.component, 'smd align --apply rebuild or migration failed; the page '
+                'is down until smd align --apply (or smd install ka9q-web) succeeds')
         no_restart = bool(getattr(args, 'no_restart', False))
         for s in steps:
             if (getattr(s, 'built', False)
@@ -16717,8 +16768,8 @@ def _install_ka9q_web_native(catalog, *, force: bool = False,
         _err('ka9q-web: nginx is required to serve the viewer page')
         return False
     if not _write_ka9q_web_units():   # non-fatal: the binary is useful page-less
-        _warn('ka9q-web: binary installed but its pages are not (see above); '
-              're-run: smd install ka9q-web')
+        _warn(f'ka9q-web: binary installed but its pages are not (see above); '
+              f'{_KA9Q_WEB_DOWN}')
     return True
 
 
@@ -17052,9 +17103,14 @@ def _write_ka9q_web_units(*, http_get=_page_ok, carry=None) -> bool:
     stop and disable the legacy units, `enable --now` each socket,
     `reload-or-restart nginx`, and check each page with ``http_get(port)``.
     A failure from daemon-reload on rolls back: the sockets that were not up
-    are stopped, every file and link goes back, nginx is reloaded, and the
-    legacy units that were enabled (or running) come back.  Restarts nothing
-    but nginx and ka9q-web units.
+    are stopped, every file and link goes back, nginx is reloaded (after a
+    passing `nginx -t`), and the legacy units that were enabled (or
+    running) come back -- which frees the ports but serves no page, since
+    they run the 2.91 binary now.  Restarts nothing but nginx and ka9q-web
+    units.  From `nginx -t` on, SIGHUP and SIGTERM roll back like Ctrl-C,
+    and ka9q-web's native-build-failed marker stands until the commit
+    succeeds, so a killed run is retried by `smd align --apply`.
+    ``carry``: a rename's {new id: old id} (_ka9q_web_installed_ports).
     """
     import sigmond.ka9q_web_units as kw
     targets = _ka9q_web_targets(carry=carry)
@@ -17111,9 +17167,14 @@ def _write_ka9q_web_units(*, http_get=_page_ok, carry=None) -> bool:
         rc, why = r.returncode, ((r.stderr or '') + (r.stdout or '')).strip()
     except OSError as exc:              # as root no sudo: missing nginx raises
         rc, why = 1, f'nginx not runnable: {exc}'
+    # The resident units run the 2.91 binary by now, which cannot serve the
+    # page through them (final review I2): a failure leaves it down.  On a
+    # station already on sockets the previous pages come back and work.
+    after = (_KA9Q_WEB_DOWN if live else
+             'the previous pages are put back as they were')
     if rc != 0:
-        _err('ka9q-web: nginx -t failed; the new site is withdrawn and the '
-             'old ka9q-web is left as it was:\n' + why)
+        _err(f'ka9q-web: nginx -t failed; the new site is withdrawn and '
+             f'{after}:\n' + why)
         ch.undo()
         return False
 
@@ -17123,12 +17184,16 @@ def _write_ka9q_web_units(*, http_get=_page_ok, carry=None) -> bool:
         if rolled:
             return False
         rolled.append(why)
-        _err(f'ka9q-web: {why}; putting the previous ka9q-web back')
+        try:            # a dropped ssh: the tty is gone, the rollback is not
+            _err(f'ka9q-web: {why}; rolling back (the new pages free their '
+                 f'ports); {after}')
+        except OSError:
+            pass
         for s in sockets:
             if not was_up[s]:
                 _run(['systemctl', 'disable', '--now', s], sudo=True)
         ch.undo(daemon_reload=True)
-        _run(['systemctl', 'reload', 'nginx'], sudo=True)
+        _ka9q_web_reload_if_valid()
         for u, (en, ac) in legacy.items():
             if en:
                 _run(['systemctl', 'enable', '--now', u], sudo=True)
@@ -17136,13 +17201,83 @@ def _write_ka9q_web_units(*, http_get=_page_ok, carry=None) -> bool:
                 _run(['systemctl', 'start', u], sudo=True)
         return False
 
+    # A dropped ssh (SIGHUP) or a kill (SIGTERM) raises like Ctrl-C, so the
+    # rollback below runs (final review I3).  The marker stands for the
+    # whole commit stage and goes only on success: a SIGKILL leaves it,
+    # and align's retry (_ka9q_web_migration_due) finishes the job.
+    trapped = _ka9q_web_trap_signals()
     try:
-        return _ka9q_web_commit(targets, sockets, live, http_get, rollback)
+        _mark_native_build_failed(
+            'ka9q-web', 'ka9q-web page change in progress or interrupted; '
+            'run smd align --apply')
+        ok = _ka9q_web_commit(targets, sockets, live, http_get, rollback)
+        if ok:
+            _clear_native_build_failed('ka9q-web')
+        return ok
     except BaseException:
         # Ctrl-C, a dropped ssh, an OSError: never leave the old units
         # stopped with nginx not serving the new site.
+        _ka9q_web_ignore_signals(trapped)
         rollback('interrupted')
         raise
+    finally:
+        _ka9q_web_restore_signals(trapped)
+
+
+def _ka9q_web_trap_signals() -> dict:
+    """SIGHUP and SIGTERM raise SystemExit(128 + signo) until
+    _ka9q_web_restore_signals: {signal: the handler it replaced}.  Only the
+    main thread may set handlers; elsewhere nothing is trapped."""
+    import signal as _sig
+
+    def _raise(signum, _frame):
+        raise SystemExit(128 + signum)
+    prev = {}
+    for sig in (_sig.SIGHUP, _sig.SIGTERM):
+        try:
+            prev[sig] = _sig.signal(sig, _raise)
+        except (ValueError, OSError):
+            pass
+    return prev
+
+
+def _ka9q_web_ignore_signals(trapped: dict) -> None:
+    """While the rollback runs, a second SIGHUP or SIGTERM must not cut it
+    short."""
+    import signal as _sig
+    for sig in trapped:
+        try:
+            _sig.signal(sig, _sig.SIG_IGN)
+        except (ValueError, OSError):
+            pass
+
+
+def _ka9q_web_restore_signals(trapped: dict) -> None:
+    import signal as _sig
+    for sig, handler in trapped.items():
+        try:
+            _sig.signal(sig, _sig.SIG_DFL if handler is None else handler)
+        except (ValueError, OSError, TypeError):
+            pass
+
+
+def _ka9q_web_reload_if_valid() -> None:
+    """The rollback's nginx reload, only after `nginx -t` passes: a config
+    that fails (the operator's own site, say) is reported and nginx keeps
+    what it runs (final review M4)."""
+    try:
+        r = _run(['nginx', '-t'], sudo=True)
+        rc, why = r.returncode, ((r.stderr or '') + (r.stdout or '')).strip()
+    except OSError as exc:
+        rc, why = 1, f'nginx not runnable: {exc}'
+    if rc != 0:
+        try:
+            _warn('ka9q-web: nginx -t fails after the rollback; nginx not '
+                  'reloaded:\n' + why)
+        except OSError:
+            pass
+        return
+    _run(['systemctl', 'reload', 'nginx'], sudo=True)
 
 
 def _ka9q_web_commit(targets, sockets, live, http_get, rollback) -> bool:
@@ -17159,6 +17294,8 @@ def _ka9q_web_commit(targets, sockets, live, http_get, rollback) -> bool:
     for s in sockets:
         if _run(['systemctl', 'enable', '--now', s], sudo=True).returncode != 0:
             return rollback(f'could not start {s}')
+    # A disabled nginx would drop every page at the next boot (M3).
+    _run(['systemctl', 'enable', 'nginx'], sudo=True)
     if _run(['systemctl', 'reload-or-restart', 'nginx'],
             sudo=True).returncode != 0:
         return rollback('nginx did not (re)start; is a page port taken?')
@@ -22283,7 +22420,11 @@ def _component_lifecycle(name, entry, topo, compute_state) -> tuple:
         # before align a station still reads its resident ka9q-web.service.
         from sigmond.component_state import ka9q_web_activity
         kw = ka9q_web_activity()
-        if kw.active:
+        if kw.failed:
+            # The marker stands: the page is down whatever the units say.
+            lifecycle_label = f'failed ({kw.hint})'
+            lifecycle_color = '\033[31m'
+        elif kw.active:
             lifecycle_label = 'enabled, running' if kw.enabled else 'running'
             lifecycle_color = '\033[32m'
         elif kw.enabled:
@@ -22891,8 +23032,18 @@ def _rebuild_component(name: str, entry, repo_dir, catalog):
             return _build_ka9q_radio(Path(repo_dir))
         if name == 'ka9q-web':
             _heading('rebuild ka9q-web (make install)')
-            # Socket-activated: no restart; migrate instead (_ka9q_web_migrate).
-            return bool(_build_ka9q_web(Path(repo_dir)) and _ka9q_web_migrate())
+            # Socket-activated: no restart; migrate instead (_ka9q_web_migrate),
+            # only where a page is served (final review I1).
+            if not _build_ka9q_web(Path(repo_dir)):
+                return False
+            if not _ka9q_web_serves_here():
+                _info('ka9q-web: built; this host serves no ka9q-web page '
+                      '(not enabled), so no nginx or sockets')
+                return True
+            if _ka9q_web_migrate():
+                return True
+            _err(f'ka9q-web: migration to 2.91 failed - {_KA9Q_WEB_DOWN}')
+            return False
         # kind=library with no install_script is source-only (editable) — its
         # consumers read the updated source live; nothing to build.
         if not entry.install_script and getattr(entry, 'kind', '') == 'library':

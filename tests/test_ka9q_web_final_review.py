@@ -151,3 +151,277 @@ def test_rename_keeps_each_page_on_its_port(smd, monkeypatch, tmp_path):
     assert (h.env / "omni.env").read_text() == \
         kw.env_text("omni", "omni-status.local", 8084)
     assert not (h.env / "AI6VN.env").exists()
+
+
+# ------------------------------------------------------------------ I1
+
+def test_radiod_only_host_builds_but_never_installs_nginx(smd, tmp_path):
+    built = []
+    entry = types.SimpleNamespace(install_script=None, repo="x", kind="client")
+
+    def never(*a, **k):
+        raise AssertionError("a radiod-only host got nginx or a page")
+    with mock.patch.multiple(
+            smd, _build_ka9q_web=lambda *a, **k: built.append(1) or True,
+            _station_enables_ka9q_web=lambda: False,
+            _SYSTEMD_DIR=tmp_path, _ensure_nginx=never,
+            _write_ka9q_web_units=never, _apt=never,
+            _native_failed_markers=lambda: [],
+            _locally_managed=lambda: set()), \
+            mock.patch("sigmond.component_state.ka9q_web_not_migrated",
+                       return_value=False), \
+            contextlib.redirect_stdout(io.StringIO()):
+        assert smd._align_native_build("ka9q-web", tmp_path) == 0
+        assert smd._align_native_build("ka9q-web", tmp_path, migrate=False) == 0
+        assert smd._rebuild_component("ka9q-web", entry, tmp_path, {}) is True
+    assert len(built) == 3
+    # A host that already serves a page (a ka9q-web socket here) migrates.
+    (tmp_path / "ka9q-web-a.socket").write_text(kw.socket_text("a"))
+    order = []
+    with mock.patch.multiple(
+            smd, _build_ka9q_web=lambda *a, **k: True,
+            _station_enables_ka9q_web=lambda: False, _SYSTEMD_DIR=tmp_path,
+            _ensure_nginx=lambda: order.append("nginx") or True,
+            _write_ka9q_web_units=lambda **k: order.append("writer") or True), \
+            mock.patch("sigmond.component_state.ka9q_web_not_migrated",
+                       return_value=False), \
+            contextlib.redirect_stdout(io.StringIO()):
+        assert smd._align_native_build("ka9q-web", tmp_path) == 0
+    assert order == ["nginx", "writer"]
+
+
+# ------------------------------------------------------------------ I2
+
+HELD = ("ka9q-web: build + migration to 2.91 due (held: --no-restart) - run "
+        "smd align --apply without --no-restart")
+
+
+def test_no_restart_holds_build_when_unmigrated(smd, tmp_path):
+    built = []
+
+    def run(*, legacy, markers=(), socket=False):
+        if socket:
+            (tmp_path / "ka9q-web-a.socket").write_text(kw.socket_text("a"))
+        out = io.StringIO()
+        with mock.patch.multiple(
+                smd, _build_ka9q_web=lambda *a, **k: built.append(1) or True,
+                _station_enables_ka9q_web=lambda: True, _SYSTEMD_DIR=tmp_path,
+                _native_failed_markers=lambda: list(markers),
+                _ensure_nginx=lambda: pytest.fail("migrated under --no-restart"),
+                _write_ka9q_web_units=lambda **k: pytest.fail("migrated")), \
+                mock.patch("sigmond.component_state.ka9q_web_not_migrated",
+                           return_value=legacy), \
+                contextlib.redirect_stdout(out):
+            rc = smd._align_native_build("ka9q-web", tmp_path, migrate=False)
+        return rc, out.getvalue()
+
+    rc, out = run(legacy=True)
+    assert built == [] and rc == align_apply.NATIVE_HELD
+    assert out.count(HELD) == 1, out
+    rc, out = run(legacy=False, markers=["ka9q-web"], socket=True)   # due
+    assert built == [] and rc == align_apply.NATIVE_HELD
+    # Migrated: the build goes ahead, nothing restarts or migrates.
+    rc, out = run(legacy=False, socket=True)
+    assert built == [1] and rc == 0 and HELD not in out
+    # align_apply reads the held build as neither built nor failed.
+    ctx = types.SimpleNamespace(native_stale=lambda n, r: "trails HEAD",
+                                native_build=lambda n, r: align_apply.NATIVE_HELD,
+                                base=tmp_path, say=lambda m: None)
+    st = align_apply._native_rebuild(align_apply.Step("ka9q-web", "current"), ctx)
+    assert st.build_held and not st.built and not st.build_failed
+    assert "held" in st.detail
+
+
+def test_failure_messages_say_page_down(smd, monkeypatch, tmp_path, capsys):
+    A = [("ka9q-web-a.socket", "a-status.local", 8081)]
+    legacy = {"ka9q-web.service"}
+    # The writer's nginx -t failure, on a station still on the legacy unit.
+    h = Host(smd, monkeypatch, tmp_path / "1", A, enabled=legacy, active=legacy,
+             rc={("nginx", "-t"): 1})
+    assert smd._write_ka9q_web_units(http_get=_ok) is False
+    out = capsys.readouterr()
+    text = out.out + out.err
+    assert "page is DOWN until `smd align --apply`" in text, text
+    assert "left as it was" not in text
+    # Its rollback.
+    h = Host(smd, monkeypatch, tmp_path / "2", A, enabled=legacy, active=legacy)
+    assert smd._write_ka9q_web_units(http_get=lambda p: False) is False
+    text = "".join(capsys.readouterr())
+    assert "page is DOWN until `smd align --apply`" in text, text
+    assert "previous ka9q-web back" not in text
+    # align's migration retry.
+    marked = []
+    with mock.patch.multiple(
+            smd, _ka9q_web_migration_due=lambda: "x",
+            _ka9q_web_migrate=lambda: False,
+            _mark_native_build_failed=lambda b, why: marked.append(why)):
+        assert smd._align_ka9q_web_migration([]) is False
+    text = "".join(capsys.readouterr())
+    assert "page is DOWN until `smd align --apply`" in text, text
+    assert "legacy unit stays" not in text
+    # align_apply's failed-rebuild detail.
+    ctx = types.SimpleNamespace(native_stale=lambda n, r: "trails HEAD",
+                                native_build=lambda n, r: 1,
+                                base=tmp_path, say=lambda m: None)
+    st = align_apply._native_rebuild(align_apply.Step("ka9q-web", "current"), ctx)
+    assert "page is DOWN until `smd align --apply`" in st.detail, st.detail
+    assert "binary stays" not in st.detail
+
+
+def test_status_not_running_while_marker_stands(smd, monkeypatch, tmp_path):
+    monkeypatch.setattr(component_state, "ka9q_web_not_migrated",
+                        lambda run=None: True)
+    monkeypatch.setattr(component_state, "ka9q_web_legacy_units",
+                        lambda: ["ka9q-web.service"])
+    marker_dir = tmp_path / "native-build-failed"
+    marker_dir.mkdir()
+    monkeypatch.setattr(component_state, "NATIVE_BUILD_FAILED_DIR", marker_dir)
+
+    def run(cmd, *a, **k):          # every unit enabled and active
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+    assert component_state.ka9q_web_activity(run=run).active
+    (marker_dir / "ka9q-web").write_text('component = "ka9q-web"\n')
+    kwa = component_state.ka9q_web_activity(run=run)
+    assert not kwa.active and kwa.failed
+    assert "smd align --apply" in kwa.hint
+    monkeypatch.setattr(subprocess, "run", run)
+    entry = types.SimpleNamespace(name="ka9q-web", kind="server", repo="",
+                                  topology_alias=None)
+    label, _c, _p = smd._component_lifecycle(
+        "ka9q-web", entry, types.SimpleNamespace(components={}),
+        component_state.compute_state)
+    assert "failed" in label and "smd align --apply" in label, label
+    assert "running" not in label
+
+
+# ------------------------------------------------------------------ I3
+
+@pytest.mark.parametrize("sig", [signal.SIGHUP, signal.SIGTERM])
+def test_sighup_during_commit_rolls_back(smd, monkeypatch, tmp_path, sig):
+    A = [("ka9q-web-a.socket", "a-status.local", 8081)]
+    legacy = {"ka9q-web.service"}
+    h = Host(smd, monkeypatch, tmp_path, A, enabled=legacy, active=legacy)
+    real = h.run
+
+    def run(cmd, **k):
+        r = real(cmd, **k)
+        if cmd == ["systemctl", "enable", "--now", "ka9q-web-a.socket"]:
+            os.kill(os.getpid(), sig)       # ssh dropped mid-commit
+        return r
+    monkeypatch.setattr(smd, "_run", run)
+    caught = []
+    # Our own handler first, so a writer that does not trap the signal
+    # cannot take pytest down with it.
+    old = signal.signal(sig, lambda s, f: caught.append(s))
+    try:
+        with pytest.raises(SystemExit):
+            smd._write_ka9q_web_units(http_get=_ok)
+        assert signal.getsignal(sig) is not None
+        assert caught == []
+        assert signal.getsignal(sig).__name__ == "<lambda>"
+    finally:
+        signal.signal(sig, old)
+    assert legacy <= h.enabled & h.active           # rolled back
+    assert "ka9q-web-a.socket" not in h.enabled | h.active
+    assert not os.path.lexists(h.link)
+    assert "ka9q-web" in h.markers                  # align retries it
+
+
+def test_killed_migration_leaves_marker_for_retry(smd, monkeypatch, tmp_path):
+    A = [("ka9q-web-a.socket", "a-status.local", 8081)]
+    legacy = {"ka9q-web.service"}
+    h = Host(smd, monkeypatch, tmp_path, A, enabled=legacy, active=legacy)
+    real = h.run
+    at_commit = []
+
+    def run(cmd, **k):
+        if cmd[:3] == ["systemctl", "disable", "--now"] or cmd == [
+                "systemctl", "enable", "--now", "ka9q-web-a.socket"]:
+            at_commit.append(set(h.markers))
+        return real(cmd, **k)
+    monkeypatch.setattr(smd, "_run", run)
+    assert smd._write_ka9q_web_units(http_get=_ok) is True
+    # A SIGKILL anywhere in the commit stage leaves the marker standing...
+    assert at_commit and all("ka9q-web" in m for m in at_commit)
+    assert "ka9q-web" not in h.markers              # ...cleared on success.
+    # ...and align's retry reads it: legacy unit gone, marker stands.
+    with mock.patch.multiple(smd, _KA9Q_WEB_BIN=tmp_path,
+                             _station_enables_ka9q_web=lambda: True,
+                             _native_failed_markers=lambda: ["ka9q-web"]), \
+            mock.patch("sigmond.component_state.ka9q_web_not_migrated",
+                       return_value=False):
+        assert smd._ka9q_web_migration_due()
+
+
+# ------------------------------------------------------------------ I4
+
+def test_ensure_nginx_updates_lists_and_retries(smd):
+    def go(results):
+        calls, res = [], list(results)
+
+        def apt(*args, **k):
+            calls.append(args[0])
+            rc = 0 if args[0] == "update" else res.pop(0)
+            return types.SimpleNamespace(returncode=rc, stdout="", stderr="404")
+        with mock.patch.multiple(
+                smd, _apt=apt,
+                _run=lambda *a, **k: types.SimpleNamespace(
+                    returncode=0, stdout="  Candidate: (none)\n", stderr="")), \
+                mock.patch.object(smd.shutil, "which", return_value=None), \
+                contextlib.redirect_stdout(io.StringIO()):
+            return smd._ensure_nginx(), calls
+    ok, calls = go([100, 0])
+    assert ok is True and calls == ["install", "update", "install"]
+    ok, calls = go([100, 100])
+    assert ok is False and calls == ["install", "update", "install"]
+    ok, calls = go([0])
+    assert ok is True and calls == ["install"]
+
+
+# ------------------------------------------------------------- M1 - M4
+
+def test_site_map_variable_is_sigmond_scoped():
+    t = kw.site_text([("a", 8081)])
+    assert "map $http_upgrade $sigmond_ka9q_web_connection {" in t
+    assert "proxy_set_header Connection $sigmond_ka9q_web_connection;" in t
+    assert "$connection_upgrade" not in t
+
+
+def test_kj6mki_hand_install_is_not_migrated(monkeypatch, tmp_path):
+    link = tmp_path / "ka9q-web-ws"
+    monkeypatch.setattr(component_state, "KJ6MKI_SITE_LINK", link)
+
+    def fake(on):
+        def run(cmd, *a, **k):
+            return subprocess.CompletedProcess(cmd, 0 if cmd[-1] in on else 1)
+        return run
+    assert not component_state.ka9q_web_not_migrated(fake(set()))
+    assert component_state.ka9q_web_not_migrated(fake({"ka9q-web-ws.socket"}))
+    assert component_state.ka9q_web_not_migrated(fake({"ka9q-web.service"}))
+    link.symlink_to(tmp_path / "site")
+    assert component_state.ka9q_web_not_migrated(fake(set()))
+
+
+def test_commit_enables_nginx_before_reload(smd, monkeypatch, tmp_path):
+    h = Host(smd, monkeypatch, tmp_path, [("ka9q-web-a.socket", "a-status.local", 8081)])
+    assert smd._write_ka9q_web_units(http_get=_ok) is True
+    assert h.index(["systemctl", "enable", "nginx"]) < \
+        h.index(["systemctl", "reload-or-restart", "nginx"])
+
+
+def test_rollback_skips_reload_when_nginx_t_fails(smd, monkeypatch, tmp_path):
+    h = Host(smd, monkeypatch, tmp_path, [("ka9q-web-a.socket", "a-status.local", 8081)],
+             enabled={"ka9q-web.service"}, active={"ka9q-web.service"})
+    real, tests = h.run, []
+
+    def run(cmd, **k):
+        if cmd == ["nginx", "-t"]:
+            tests.append(1)
+            return types.SimpleNamespace(returncode=0 if len(tests) == 1 else 1,
+                                         stdout="", stderr="bad")
+        return real(cmd, **k)
+    monkeypatch.setattr(smd, "_run", run)
+    assert smd._write_ka9q_web_units(http_get=lambda p: False) is False
+    assert len(tests) == 2
+    assert ["systemctl", "reload", "nginx"] not in h.calls
+    assert {"ka9q-web.service"} <= h.enabled & h.active

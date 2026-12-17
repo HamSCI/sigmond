@@ -328,10 +328,21 @@ class Ka9qWebActivity:
     active_n: int
     total_n: int
     units: list
+    # ka9q-web's native-build-failed marker stands: a build or migration
+    # failed (or was killed), so the page is down whatever the units say.
+    failed: bool = False
+    hint: str = ""
 
 
 KA9Q_WEB_LEGACY_UNIT = "ka9q-web.service"
+# KJ6MKI's hand install: a socket of his own plus an nginx site.
+KJ6MKI_SOCKET = "ka9q-web-ws.socket"
+KJ6MKI_SITE_LINK = Path("/etc/nginx/sites-enabled/ka9q-web-ws")
 NGINX_UNIT = "nginx.service"
+# bin/smd's _NATIVE_BUILD_FAILED: one file per builder whose build failed.
+NATIVE_BUILD_FAILED_DIR = Path("/var/lib/sigmond/native-build-failed")
+KA9Q_WEB_FAILED_HINT = ("page down: build or migration failed - run "
+                        "smd align --apply (or smd install ka9q-web)")
 
 
 def ka9q_web_legacy_units() -> list:
@@ -348,13 +359,18 @@ def ka9q_web_legacy_units() -> list:
 
 
 def ka9q_web_not_migrated(run=None) -> bool:
-    """True while the resident ka9q-web.service is still enabled or active:
-    the station runs the old shape until `smd install ka9q-web` migrates
-    it, whatever env files it already has."""
+    """True while the station still serves ka9q-web in an old shape: the
+    resident ka9q-web.service, or KJ6MKI's hand install (his
+    ka9q-web-ws.socket, or his nginx site link), is enabled or active.  It
+    runs that shape until `smd install ka9q-web` (or align) migrates it,
+    whatever env files it already has."""
     run = run or subprocess.run
-    return any(run(["systemctl", verb, "--quiet", KA9Q_WEB_LEGACY_UNIT],
-                   capture_output=True).returncode == 0
-               for verb in ("is-enabled", "is-active"))
+    if any(run(["systemctl", verb, "--quiet", unit],
+               capture_output=True).returncode == 0
+           for unit in (KA9Q_WEB_LEGACY_UNIT, KJ6MKI_SOCKET)
+           for verb in ("is-enabled", "is-active")):
+        return True
+    return KJ6MKI_SITE_LINK.is_symlink() or KJ6MKI_SITE_LINK.exists()
 
 
 def ka9q_web_activity(run=None) -> Ka9qWebActivity:
@@ -375,7 +391,20 @@ def ka9q_web_activity(run=None) -> Ka9qWebActivity:
     plus ka9q-web@<id>.service for every env file the old writer kept in
     the same directory.  Reading those env files as sockets would call a
     serving multi-radiod station down (AC0G-B1, AI6VN-PM, KFS-SE-NW,
-    KFS-OMNI-SW)."""
+    KFS-OMNI-SW).
+
+    While ka9q-web's native-build-failed marker stands it never reads
+    running: ``failed`` is set, with ``hint`` naming the fix."""
+    kw = _ka9q_web_units_activity(run)
+    if (NATIVE_BUILD_FAILED_DIR / "ka9q-web").exists():
+        # After a failed or killed build or migration the units may all be
+        # up and serve nothing (final review I2): never read running.
+        return Ka9qWebActivity(False, kw.enabled, 0, kw.total_n, kw.units,
+                               failed=True, hint=KA9Q_WEB_FAILED_HINT)
+    return kw
+
+
+def _ka9q_web_units_activity(run=None) -> Ka9qWebActivity:
     run = run or subprocess.run
 
     def _ok(verb, unit):

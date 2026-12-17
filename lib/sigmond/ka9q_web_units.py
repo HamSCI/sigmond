@@ -76,8 +76,10 @@ def env_text(rid: str, status: str, port: int) -> str:
     )
 
 
+# Named for sigmond: a host whose own nginx site defines the usual
+# $connection_upgrade would fail `nginx -t` with "duplicate variable".
 _MAP = (
-    "map $http_upgrade $connection_upgrade {\n"
+    "map $http_upgrade $sigmond_ka9q_web_connection {\n"
     "    default upgrade;\n"
     "    ''      close;\n"
     "}\n"
@@ -106,7 +108,7 @@ def _server(rid: str, port: int) -> str:
         f"        proxy_pass http://unix:{SOCKET_DIR}/{rid}.sock;\n"
         "        proxy_http_version 1.1;\n"
         "        proxy_set_header Upgrade $http_upgrade;\n"
-        "        proxy_set_header Connection $connection_upgrade;\n"
+        "        proxy_set_header Connection $sigmond_ka9q_web_connection;\n"
         "        proxy_set_header Host $host;\n"
         "        proxy_set_header X-Real-IP $remote_addr;\n"
         "        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;\n"
