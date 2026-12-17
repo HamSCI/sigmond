@@ -10,7 +10,7 @@ what has run on real hardware.  A release that no station has yet installed says
 
 ---
 
-## sigmond v3.98 (draft)
+## sigmond v3.98 — blessed 2026-12-17
 
 ### What moves, and why
 
@@ -79,7 +79,35 @@ what has run on real hardware.  A release that no station has yet installed says
 
 ### How it was proven
 
-(To finish at step 9: the image tests, and the canaries on AC0G-B4 and SIGMA.)
+The rig built four candidates.  Candidate 1 stopped when the socket-buffer fault came to
+light.  Candidate 2 failed the nested test: a station with no RX888 kept the template
+callsign and grid.  Candidate 3 failed the update test: `smd align` refused the radiod pin
+as diverged and restarted nothing.  Candidate 4 (sigmond 00106c5, image repo 42c2dc9,
+`sigmond-v3.98-20261216-release.img`) passed the whole ladder by 06:55Z on 12-16: the
+golden VM, the image, the nested test, the update test from v3.97 and the bare-metal test.
+The sigmond suite passed 10,219 tests.
+
+Two stations ran candidate 4 before the bless.  AC0G-SIGMA (bare metal) finished its align
+at 07:36Z on 12-16 and ran for 28 hours.  AC0G-B4 (Proxmox) finished at 15:56Z and ran for
+20 hours; Michael chose to bless then, four hours short of the planned day.  On both, align
+moved 16 components, installed one, refused none and restarted radiod once.  Since then
+neither radiod restarted, the RX888s lost no USB transfer, and no process ran out of
+memory.  FT8, FT4, WSPR and FST4W spots from both kept arriving at the server.
+
+SIGMA's align took 38 minutes and made the station hard to reach.  v3.98 did not cause
+that: 10,415 dead desktop crash-helper units slowed every systemd reload, and align asks
+for more than fifty.
+
+**Faults that remain:**
+
+- When a recorder has held one clock pair for 24 h 51 m, its labels fall 49.7 hours back
+  for up to a minute, until it takes a new pair.  The fix waits for v3.99.
+- B4's decoders still find the spot database locked, about 76 times in 20 hours.  They did
+  before v3.98 too.  The fix waits for v3.99.
+- `timestd-iri-update` fails while its upstream servers do not answer, as it did before.
+- The offset judge still reports radiod's clock about 15 ms behind on both stations, as it
+  did under v3.97.  It corrects the labels.
+- chirp-recorder's watchdog restarted it once on SIGMA, as it had once under v3.97.
 
 ---
 
