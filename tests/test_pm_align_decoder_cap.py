@@ -9,7 +9,7 @@ import shutil
 
 import pytest
 
-from test_pm_align import FB_FULL, WIZ, _fake_run, _mock_release, pm_align, PROXMOX
+from tests.test_pm_align import FB_FULL, PROXMOX, WIZ, _fake_run, _mock_release, pm_align
 
 SCRIPT = (PROXMOX / "sigmond-host-resctrl.sh").read_bytes()
 UNIT = "etc/systemd/system/sigmond-host-resctrl.service"

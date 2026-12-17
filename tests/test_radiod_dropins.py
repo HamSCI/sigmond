@@ -227,17 +227,15 @@ class RadiodDropinsWriterTests(unittest.TestCase):
     def test_temp_file_removed_after_install(self):
         """The staged tempfile in /tmp must not be left behind once
         `install` has copied it to its destination."""
-        # A temp directory of its own: in the shared /tmp, another program's
-        # files come and go while the test looks.
-        own = self.tdir / 'tmp'
-        own.mkdir()
+        # Ask about the files this run staged, not about all of /tmp: other
+        # programs' files come and go while the test looks.
         calls = []
-        with mock.patch.object(tempfile, 'tempdir', str(own)):
-            smd._ensure_radiod_dropins(
-                systemd_dir=self.systemd_dir, src_dir=self.src_dir,
-                run=_fake_run(calls, unit_installed=True))
-        self.assertTrue(any(str(own) in str(c) for c in calls), 'nothing was staged there')
-        self.assertEqual(list(own.iterdir()), [], 'leaked temp file(s)')
+        smd._ensure_radiod_dropins(
+            systemd_dir=self.systemd_dir, src_dir=self.src_dir,
+            run=_fake_run(calls, unit_installed=True))
+        staged = [Path(c[-2]) for c in calls if c[0] == 'install' and '-d' not in c]
+        self.assertTrue(staged, 'nothing was staged')
+        self.assertEqual([p for p in staged if p.exists()], [], 'leaked temp file(s)')
 
 
 class RadiodDropinsMissingTests(unittest.TestCase):
