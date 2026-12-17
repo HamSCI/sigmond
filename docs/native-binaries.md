@@ -60,10 +60,9 @@ locked in its `uv.lock`.
 ## Upstream C projects sigmond builds itself
 
 `ka9q-radio` (radiod, plus the in-tree `fobos` driver) and `ka9q-web`
-(plus its `onion` library dependency) are a different case from the
+(2.91, which needs no library of its own) are a different case from the
 client binaries above: their source repos are **upstream** and not
-sigmond-owned (`ka9q/ka9q-radio`, `ka9q/ka9q-web`,
-`davidmoreno/onion`), so sigmond cannot commit a prebuilt binary +
+sigmond-owned (`ka9q/ka9q-radio`, `wa2n-code/ka9q-webant`), so sigmond cannot commit a prebuilt binary +
 provenance sidecar *into* them. sigmond builds them from source on the
 host instead (`_install_radiod_native`, `_install_ka9q_web_native` in
 `bin/smd`).
@@ -73,7 +72,7 @@ provenance moves out of the (un-ownable) upstream repo and into sigmond:
 
 | Principle | Client-binary case | Upstream-built case |
 |---|---|---|
-| Pin the source | `.provenance` `upstream.sha` committed in the client repo | a pinned commit SHA in sigmond (`_ONION_COMMIT`, ka9q-radio pin) — never a bare branch / HEAD |
+| Pin the source | `.provenance` `upstream.sha` committed in the client repo | a pinned commit SHA in sigmond (`release/components.toml` for ka9q-web, ka9q-radio pin) — never a bare branch / HEAD |
 | Record provenance | `bin/<binary>.provenance` committed to git | written to `/var/lib/sigmond/build-manifest/<component>.toml` after the build |
 | Idempotent build | `scripts/build-<binary>.sh` | the `_install_*_native` / `_build_*` helpers (they sha-check before rebuilding) |
 | Verify on host | `install.sh` provenance check | surfaced in `smd admin diag` (cf. the `ka9q_python_compat` cross-repo pin rule) |
@@ -83,7 +82,7 @@ provenance moves out of the (un-ownable) upstream repo and into sigmond:
 | Component | Native dep | Source | Pinned? | Provenance? | Gap to close |
 |---|---|---|---|---|---|
 | `ka9q-radio` | radiod + `fobos` driver | `ka9q/ka9q-radio` (fobos in-tree) | tracks upstream | no | `fobos` disabled by default; `libfobos` is proprietary/external, so it stays opt-in |
-| `ka9q-web` | `onion` | `davidmoreno/onion` | **yes** — `_ONION_COMMIT` pinned | **yes** — `build-manifest/ka9q-web.toml` | ✓ fully migrated (pin + manifest + `smd admin diag` drift check) |
+| `ka9q-web` | none (2.91 drops libonion; nginx serves the page) | `wa2n-code/ka9q-webant` | **yes** — pinned in `release/components.toml` | **yes** — `build-manifest/ka9q-web.toml` | ✓ fully migrated (pin + manifest + `smd admin diag` drift check) |
 | `wspr-recorder`, `psk-recorder` | `wsprd`, `jt9` (WSJT-X) | `WSJTX/wsjtx` | **yes** — `_WSJTX_COMMIT` | **yes** — `build-manifest/wsjtx-decoders.toml` | ✓ the FALLBACK since 2026-10-24 |
 | `wspr-recorder`, `psk-recorder` | `wsprd`, `jt9` (UberSDR) | `rrobinett/ubersdr_wsprd` (temporary fork of `madpsy/ubersdr_wsprd`, below) | **yes** — `_UBERSDR_COMMIT` | **yes** — `build-manifest/ubersdr-decoders.toml` | ✓ the DEFAULT; selection gated on a parity check |
 
@@ -106,9 +105,12 @@ release list that names 668cfd2 could then no longer be resolved on a
 checkout whose origin is madpsy.  In that case keep the fork as
 `_UBERSDR_REPO` until those lists have aged out.
 
-`onion` was the first migration: it is pinned (`_ONION_COMMIT`) and
-`_build_ka9q_web_with_onion` writes
-`/var/lib/sigmond/build-manifest/ka9q-web.toml` after each build. The
+ka9q-web was the first migration: it is pinned in `release/components.toml`
+and `_build_ka9q_web` writes
+`/var/lib/sigmond/build-manifest/ka9q-web.toml` after each build.  ka9q-web 2.91
+runs under nginx and systemd socket activation (one socket per radiod, one
+worker per browser, at most five browsers per page), so the build needs no
+libonion.  A leftover `/opt/git/sigmond/onion` checkout shows as a stray. The
 `smd admin diag` now compares each installed build manifest against the current
 pins (`_diag_build_manifests` / `_expected_build_pins`) — the
 upstream-built analogue of `install.sh`'s provenance check — and warns
@@ -161,7 +163,7 @@ client's side exactly like a decoder that decodes nothing.
 
 Full design: `tasks/decoder-ubersdr-migration.md`.
 
-`smd update` holds these pinned sources at their pin. `onion`, `wsjtx` and
+`smd update` holds these pinned sources at their pin. `wsjtx` and
 `ubersdr_wsprd` carry no `.pin` file, because sigmond's build checks the
 commit out. So
 `smd update` reads their pins from the same constants the builds use
@@ -176,8 +178,7 @@ the checkout and the installed binary both still hold the old commit.
 `smd update` then plans one step for the build that owns the source, for
 example `[native-build] ubersdr-decoders` with the line
 `rebuild ubersdr-decoders: pin 529ec5d → 5eeeb53`. The build fetches the
-new pin, checks it out, rebuilds, and writes its build manifest. onion's
-build belongs to ka9q-web, so ka9q-web rebuilds too. `smd doctor` reports a
+new pin, checks it out, rebuilds, and writes its build manifest. `smd doctor` reports a
 checkout off its pin as `off-pin` (or `detached`, on a detached HEAD).
 
 The step runs `smd admin native-build --apply` as the `bin/smd` on disk, not
@@ -218,24 +219,27 @@ another user never creates the directory, and never deletes a marker with a
 path-based `rm`. When it lacks permission, it runs itself again as root
 (`sudo -n`, with `--mark-failed` or `--clear-failed`), through the same
 code. After a ka9q-web rebuild, the command prints a
-reminder to restart ka9q-web; it does not restart the viewer itself.
+reminder to restart ka9q-web; it does not restart the viewer itself.  Workers
+start per browser from the installed binary, so a rebuilt binary serves the
+next browser to connect.
 
 `smd align --apply` runs these builds too, so a station need not wait for
-`smd update`.  It runs the UberSDR decoder build, the onion build and the
+`smd update`.  It runs the UberSDR decoder build and the
 wsjtx build when each falls due, and a dry run lists each as `native rebuild
 due`.  It also rebuilds ka9q-radio and ka9q-web whose binary trails the
 checkout.  The dry run names a radiod rebuild `REBUILDS and RESTARTS radiod`,
 with the reason.  A radiod rebuilt but not yet restarted leaves a restart due.
 ka9q-web writes its build record only after a real build.  align never builds
 a ka9q-radio that the site profile marks `locally_managed`.  An align that
-runs under an older smd skips the native rebuilds and says so.  When the
-onion build rebuilds ka9q-web, align restarts ka9q-web.  A ka9q-web build
+runs under an older smd skips the native rebuilds and says so.  On a station
+still on the old resident ka9q-web, align also migrates it to nginx and
+sockets, and retries on every run until the migration succeeds.  A ka9q-web build
 that fails leaves the old binary running and a failure marker for `smd
 doctor`; align finishes the rest of the alignment and exits 1.
 
 Git in these checkouts runs as the tree's owner, never as root. `smd
 install` elevates itself, so on v3.85 and earlier images each build's
-`git clone` ran as root and left onion, wsjtx and ubersdr_wsprd root-owned.
+`git clone` ran as root and left wsjtx and ubersdr_wsprd root-owned.
 A build running as root now clones as `sigmond`. Before it fetches, it gives
 a root-owned or split-owned tree back to `sigmond:sigmond`, the owner
 `install.sh` gives `/opt/git/sigmond`.
@@ -248,13 +252,11 @@ install and `smd align` carry a station to one sigmond version, and all
 three land the pins sigmond's own code names.  No station keeps a pin of
 its own.
 
-- **onion, wsjtx and ubersdr_wsprd** build from the constants in `bin/smd`
-  (`_ONION_COMMIT`, `_WSJTX_COMMIT`, `_UBERSDR_COMMIT`).  Every lookup goes
-  through `_native_pin()`, so builds, `smd update`, `smd doctor` and the
-  drift report agree on one commit.  v3.94 moved `_ONION_COMMIT` from
-  de8ea93 to 124c28c, the onion that the blessed v3.93 image built and its
-  ladder tested; left behind, align would have rebuilt those stations'
-  ka9q-web against the older onion.
+- **wsjtx and ubersdr_wsprd** build from the constants in `bin/smd`
+  (`_WSJTX_COMMIT`, `_UBERSDR_COMMIT`), and **ka9q-web** from its pin in
+  `release/components.toml` (2.91, `wa2n-code/ka9q-webant`; it has no
+  libonion).  Every lookup goes through `_native_pin()`, so builds,
+  `smd update`, `smd doctor` and the drift report agree on one commit.
 - **ka9q-radio has one owner: ka9q-python.**  Its pin comes from
   ka9q-python's compat commit (`sync_types.py --apply`), never from
   track-main.  ka9q-python follows main like any component, so an image
@@ -279,7 +281,7 @@ its own.
   profile, stays a drift item until the operator removes it.  The prune
   carries every other table (`[components] locally_managed`, say) through
   untouched, and keeps the file while anything remains in it.
-- **`SIGMOND_TRACK_MAIN=1`** resolves onion and ubersdr_wsprd to `git
+- **`SIGMOND_TRACK_MAIN=1`** resolves ubersdr_wsprd to `git
   ls-remote <repo> HEAD` instead of their pin.  The rig sets it to build an
   image candidate at newest main.  The bless gate (sigmond-appliance
   `bless-release.sh`, gate 9) refuses that image until sigmond's constants
@@ -287,7 +289,7 @@ its own.
   pins live in the base repo.
 - **`smd update --latest [--apply]`**, the test-station verb, moves every
   checkout to its default branch tip (`.pin` released), rebuilds ka9q-radio
-  at ka9q-python's new compat commit and onion/ubersdr at their tips, and
+  at ka9q-python's new compat commit and ubersdr at its tip, and
   restarts services, radiod first.  It records no pins: the next
   `smd align --apply` returns the station to the release.  Plain
   `smd update` stays as it was.

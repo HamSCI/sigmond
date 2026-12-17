@@ -69,6 +69,18 @@ GRUB_FILE = Path("/etc/default/grub")
 GRUB_TOKENS = ("isolcpus", "rcu_nocbs")
 CPU_AFFINITY_DROPIN = "smd-cpu-affinity.conf"
 
+# ka9q-web 2.91 (nginx + per-radiod socket activation): files smd writes.
+WEB_ENV_DIR = Path("/etc/sigmond/ka9q-web")
+NGINX_SITE = Path("/etc/nginx/sites-available/sigmond-ka9q-web.conf")
+NGINX_LINK = Path("/etc/nginx/sites-enabled/sigmond-ka9q-web.conf")
+NGINX_LEGACY_LINK = Path("/etc/nginx/sites-enabled/ka9q-web-ws")
+NGINX_MARKER = Path("/var/lib/sigmond/nginx-installed-by-smd")
+NGINX_PACKAGES = ("nginx-light", "nginx", "nginx-core", "nginx-full",
+                  "nginx-extras", "nginx-common")
+# Pre-2.91 units: migration leaves them on disk, disabled, for rollback.
+_WEB_LEGACY_UNITS = ("ka9q-web.service", "ka9q-web@.service",
+                     "ka9q-web-ws.socket", "ka9q-web-ws@.service")
+
 # Shared system directories the uninstaller must NEVER remove wholesale, even
 # if a client deploy.toml link-step or manifest mistakenly points a dst at one.
 # (A deploy.toml with dst=/etc/systemd/system once caused `rmtree` to wipe every
@@ -147,6 +159,10 @@ class UninstallPlan:
     users: list = field(default_factory=list)
     ext_files: list = field(default_factory=list)        # individual files, always rm
     ext_asset_dirs: list = field(default_factory=list)   # component asset dirs, always rm
+    web_sockets: list = field(default_factory=list)      # ka9q-web-*.socket unit names
+    web_workers: list = field(default_factory=list)      # worker instances + templates to stop
+    web_files: list = field(default_factory=list)        # (label, path) smd wrote for ka9q-web
+    nginx_remove: bool = False                           # smd installed nginx (marker present)
 
 
 # --------------------------------------------------------------------------- #
@@ -229,6 +245,41 @@ def _affinity_dropins() -> list:
         if dropin.exists():
             out.append(dropin)
     return out
+
+
+def _web_footprint() -> tuple:
+    """ka9q-web 2.91's smd-written files: (socket unit names, worker names to
+    stop, [(label, path)] to remove).  Legacy pre-2.91 units are included —
+    migration keeps them (disabled) for rollback; uninstall is where they go."""
+    sockets: list = []
+    workers: list = []
+    files: list = []
+    if SYSTEMD_SYSTEM.is_dir():
+        for f in sorted(SYSTEMD_SYSTEM.glob("ka9q-web-*.socket")):
+            sockets.append(f.name)
+            files.append(("web-socket", f))
+        for f in sorted(SYSTEMD_SYSTEM.glob("ka9q-web-*@.service")):
+            workers.append(f.name)
+            files.append(("web-worker", f))
+        for d in sorted(SYSTEMD_SYSTEM.glob("ka9q-web-*@.service.d")):
+            if d.is_dir():
+                files.append(("web-dropin", d))
+        for n in _WEB_LEGACY_UNITS:
+            f = SYSTEMD_SYSTEM / n
+            if f.exists() or f.is_symlink():
+                files.append(("web-legacy", f))
+                if f.name.endswith("@.service"):
+                    if f.name not in workers:
+                        workers.append(f.name)
+                elif f.name not in sockets:
+                    sockets.append(f.name)
+    if WEB_ENV_DIR.is_dir():
+        files.append(("web-env", WEB_ENV_DIR))
+    for label, f in (("nginx-site", NGINX_LINK), ("nginx-site", NGINX_LEGACY_LINK),
+                     ("nginx-site", NGINX_SITE)):
+        if f.exists() or f.is_symlink():
+            files.append((label, f))
+    return sockets, workers, files
 
 
 def _sweep_orphan_units() -> None:
@@ -444,6 +495,10 @@ def plan_uninstall(*, keep_config: bool, wipe_data: bool, revert_host: bool,
     if frpc_bin.exists() and frpc_bin not in plan.ext_files:
         plan.ext_files.append(frpc_bin)
 
+    # ka9q-web 2.91 sockets, workers, env files and nginx site
+    plan.web_sockets, plan.web_workers, plan.web_files = _web_footprint()
+    plan.nginx_remove = NGINX_MARKER.exists()
+
     # sigmond host layer
     host_units, host_files = _sigmond_host_units()
     plan.host_unit_files = host_files + rac_files
@@ -492,6 +547,7 @@ def render_plan(plan: UninstallPlan) -> list:
         all_units += cp["expanded_units"]
     all_units += plan.host_units
     all_units = list(dict.fromkeys(all_units))
+    all_units += plan.web_sockets + plan.web_workers
     if all_units:
         out.append(f"  systemd:   stop+disable {len(all_units)} unit(s)")
 
@@ -522,6 +578,10 @@ def render_plan(plan: UninstallPlan) -> list:
         rm.append(("source", c, plan.remove_source))
     for f in plan.host_files:
         rm.append(("host-tunable", f, plan.revert_host))
+    for label, f in plan.web_files:
+        rm.append((label, f, True))
+    if plan.nginx_remove:
+        rm.append(("nginx", Path("nginx package (installed by smd)"), True))
 
     counts = {}
     for label, path, removed in rm:
@@ -567,6 +627,54 @@ def _rmtree(path: Path) -> None:
         print(f"  warning: rm {path}: {exc}", file=sys.stderr)
 
 
+def _stop_web(plan: UninstallPlan) -> None:
+    """Disable+stop each ka9q-web socket (so no new worker starts), then stop
+    the workers.  Never touches nginx."""
+    for sock in plan.web_sockets:
+        subprocess.run(["systemctl", "disable", "--now", sock],
+                       capture_output=True, check=False)
+    for tmpl in plan.web_workers:
+        for inst in purge._running_template_instances(tmpl):
+            subprocess.run(["systemctl", "stop", inst],
+                           capture_output=True, check=False)
+
+
+def _finish_nginx(plan: UninstallPlan) -> None:
+    """After the site is gone: if smd installed nginx, remove the package and
+    the marker; otherwise validate and reload the nginx that remains."""
+    if plan.nginx_remove:
+        subprocess.run(["systemctl", "disable", "--now", "nginx"],
+                       capture_output=True, check=False)
+        pkgs = []
+        for pkg in NGINX_PACKAGES:
+            r = subprocess.run(["dpkg-query", "-W", "-f=${Status}", pkg],
+                               capture_output=True, text=True, check=False)
+            if r.returncode == 0 and "installed" in (r.stdout or "") \
+                    and "not-installed" not in (r.stdout or ""):
+                pkgs.append(pkg)
+        if pkgs:
+            r = subprocess.run(["apt-get", "remove", "-y", *pkgs],
+                               capture_output=True, text=True, check=False)
+            if r.returncode != 0:
+                print(f"  warning: apt-get remove {' '.join(pkgs)}: "
+                      f"{(r.stderr or '').strip()}", file=sys.stderr)
+                return              # keep the marker: nginx is still ours
+            print(f"  removed package(s) {' '.join(pkgs)}")
+        _rmtree(NGINX_MARKER)
+        return
+    try:
+        t = subprocess.run(["nginx", "-t"], capture_output=True, text=True,
+                           check=False)
+    except FileNotFoundError:
+        return
+    if t.returncode == 0:
+        subprocess.run(["systemctl", "reload", "nginx"],
+                       capture_output=True, check=False)
+    else:
+        print(f"  warning: nginx -t failed after removing the ka9q-web site; "
+              f"not reloading: {(t.stderr or '').strip()}", file=sys.stderr)
+
+
 def execute_uninstall(plan: UninstallPlan, *, dry_run: bool = False) -> int:
     if dry_run:
         for line in render_plan(plan):
@@ -586,6 +694,7 @@ def execute_uninstall(plan: UninstallPlan, *, dry_run: bool = False) -> int:
         subprocess.run(["systemctl", "stop", unit], capture_output=True, check=False)
     for unit in dict.fromkeys(all_declared):
         subprocess.run(["systemctl", "disable", unit], capture_output=True, check=False)
+    _stop_web(plan)
 
     for cp in plan.client_plans:
         for dst in cp["link_dsts"]:
@@ -607,8 +716,12 @@ def execute_uninstall(plan: UninstallPlan, *, dry_run: bool = False) -> int:
         _rmtree(f)
     for d in plan.ext_asset_dirs:
         _rmtree(d)
+    for _label, f in plan.web_files:
+        _rmtree(f)
     subprocess.run(["systemctl", "daemon-reload"], capture_output=True, check=False)
     _sweep_orphan_units()
+    if plan.web_files or plan.nginx_remove:
+        _finish_nginx(plan)
 
     # systemctl stop can return before a daemon exits, and non-conformant units
     # (radiod@) may be missed — so make sure nothing survives unit removal,

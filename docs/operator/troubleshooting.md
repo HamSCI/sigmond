@@ -1311,7 +1311,8 @@ says it holds no pairing with its Proxmox host
 **Likely causes, most common first**
 
 1. **That page's service is not running.** Each of the three pages is a separate
-   program and any one of them can be down while the rest of the station is
+   program (the live receiver page is served by nginx and a per-radiod socket,
+   see the next entry) and any one of them can be down while the rest of the station is
    perfect. DASI002 shows exactly this: `✗ gmag-webui.service: inactive`, and
    nothing listening on port 8082 (live, 2026-08-23).
 2. **You are on a different part of your network** — another VLAN, a guest
@@ -1369,6 +1370,34 @@ problem is on your network between the two machines, not on the station.
 
 The port is listening, `curl` works on the station, and a wired computer on the
 same switch still cannot load the page.
+
+---
+
+### ka9q-web page not loading
+
+The live receiver page runs as nginx plus one systemd socket per radiod
+(`ka9q-web-<radiod>.socket`), with one worker started per browser. At most five
+browsers can hold one page open. A sixth sees the page's own "server not accepting
+new connections" popup; close another tab and reload.
+
+**What to check**
+
+`[VM]`:
+
+```bash
+systemctl status 'ka9q-web-*.socket' nginx
+sudo nginx -t
+smd status
+```
+
+1. **nginx is not active.** `systemctl status nginx` says why; `sudo nginx -t`
+   names a bad line in the site, `/etc/nginx/sites-enabled/sigmond-ka9q-web.conf`.
+2. **The page's socket is not active.** Start it with `smd start ka9q-web`. This acts on
+   the sockets and never stops nginx.
+3. **The station still runs the old ka9q-web.** `smd align --apply` retries a pending
+   migration to nginx and sockets, and tries again on every run until it succeeds.
+4. **The page loads but the waterfall stays empty.** A worker starts per browser;
+   read its log with `journalctl -t ka9q-web`.
 
 ---
 

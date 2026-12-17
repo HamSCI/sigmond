@@ -10,6 +10,25 @@ what has run on real hardware.  A release that no station has yet installed says
 
 ---
 
+## sigmond v3.99 (draft)
+
+### What moves, and why
+
+- **ka9q-web 2.91** (nginx and socket activation, libonion dropped; source
+  `wa2n-code/ka9q-webant`).  nginx serves the page and a systemd socket per radiod starts one
+  worker per browser.
+- **nginx is a new dependency.**  `smd install ka9q-web` installs it when it is missing.  The
+  default nginx site is removed only when smd installed nginx.  Uninstall removes the package
+  only in that case too.
+- **The pages stay on the same ports** (8081 first).  At most 5 browsers per page; a sixth sees
+  the page's "server not accepting new connections" popup.
+- **`smd align` migrates existing stations** from the old resident ka9q-web, and retries on every
+  run until it succeeds.  Old unit files stay on disk, disabled, until uninstall.
+- **`smd stop ka9q-web` never stops nginx**; it acts on the sockets.
+- **A leftover onion checkout shows as a stray.**
+
+---
+
 ## sigmond v3.98 (draft)
 
 ### What moves, and why

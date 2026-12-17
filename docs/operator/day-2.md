@@ -105,7 +105,8 @@ sudo: a password is required
     ✗  radiod@AC0G-B4-patched.service: inactive
 
   ka9q-web:
-    ✓  ka9q-web.service: active
+    ✓  ka9q-web-AC0G-B4.socket: active
+    ✓  nginx.service: active
 
   mag-recorder:
     ✓  mag-recorder.service: active
@@ -274,9 +275,8 @@ smd component list
 dasi002 against `smd version`'s 23, because it walks sigmond's component catalog
 (`etc/catalog.toml`) and three of the things on disk are not catalog entries:
 **`ft8_lib`** (the FT8/FT4 decoder library other recorders link against),
-**`wsjtx`** (upstream WSJT-X, built only for its `wsprd` and `jt9` decoders) and
-**`onion`** (the small C web-server library `ka9q-web` is built on). All three
-are **build ingredients of other components, not components you run** — which is
+and **`wsjtx`** (upstream WSJT-X, built only for its `wsprd` and `jt9` decoders).
+Both are **build ingredients of other components, not components you run** — which is
 why they have no lifecycle to report, and why `smd doctor` can name `ft8_lib`
 and `wsjtx` while `smd component list` cannot. If you want the complete list of
 what is on the machine, that is `smd version`.

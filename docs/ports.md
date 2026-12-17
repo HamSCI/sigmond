@@ -24,7 +24,7 @@ LAN sees.
 | 5006 | udp | ka9q-radio status and control (multicast) |
 | 5353 | udp | mDNS (avahi): radiod's `*.local` names |
 | 8000 | tcp | station-web (hf-timestd timing dashboard) |
-| 8081 | tcp | ka9q-web (live receiver page) |
+| 8081 | tcp | ka9q-web (live receiver page; nginx answers, one port per radiod, 8081 first; at most 5 browsers per page) |
 | 8082 | tcp | gmag-webui (magnetometer page) |
 | 8765 | tcp | mag-usb live sample websocket (when a magnetometer is fitted) |
 
