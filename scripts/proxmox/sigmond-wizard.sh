@@ -710,11 +710,27 @@ rac_station_runs(){
     esac
 }
 
+rac_page_runs(){
+    # Station mode: 0 when this machine serves a ka9q-web page (or cannot
+    # say), 1 when it serves none.  ka9q-web 2.91 has no resident
+    # ka9q-web.service: each radiod has a ka9q-web-<id>.socket.  A host still
+    # on the legacy unit is accepted too (mixed-version rollout).
+    command -v systemctl >/dev/null 2>&1 || return 0
+    local _u
+    for _u in $(systemctl list-unit-files --no-legend 'ka9q-web-*.socket' 2>/dev/null | awk '{print $1}'); do
+        case "$(systemctl is-enabled "$_u" 2>/dev/null)" in
+            enabled*) return 0 ;;
+        esac
+    done
+    rac_station_runs ka9q-web.service
+}
+
 rac_ka9q_webs(){
-    # One line per ka9q-web page the decoder serves, "<radiod> <port>": first
-    # the primary (ka9q-web.service; "-" when its command line names no
-    # radiod), then every ka9q-web@<radiod> instance, in name order, from the
-    # env files `smd install ka9q-web` writes.  `smd admin viewers --rac-lines`
+    # One line per ka9q-web page the decoder serves, "<radiod> <port>": one
+    # per env file `smd install ka9q-web` writes (ka9q-web 2.91 writes one for
+    # every radiod), the 8081 page first, then name order.  A legacy host with
+    # no env files falls back to ka9q-web.service's command line, or to the
+    # "- 8081" placeholder.  `smd admin viewers --rac-lines`
     # answers first when this sigmond has it: it names each page after the
     # reporter its radiod serves (AC0G-B1A, KFS-OMNI), not the multicast
     # name.  sigmond-rac runs under sudo, where smd refuses to run unless
@@ -731,8 +747,13 @@ rac_ka9q_webs(){
     _q='l=$(SIGMOND_ALLOW_SUDO=1 ${SIGMOND_RAC_SMD:-smd} admin viewers --rac-lines 2>/dev/null)
 if [ -n "$l" ]; then printf "%s\n" "$l"; else
 d=${SIGMOND_KA9Q_WEB_ENV_DIR:-/etc/sigmond/ka9q-web}
+o=""
+for f in "$d"/*.env; do [ -f "$f" ] || continue; p=$(sed -n "s/^KA9Q_WEB_PORT=//p" "$f" | head -1); [ -n "$p" ] && o="$o$(basename "$f" .env | sed "s/-status\.local\$//") $p
+"; done
+if [ -n "$o" ]; then printf "%s" "$o" | grep " 8081\$"; printf "%s" "$o" | grep -v " 8081\$"
+elif systemctl list-unit-files --no-legend ka9q-web.service 2>/dev/null | grep -q .; then
 systemctl show -p ExecStart --value ka9q-web.service 2>/dev/null | sed -n "s/.* -m \([^ ]*\)-status\.local.* -p \([0-9][0-9]*\).*/\1 \2/p" | head -1 | grep . || echo "- 8081"
-for f in "$d"/*.env; do [ -f "$f" ] || continue; p=$(sed -n "s/^KA9Q_WEB_PORT=//p" "$f" | head -1); [ -n "$p" ] && echo "$(basename "$f" .env | sed "s/-status\.local\$//") $p"; done
+fi
 fi
 true'
     if [ "${RAC_MODE:-host}" = station ]; then
@@ -940,7 +961,7 @@ rac_write_config(){
         RAC_UNITS="${RAC_UNITS:+$RAC_UNITS }sigmond-rac-host@$_gwname.service"
         if [ "${RAC_MODE:-host}" = station ]; then
             _stn_web=""; _stn_stn=""; _stn_gmag=""; _stn_carrier=""; _stn_n=1
-            if rac_station_runs ka9q-web.service; then
+            if rac_page_runs; then
                 _stn_web=$(printf '\n[[proxies]]\nname = "%s-vm-web"\ntype = "tcp"\nlocalIP = "127.0.0.1"\nlocalPort = 8081\nremotePort = %s%s%s\n' \
                     "$SITE" "$P_VMWEB" "$RAC_WEB_META" "$RAC_WEB_EXTRA")
                 _stn_n=$((_stn_n + 1 + RAC_WEB_N))

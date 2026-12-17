@@ -438,31 +438,104 @@ def test_station_extra_page_dials_its_own_service(tmp_path):
 
 
 def test_station_reads_its_pages_from_ka9q_web_units(tmp_path):
-    # The real discovery, on this machine: the primary page's radiod and port
-    # come from ka9q-web.service's command line, every other page from the
-    # ka9q-web@<radiod> env files `smd install ka9q-web` writes.
+    # ka9q-web 2.91: one env file per radiod, the first included.  The
+    # fallback lists them, the 8081 page first, then name order.
     envd = tmp_path / "ka9q-web"
     envd.mkdir()
-    (envd / "KFS-SE.env").write_text("KA9Q_WEB_STATUS=KFS-SE-status.local\nKA9Q_WEB_PORT=8084\n")
+    (envd / "KFS-NW.env").write_text("KA9Q_WEB_STATUS=KFS-NW-status.local\nKA9Q_WEB_PORT=8081\n")
+    (envd / "AAA-SE.env").write_text("KA9Q_WEB_STATUS=AAA-SE-status.local\nKA9Q_WEB_PORT=8084\n")
     (envd / "KFS-X.env").write_text("# no port line yet\n")
     (envd / "KFS-Y.env").write_text("KA9Q_WEB_STATUS=KFS-Y-status.local\nKA9Q_WEB_PORT=8085\n")
     # A coordination that ids its radiod by status name (AC0G-B2, 2026-11-11)
-    # names the env file after it; the label drops the suffix, as the
-    # primary's does, so the dashboard shows "KFS-Z", not "KFS-Z-status.local".
+    # names the env file after it; the label drops the suffix.
     (envd / "KFS-Z-status.local.env").write_text("KA9Q_WEB_PORT=8086\n")
+    body = pre(tmp_path, 1, station=True) + "rac_ka9q_webs\n"
+    r = sh(body, tmp_path, {"SIGMOND_KA9Q_WEB_ENV_DIR": str(envd)})
+    assert r.stdout == "KFS-NW 8081\nAAA-SE 8084\nKFS-Y 8085\nKFS-Z 8086\n", r.stdout + r.stderr
+
+
+def test_fallback_lines_come_from_env_files_8081_first(tmp_path):
+    envd = tmp_path / "ka9q-web"
+    envd.mkdir()
+    (envd / "A-second.env").write_text("KA9Q_WEB_PORT=8083\n")
+    (envd / "Z-first.env").write_text("KA9Q_WEB_PORT=8081\n")
     body = (pre(tmp_path, 1, station=True)
-            + "systemctl(){ case \"$1\" in show) echo '{ path=/usr/local/sbin/ka9q-web ; "
-              "argv[]=/usr/local/sbin/ka9q-web -m KFS-NW-status.local -p 8081 ; ignore_errors=no }' ;; esac; }\n"
+            + "systemctl(){ echo 'ExecStart would be parsed: -m BAD-status.local -p 9999'; }\n"
             + "rac_ka9q_webs\n")
     r = sh(body, tmp_path, {"SIGMOND_KA9Q_WEB_ENV_DIR": str(envd)})
-    assert r.stdout == "KFS-NW 8081\nKFS-SE 8084\nKFS-Y 8085\nKFS-Z 8086\n", r.stdout + r.stderr
+    assert r.stdout == "Z-first 8081\nA-second 8083\n", r.stdout + r.stderr
 
 
 def test_station_without_a_ka9q_web_unit_still_names_the_primary_port(tmp_path):
-    body = pre(tmp_path, 1, station=True) + "rac_ka9q_webs\n"
+    # No env files, a legacy ka9q-web.service that exists: the placeholder.
+    body = (pre(tmp_path, 1, station=True)
+            + "systemctl(){ case \"$1\" in list-unit-files) echo 'ka9q-web.service enabled enabled' ;; esac; }\n"
+            + "rac_ka9q_webs\n")
     r = sh(body, tmp_path, {"SIGMOND_KA9Q_WEB_ENV_DIR": str(tmp_path / "absent")})
     assert r.stdout == "- 8081\n", r.stdout + r.stderr
 
+
+def test_station_legacy_unit_without_env_reads_execstart(tmp_path):
+    body = (pre(tmp_path, 1, station=True)
+            + "systemctl(){ case \"$1\" in list-unit-files) echo 'ka9q-web.service enabled enabled' ;; "
+              "show) echo '{ argv[]=/usr/local/sbin/ka9q-web -m KFS-NW-status.local -p 8081 ; }' ;; esac; }\n"
+            + "rac_ka9q_webs\n")
+    r = sh(body, tmp_path, {"SIGMOND_KA9Q_WEB_ENV_DIR": str(tmp_path / "absent")})
+    assert r.stdout == "KFS-NW 8081\n", r.stdout + r.stderr
+
+
+def test_station_with_no_page_at_all_lists_nothing(tmp_path):
+    body = (pre(tmp_path, 1, station=True)
+            + "systemctl(){ :; }\nrac_ka9q_webs\n")
+    r = sh(body, tmp_path, {"SIGMOND_KA9Q_WEB_ENV_DIR": str(tmp_path / "absent")})
+    assert r.stdout == "", r.stdout + r.stderr
+
+
+def _units(sockets, legacy):
+    """A fake systemctl: `sockets` is {unit: is-enabled answer}, `legacy` the
+    is-enabled answer for ka9q-web.service ('' = no answer)."""
+    s = "systemctl(){\n  case \"$1\" in\n    list-unit-files) "
+    s += "".join(f"echo '{u} {a} disabled'; " for u, a in sockets.items()) + ";;\n"
+    s += "    is-enabled) case \"$2\" in\n"
+    for u, a in sockets.items():
+        s += f"      {u}) printf '%s' '{a}' ;;\n"
+    s += f"      ka9q-web.service) printf '%s' '{legacy}' ;;\n"
+    s += "    esac ;;\n  esac\n}\n"
+    return s
+
+
+def _page_runs(tmp_path, sockets, legacy):
+    body = pre(tmp_path, 1, station=True, runs="\n") + _units(sockets, legacy)
+    body += "rac_page_runs; echo rc=$?\n"
+    r = sh(body, tmp_path)
+    return r.stdout.strip() + "\n"
+
+
+def test_station_with_sockets_publishes_its_page(tmp_path):
+    out = _page_runs(tmp_path, {"ka9q-web-KFS.socket": "enabled",
+                                "ka9q-web-KFS2.socket": "disabled"}, "not-found")
+    assert "rc=0" in out, out
+
+
+def test_station_with_legacy_unit_still_publishes(tmp_path):
+    assert "rc=0" in _page_runs(tmp_path, {}, "enabled")
+    # a mixed host: disabled sockets, legacy still enabled
+    assert "rc=0" in _page_runs(tmp_path, {"ka9q-web-KFS.socket": "disabled"}, "enabled")
+
+
+def test_radiod_only_station_publishes_no_page(tmp_path):
+    assert "rc=1\n" in _page_runs(tmp_path, {}, "not-found")
+    assert "rc=1\n" in _page_runs(tmp_path, {"ka9q-web-KFS.socket": "disabled"}, "disabled")
+    assert "rc=1\n" in _page_runs(tmp_path, {}, "masked")
+
+
+def test_page_runs_keeps_the_channel_when_systemd_cannot_say(tmp_path):
+    body = pre(tmp_path, 1, station=True, runs="\n")
+    body += "systemctl(){ :; }\nrac_page_runs; echo rc=$?\n"
+    assert "rc=0" in sh(body, tmp_path).stdout
+    body = pre(tmp_path, 1, station=True, runs="\n")
+    body += "PATH=/nonexistent\nrac_page_runs; echo rc=$?\n"
+    assert "rc=0" in sh(body, tmp_path).stdout
 
 
 def test_station_runs_reads_systemd(tmp_path):
@@ -472,7 +545,7 @@ def test_station_runs_reads_systemd(tmp_path):
                        ("disabled", 1), ("masked", 1), ("not-found", 1)):
         body = pre(tmp_path, 1, station=True, runs="\n")
         body += f"systemctl(){{ [ \"$1\" = is-enabled ] && printf '%s' '{answer}'; }}\n"
-        body += "rac_station_runs ka9q-web.service; echo rc=$?\n"
+        body += "rac_station_runs station-web.service; echo rc=$?\n"
         r = sh(body, tmp_path)
         assert f"rc={rc}" in r.stdout, (answer, r.stdout + r.stderr)
 
