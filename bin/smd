@@ -7093,6 +7093,9 @@ _PRELOAD_MODULES = {
               'sigmond.catalog_prune',
               # [[systemd.moves]], run after the checkouts moved (_align_unit_moves)
               'sigmond.unit_moves',
+              # ka9q-web's migration reads each page's installed port
+              # (_ka9q_web_installed_ports -> viewers.installed_port)
+              'sigmond.viewers',
               'sigmond.topology', 'sigmond.instance',
               'sigmond.uploader_manifest', 'sigmond.environment',
               'sigmond.environment_kinds', 'sigmond.discovery',
