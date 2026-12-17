@@ -708,7 +708,9 @@ def _quiet_live_stages():
         # Links into /usr/local/sbin and writes radiod's drop-ins in /etc;
         # tests/test_rx888_wait_delivery.py drives it on a tmp tree.
         _align_radiod_dropins=lambda *a, **k: [],
-        _native_rebuilds_due=_native_due_off_host)
+        _native_rebuilds_due=_native_due_off_host,
+        # ka9q-web's 2.91 migration check reads topology and systemctl.
+        _station_enables_ka9q_web=lambda: False)
 
 
 def _no_real_record_live():

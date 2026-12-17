@@ -198,6 +198,8 @@ class _Rig(unittest.TestCase):
                 mock.patch("sigmond.align.fetch_release", return_value=rel),
                 mock.patch("sigmond.align_apply.alignment_summary", return_value=None),
                 mock.patch("sigmond.catalog.load_catalog", return_value={}),
+                # ka9q-web's migration check reads topology and systemctl.
+                mock.patch.object(smd, "_station_enables_ka9q_web", return_value=False),
                 *[mock.patch.object(smd, k, v) for k, v in self._builders().items()],
                 *extra,
             ]:
@@ -669,6 +671,118 @@ class Ka9qWebSocketActivatedTests(_Rig):
         self.assertFalse(step.built)
         self.assertIn("rebuild failed", step.detail)
         self.assertEqual([m[0] for m in marked], ["ka9q-web"], out)
+
+
+
+class Ka9qWebMigrationRetryTests(_Rig):
+    """Fix round 1 / I1: `_build_ka9q_web` writes its build record before
+    the migration runs, so a failed migration left a binary that reads
+    current and no rebuild ever retried it (the legacy unit's -p 8081
+    serves no page).  align --apply now migrates whenever it is due,
+    independent of staleness, and clears the marker on success."""
+
+    def setUp(self):
+        super().setUp()
+        self._record("ka9q-radio", self.new["ka9q-radio"])
+        self._record("ka9q-web", self.new["ka9q-web"])     # build is current
+        self.legacy = True
+        self.markers = []
+        self.cleared, self.marked = [], []
+
+    def _station(self, enabled=True):
+        return dict(
+            _station_enables_ka9q_web=lambda: enabled,
+            _native_failed_markers=lambda: list(self.markers),
+            _clear_native_build_failed=lambda b: self.cleared.append(b),
+            _mark_native_build_failed=lambda b, why: self.marked.append((b, why)))
+
+    def _run(self, **kw):
+        with mock.patch("sigmond.component_state.ka9q_web_not_migrated",
+                        side_effect=lambda *a, **k: self.legacy):
+            return self._apply(**self._station(**kw))
+
+    def test_align_retries_migration_when_build_is_current(self):
+        self.markers = ["ka9q-web"]
+        rc, out, _ = self._run()
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(self.order, ["_ensure_nginx", "_write_ka9q_web_units"], out)
+        self.assertEqual([c for c in self.calls if c[0] == "ka9q-web"], [], out)
+        self.assertIn("ka9q-web", self.cleared)
+        self.assertEqual(self.marked, [])
+        # A marker alone (the legacy unit already gone) is due too.
+        self.order.clear()
+        self.legacy = False
+        rc, out, _ = self._run()
+        self.assertEqual(self.order, ["_ensure_nginx", "_write_ka9q_web_units"], out)
+
+    def test_retry_failure_sets_the_marker_and_exits_1(self):
+        self.migrate_ok["_write_ka9q_web_units"] = False
+        rc, out, _ = self._run()
+        self.assertEqual(rc, 1, out)
+        self.assertEqual([m[0] for m in self.marked], ["ka9q-web"], out)
+        self.assertNotIn("ka9q-web", self.cleared)
+        self.assertIn("ka9q-web migration to 2.91 failed", out)
+
+    def test_align_migrates_unmigrated_station_at_pin(self):
+        rc, out, _ = self._run()
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(self.order, ["_ensure_nginx", "_write_ka9q_web_units"], out)
+        # Not due: migrated and no marker, ka9q-web not enabled here, or
+        # no binary installed.
+        for legacy, enabled, binary in ((False, True, True), (True, False, True),
+                                        (True, True, False)):
+            self.order.clear()
+            self.legacy = legacy
+            if not binary:
+                self.web_bin.unlink()
+            rc, out, _ = self._run(enabled=enabled)
+            self.assertEqual(self.order, [], (legacy, enabled, binary, out))
+
+    def test_align_dry_run_says_migration_due(self):
+        with mock.patch("sigmond.component_state.ka9q_web_not_migrated",
+                        return_value=True):
+            rc, out = self._dry_run(extra=[
+                mock.patch.object(smd, "_native_failed_markers", return_value=[]),
+                mock.patch.object(smd, "_station_enables_ka9q_web", return_value=True)])
+        self.assertIn("ka9q-web: migration to 2.91 due", out)
+        self.assertEqual(rc, 1, out)
+        self.assertEqual(self.order, [], out)           # the dry run migrates nothing
+
+    def test_no_double_migration_in_one_run(self):
+        self._record("ka9q-web", self.old["ka9q-web"])
+        _git("checkout", "-q", "--detach", self.old["ka9q-web"], cwd=self.base / "ka9q-web")
+        rc, out, _ = self._run()                        # legacy still reads enabled
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(self.order, ["_build_ka9q_web", "_ensure_nginx",
+                                      "_write_ka9q_web_units"], out)
+        # ...nor after a rebuild whose migration failed in this run.
+        self.order.clear()
+        self.migrate_ok["_ensure_nginx"] = False
+        self._record("ka9q-web", self.old["ka9q-web"])
+        rc, out, _ = self._run()
+        self.assertEqual(self.order, ["_build_ka9q_web", "_ensure_nginx"], out)
+        self.assertEqual(rc, 1, out)
+
+
+class Ka9qWebMarkerDoctorTests(unittest.TestCase):
+    """Fix round 1 / I2: `smd admin native-build` has no ka9q-web builder,
+    so the ka9q-web marker sends the operator to align instead."""
+
+    def test_doctor_ka9q_web_marker_points_at_align(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            d = Path(tmp) / "native-build-failed"
+            d.mkdir()
+            for name in ("ka9q-web", "ubersdr-decoders"):
+                (d / name).write_text(f'component = "{name}"\nreason = "x"\n'
+                                      f'at = "2026-12-17T00:00:00Z"\n')
+            with mock.patch.object(smd, "_NATIVE_BUILD_FAILED", d):
+                found = {f.component: f.detail
+                         for f in smd._native_build_failed_findings()}
+        self.assertIn("re-run `smd align --apply` (or `smd install ka9q-web`)",
+                      found["ka9q-web"])
+        self.assertNotIn("native-build", found["ka9q-web"].split("—", 1)[1])
+        self.assertIn("`smd admin native-build --apply` retries it",
+                      found["ubersdr-decoders"])
 
 
 if __name__ == "__main__":
