@@ -1194,6 +1194,10 @@ class TestRuleKa9qWebTarget(unittest.TestCase):
     is deterministic regardless of host state.
     """
 
+    def setUp(self):
+        # Default: an empty env dir, so host state never leaks in.
+        self._env_dir({})
+
     def _redirect_unit(self, contents: str | None) -> None:
         original = harmonize.KA9Q_WEB_UNIT_PATH
         d = Path(tempfile.mkdtemp())
@@ -1209,6 +1213,54 @@ class TestRuleKa9qWebTarget(unittest.TestCase):
             "AC0G-B4-status.local": Radiod(id="AC0G-B4-status.local",
                                            host="localhost"),
         })
+
+    def _env_dir(self, files: dict) -> Path:
+        original = harmonize.KA9Q_WEB_ENV_DIR
+        self.addCleanup(lambda: setattr(
+            harmonize, "KA9Q_WEB_ENV_DIR", original))
+        d = Path(tempfile.mkdtemp())
+        for name, text in files.items():
+            (d / name).write_text(text)
+        harmonize.KA9Q_WEB_ENV_DIR = d
+        return d
+
+    def test_harmonize_flags_stale_env_status(self):
+        self._redirect_unit(None)
+        self._env_dir({"AC0G-B4.env":
+                       "KA9Q_WEB_STATUS=old-status.local\nKA9Q_WEB_PORT=8081\n"})
+        coord = Coordination(radiods={
+            "AC0G-B4": Radiod(id="AC0G-B4", host="localhost",
+                              status_dns="AC0G-B4-status.local")})
+        r = rule_ka9q_web_target(_make_view(coord))
+        self.assertEqual(r.severity, "fail")
+        self.assertIn("old-status.local", r.message)
+        self.assertIn("AC0G-B4-status.local", r.message)
+        self.assertIn("smd install ka9q-web", r.message)
+        self.assertNotIn("sed", r.message)
+
+    def test_env_status_matching_coordination_passes(self):
+        self._redirect_unit(None)
+        self._env_dir({"AC0G-B4.env":
+                       "KA9Q_WEB_STATUS=AC0G-B4-status.local\n"})
+        coord = Coordination(radiods={
+            "AC0G-B4": Radiod(id="AC0G-B4", host="localhost",
+                              status_dns="AC0G-B4-status.local")})
+        r = rule_ka9q_web_target(_make_view(coord))
+        self.assertEqual(r.severity, "pass")
+        self.assertNotIn("skipped", r.message)
+
+    def test_harmonize_skips_when_no_env_files(self):
+        self._redirect_unit(None)
+        self._env_dir({})
+        r = rule_ka9q_web_target(_make_view(self._coord()))
+        self.assertEqual(r.severity, "pass")
+        self.assertIn("skipped", r.message)
+
+    def test_legacy_execstart_checked_when_no_env_file_names_status(self):
+        self._redirect_unit(self._unit("stale-status.local"))
+        self._env_dir({})
+        r = rule_ka9q_web_target(_make_view(self._coord()))
+        self.assertEqual(r.severity, "fail")
 
     def _unit(self, target: str) -> str:
         return (
@@ -1228,7 +1280,8 @@ class TestRuleKa9qWebTarget(unittest.TestCase):
         self.assertIn("B4-100-rx888mk2-status.local", r.message)
         # Remediation names the correct radiod and is copy-paste-able.
         self.assertIn("-m AC0G-B4-status.local", r.message)
-        self.assertIn("systemctl restart ka9q-web", r.message)
+        self.assertIn("smd install ka9q-web", r.message)
+        self.assertNotIn("sed", r.message)
         self.assertEqual(r.affected, ["ka9q-web"])
 
     def test_skipped_when_unit_absent(self):
