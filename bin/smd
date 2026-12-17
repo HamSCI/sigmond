@@ -9376,7 +9376,9 @@ def _ka9q_web_migrate() -> bool:
     whose -p 8081 is a debug listener that serves no page.  False when
     either step fails, which the caller reports as a failed build."""
     _KA9Q_WEB_WRITER['down'] = None       # nginx failing: the writer never ran
-    return bool(_ensure_nginx()) and bool(_write_ka9q_web_units())
+    if not _ensure_nginx():
+        return False
+    return _write_ka9q_web_units()    # True, False or KA9Q_WEB_NO_TARGETS
 
 
 def _station_enables_ka9q_web() -> bool:
@@ -9464,7 +9466,13 @@ def _align_ka9q_web_migration(steps, *, no_restart: bool = False) -> bool:
         print(f'  {_KA9Q_WEB_WAITS_291}')
         return True
     print(f'  ka9q-web: migration to 2.91 due ({why}) ...')
-    if _ka9q_web_migrate():
+    got = _ka9q_web_migrate()
+    if got is KA9Q_WEB_NO_TARGETS:
+        # Not configured yet: neither failed nor done, marker untouched.
+        print('  ka9q-web: no radiod in coordination yet - pages not installed '
+              '(not a failure)')
+        return True
+    if got:
         _clear_native_build_failed('ka9q-web')
         print('  ka9q-web: migrated to 2.91 (nginx and sockets)')
         return True
@@ -16799,7 +16807,10 @@ def _install_ka9q_web_native(catalog, *, force: bool = False,
     if not _ensure_nginx():
         _err('ka9q-web: nginx is required to serve the viewer page')
         return False
-    if not _write_ka9q_web_units():
+    got = _write_ka9q_web_units()
+    if got is KA9Q_WEB_NO_TARGETS:
+        return True             # not configured yet: the writer warned
+    if not got:
         # The page is the product now (retest c): the install fails.
         _err(f'ka9q-web: binary installed but its pages are not (see above); '
              f'{_ka9q_web_writer_note()}')
@@ -17244,21 +17255,42 @@ def _ka9q_web_retire(rid: str, env_dir: Path, ch: _Ka9qWebChange) -> None:
 
 
 # What the last failed _write_ka9q_web_units left serving, for its callers'
-# one message (_ka9q_web_writer_note): True = no page serves (the resident
-# units, which cannot serve the 2.91 page, are back); False = the previous
-# 2.91 pages are back and work; None = not known (it failed before
-# touching anything live, or a step before the writer failed).
+# one message (_ka9q_web_writer_note): 'down' = no page serves (the resident
+# units, which cannot serve the 2.91 page, are back); 'back' = the previous
+# 2.91 pages are back and work; 'fresh' = no page was installed before;
+# None = not known (it failed before touching anything live, or a step
+# before the writer failed).
 _KA9Q_WEB_WRITER = {'down': None}
+
+
+class _Ka9qWebNoTargets:
+    """The writer's third outcome: no radiod in coordination yet, so no
+    page to write.  Not configured is no failure: truthy, so `smd install
+    ka9q-web` before `configure radiod` (bring-up's Stage 1) succeeds with
+    the writer's warning, and nothing marks a failed build.  Callers that
+    would claim a migration check for it by identity."""
+
+    def __bool__(self):
+        return True
+
+    def __repr__(self):
+        return 'KA9Q_WEB_NO_TARGETS'
+
+
+KA9Q_WEB_NO_TARGETS = _Ka9qWebNoTargets()
 
 
 def _ka9q_web_writer_note() -> str:
     """The one line install, align, update and the rename hook print after
     a failed writer: DOWN only when no previous page serves."""
     down = _KA9Q_WEB_WRITER.get('down')
-    if down:
+    if down == 'down':
         return _KA9Q_WEB_DOWN
-    if down is False:
+    if down == 'back':
         return 'the previous pages are back'
+    if down == 'fresh':
+        return ('no page was installed before; fix the cause and re-run '
+                'smd install ka9q-web')
     return 're-run `smd align --apply` (or `smd install ka9q-web`)'
 
 
@@ -17293,7 +17325,7 @@ def _write_ka9q_web_units(*, http_get=None, carry=None) -> bool:
         _warn('ka9q-web: no radiod status stream in coordination — pages '
               'not installed.  Configure radiod, then re-run: '
               'smd install ka9q-web')
-        return False
+        return KA9Q_WEB_NO_TARGETS
     env_dir, site = Path(kw.ENV_DIR), Path(kw.SITE_PATH)
     site_link = Path(kw.SITE_LINK)
     pages, sockets, files = [], [], {}
@@ -17349,7 +17381,12 @@ def _write_ka9q_web_units(*, http_get=None, carry=None) -> bool:
     # page through them (final review I2): a failure with them back leaves
     # no page.  On a station already on sockets the previous pages come back
     # and work.  The callers say which (_ka9q_web_writer_note).
-    down = bool(live)
+    if live:
+        down = 'down'
+    elif any(was_up.values()):
+        down = 'back'
+    else:
+        down = 'fresh'          # no resident unit, no socket up before
     if rc != 0:
         _KA9Q_WEB_WRITER['down'] = down
         _err('ka9q-web: nginx -t failed; the new site is withdrawn:\n' + why)

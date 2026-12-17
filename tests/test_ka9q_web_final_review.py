@@ -705,3 +705,78 @@ def test_install_fails_when_the_writer_fails(smd, monkeypatch, tmp_path):
     src = open("bin/smd").read()
     i = src.index("if not _install_ka9q_web_native(catalog, force=")
     assert "return 1" in src[i:i + 200]
+
+
+# ------------------------------------------- bring-up order (review of bf38c574)
+#
+# Bring-up's Stage 1 installs ka9q-web before `configure radiod`: no radiod
+# in coordination yet is "not configured", a success with a warning.
+
+def _install_env(smd, monkeypatch, tmp_path):
+    monkeypatch.setattr(smd, "get_entry", lambda n, c: object())
+    monkeypatch.setattr(smd, "_clone_repo", lambda *a, **k: tmp_path)
+    monkeypatch.setattr(smd, "_build_ka9q_web", lambda *a, **k: True)
+    monkeypatch.setattr(smd, "_ka9q_web_291_installed", lambda: True)
+    monkeypatch.setattr(smd, "_ensure_nginx", lambda: True)
+
+
+def test_install_with_no_targets_succeeds_with_warning(smd, monkeypatch, tmp_path,
+                                                       capsys):
+    h = Host(smd, monkeypatch, tmp_path, [])            # no radiod yet
+    _install_env(smd, monkeypatch, tmp_path)
+    assert smd._install_ka9q_web_native({}) is True
+    text = "".join(capsys.readouterr())
+    assert "no radiod status stream in coordination" in text
+    assert "pages are not" not in text
+    assert h.markers == set()
+    assert not [c for c in h.calls if c[0] == "systemctl"]
+    # align's retry: neither failed nor done, no marker either way.
+    marks = []
+    with mock.patch.multiple(
+            smd, _ka9q_web_migration_due=lambda: "x",
+            _ka9q_web_291_installed=lambda: True,
+            _mark_native_build_failed=lambda *a: marks.append(a),
+            _clear_native_build_failed=lambda *a: marks.append(a)):
+        assert smd._align_ka9q_web_migration([]) is True
+    text = "".join(capsys.readouterr())
+    assert "not a failure" in text and "migrated to 2.91" not in text
+    assert marks == []
+    # A rebuild with no radiod yet is a good build, not a failed step.
+    with mock.patch.multiple(smd, _station_enables_ka9q_web=lambda: True), \
+            contextlib.redirect_stdout(io.StringIO()):
+        assert smd._align_native_build("ka9q-web", tmp_path) == 0
+
+
+def test_bringup_stage1_ka9q_web_before_radiod_is_not_a_failure(smd, monkeypatch,
+                                                                 tmp_path):
+    """`smd install --components ka9q-web` exits by _install_ka9q_web_native;
+    with no radiod configured it must exit 0 so bring-up's may_fail=False
+    step passes.  It still exits 1 when targets exist and the writer fails."""
+    Host(smd, monkeypatch, tmp_path, [])
+    _install_env(smd, monkeypatch, tmp_path)
+    src = open("bin/smd").read()
+    i = src.index("if not _install_ka9q_web_native(catalog, force=")
+    assert src[i:i + 200].count("return 1") == 1      # its only failure exit
+    with contextlib.redirect_stdout(io.StringIO()):
+        assert smd._install_ka9q_web_native({}) is True        # -> exit 0
+        monkeypatch.setattr(smd, "_ka9q_web_targets",
+                            lambda **k: [("ka9q-web-a.socket", "a-status.local", 8081)])
+        monkeypatch.setattr(smd, "_write_ka9q_web_units", lambda **k: False)
+        assert smd._install_ka9q_web_native({}) is False       # -> exit 1
+    from sigmond import bringup
+    bsrc = open(bringup.__file__).read()
+    assert "may_fail=True" not in bsrc[bsrc.index("# --- Stage 1"):
+                                       bsrc.index("checkpoint(STAGE1, 'radiod installed'")]
+
+
+def test_fresh_install_rollback_says_no_page_before(smd, monkeypatch, tmp_path,
+                                                    capsys):
+    A = [("ka9q-web-a.socket", "a-status.local", 8081)]
+    Host(smd, monkeypatch, tmp_path, A)                 # nothing installed before
+    monkeypatch.setattr(smd, "_page_ok", lambda port: False)
+    _install_env(smd, monkeypatch, tmp_path)
+    assert smd._install_ka9q_web_native({}) is False
+    text = "".join(capsys.readouterr())
+    assert ("no page was installed before; fix the cause and re-run "
+            "smd install ka9q-web") in text, text
+    assert "previous pages are back" not in text and "DOWN" not in text

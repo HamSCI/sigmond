@@ -306,7 +306,9 @@ def test_rerun_with_a_stopped_socket_starts_it(smd_mod, monkeypatch, tmp_path):
 
 def test_no_targets_writes_nothing(smd_mod, monkeypatch, tmp_path):
     h = Host(smd_mod, monkeypatch, tmp_path, [])
-    assert smd_mod._write_ka9q_web_units(http_get=_ok) is False
+    # Not configured yet is its own outcome, not a failure (bring-up's
+    # Stage 1 installs ka9q-web before `configure radiod`).
+    assert smd_mod._write_ka9q_web_units(http_get=_ok) is smd_mod.KA9Q_WEB_NO_TARGETS
     assert h.calls == []
     assert not h.site.exists()
 
