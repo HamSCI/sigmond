@@ -16722,23 +16722,6 @@ def _install_ka9q_web_native(catalog, *, force: bool = False,
     return True
 
 
-def _ka9q_web_port(index: int, reserved: frozenset) -> int:
-    """Port for the index-th local radiod's ka9q-web.
-
-    Index 0 is always 8081 (the RAC web proxy's localPort), whatever
-    ``reserved`` holds.  Each further radiod takes the next port counting up
-    from 8082 that no other viewer owns.
-    """
-    if index <= 0:
-        return 8081
-    port = 8081
-    for _ in range(index):
-        port += 1
-        while port in reserved:
-            port += 1
-    return port
-
-
 def _ka9q_web_local_radiods() -> list:
     """Every radiod coordination.toml declares, local or remote ([] when
     unreadable).  The decoder host serves the web page for each radiod it
@@ -16753,14 +16736,57 @@ def _ka9q_web_local_radiods() -> list:
         return []
 
 
-def _ka9q_web_targets_for(radiods: list) -> list:
+def _ka9q_web_order(radiods: list) -> list:
+    """The radiods that get a page, in page order: local ones first, each
+    group by id, so the first LOCAL radiod is first however many remote ones
+    are declared.  A radiod with no status DNS gets no page."""
+    return [r for r in sorted(radiods, key=lambda r: (not getattr(r, 'is_local', True),
+                                                     r.id))
+            if r.effective_status_dns]
+
+
+def _ka9q_web_installed_ports(radiods: list, *, carry=None) -> dict:
+    """{radiod id: the port its page is installed on} for these radiods.
+
+    A page keeps its port (final review C1): KFS-OMNI-SW serves
+    ka9q-web@KFS-SW on 8084 from its env file, where the numbering gives
+    8083, the port of Phil's web-monitor.  Each radiod's port is
+    KA9Q_WEB_PORT in its env file, which the 2.91 sockets and the old
+    ka9q-web@<id>.service instances both read (viewers.installed_port).  On
+    a station not yet migrated, the first radiod with no env file takes the
+    `-p` of the old plain ka9q-web.service, unless another page holds it.
+
+    ``carry`` ({new id: old id}) is a rename: the renamed radiod reads the
+    old id's env file, so its page stays on its port.  Reads files only."""
+    from sigmond import viewers
+    from sigmond.ka9q_web_units import socket_unit
+    carry = carry or {}
+    out = {}
+    ordered = _ka9q_web_order(radiods)
+    for r in ordered:
+        port = viewers.installed_port(socket_unit(carry.get(r.id, r.id)), None)
+        if port is not None:
+            out[r.id] = port
+    if ordered and ordered[0].id not in out:
+        port = viewers.installed_port('ka9q-web.service', None,
+                                      unit_dir=_SYSTEMD_DIR)
+        if port is not None and port not in out.values():
+            out[ordered[0].id] = port
+    return out
+
+
+def _ka9q_web_targets_for(radiods: list, installed=None) -> list:
     """[(unit_name, status_dns, port)] for these radiods, local or remote; pure.
 
-    Anything with ``.id`` and ``.effective_status_dns`` will do.  Sorted by
-    id: every radiod gets its ``ka9q-web-<id>.socket``; the first is on 8081,
-    each further one on the next free port (see
-    _ka9q_web_targets).  `smd admin radiod rename` calls it on the radiod
-    list as it will be after the rename to show the port map in its plan.
+    Anything with ``.id`` and ``.effective_status_dns`` will do; ``installed``
+    is {radiod id: port} (_ka9q_web_installed_ports).  In page order
+    (_ka9q_web_order) every radiod gets its ``ka9q-web-<id>.socket``.  A
+    radiod with an installed port keeps it.  Only the others are numbered:
+    the first radiod takes 8081 (the RAC web proxy's localPort) when no page
+    holds it, any other the next port up from 8082 that no installed page
+    and no other viewer (gmag-webui's 8082, station-web's 8000) owns.  The
+    one source of every page's port: the writer, the port maps, the rename
+    hook and `smd admin viewers` all read it.
     """
     from sigmond.ka9q_web_units import socket_unit
     try:
@@ -16768,30 +16794,40 @@ def _ka9q_web_targets_for(radiods: list) -> list:
         reserved = frozenset({_gw.PORT, 8000})
     except Exception:
         reserved = frozenset({8082, 8000})
-    # Local radiods first, each group by id: the first LOCAL radiod keeps
-    # 8081 (the RAC proxy's port) however many remote ones are declared.
-    local = sorted(radiods, key=lambda r: (not getattr(r, 'is_local', True), r.id))
+    installed = installed or {}
+    ordered = _ka9q_web_order(radiods)
+    taken = {installed[r.id] for r in ordered if r.id in installed}
     out = []
-    for i, r in enumerate(x for x in local if x.effective_status_dns):
-        out.append((socket_unit(r.id), r.effective_status_dns,
-                    _ka9q_web_port(i, reserved)))
+    for i, r in enumerate(ordered):
+        port = installed.get(r.id)
+        if port is None:
+            if i == 0 and 8081 not in taken:
+                port = 8081
+            else:
+                port = 8082
+                while port in taken or port in reserved:
+                    port += 1
+            taken.add(port)
+        out.append((socket_unit(r.id), r.effective_status_dns, port))
     return out
 
 
-def _ka9q_web_targets() -> list:
+def _ka9q_web_targets(*, carry=None) -> list:
     """[(unit_name, status_dns, port)] — one ka9q-web per radiod in coordination.
 
-    Every radiod gets its own ``ka9q-web-<id>.socket``.  The first local
-    radiod (by id) keeps port 8081, the RAC web proxy's localPort, so a
-    single-radiod station's port is unchanged.  Each further local radiod
-    gets the next free port counting up from 8082, skipping ports other viewers
-    own (gmag-webui's 8082, station-web's 8000), so the second is 8083.
-    AC0G-B1 (2026-09-30) runs two radiods, one per RX888;
-    SIGMOND_RADIOD_STATUS is deliberately unset there (CLIENT-CONTRACT §14.2),
-    so the old single-unit writer installed nothing at all.  With no local
-    radiod declared, fall back to SIGMOND_RADIOD_STATUS as before.
+    Every radiod gets its own ``ka9q-web-<id>.socket`` on the port it is
+    installed on; a new one is numbered (_ka9q_web_targets_for): the first
+    local radiod (by id) on 8081, the RAC web proxy's localPort, each
+    further one on the next free port up from 8082.  AC0G-B1 (2026-09-30)
+    runs two radiods, one per RX888; SIGMOND_RADIOD_STATUS is deliberately
+    unset there (CLIENT-CONTRACT §14.2), so the old single-unit writer
+    installed nothing at all.  With no radiod declared, fall back to
+    SIGMOND_RADIOD_STATUS as before.  ``carry``: see
+    _ka9q_web_installed_ports.
     """
-    out = _ka9q_web_targets_for(_ka9q_web_local_radiods())
+    radiods = _ka9q_web_local_radiods()
+    out = _ka9q_web_targets_for(radiods,
+                                _ka9q_web_installed_ports(radiods, carry=carry))
     if out:
         return out
     try:
@@ -16799,8 +16835,11 @@ def _ka9q_web_targets() -> list:
             if line.startswith('SIGMOND_RADIOD_STATUS='):
                 status = line.partition('=')[2].strip().strip('"\'')
                 if status:
-                    from sigmond.ka9q_web_units import socket_unit
-                    return [(socket_unit('primary'), status, 8081)]
+                    import types as _t
+                    one = [_t.SimpleNamespace(id='primary', is_local=True,
+                                              effective_status_dns=status)]
+                    return _ka9q_web_targets_for(
+                        one, _ka9q_web_installed_ports(one))
     except OSError:
         pass
     return []
@@ -16999,7 +17038,7 @@ def _ka9q_web_retire(rid: str, env_dir: Path, ch: _Ka9qWebChange) -> None:
     _ok(f'ka9q-web: retired the page of radiod {rid} (no longer in coordination)')
 
 
-def _write_ka9q_web_units(*, http_get=_page_ok) -> bool:
+def _write_ka9q_web_units(*, http_get=_page_ok, carry=None) -> bool:
     """Write and start ka9q-web 2.91's pages: per radiod an env file, a
     ``ka9q-web-<id>.socket`` and its ``ka9q-web-<id>@.service`` worker
     template, plus one nginx site with a server per radiod on its port (see
@@ -17018,7 +17057,7 @@ def _write_ka9q_web_units(*, http_get=_page_ok) -> bool:
     but nginx and ka9q-web units.
     """
     import sigmond.ka9q_web_units as kw
-    targets = _ka9q_web_targets()
+    targets = _ka9q_web_targets(carry=carry)
     if not targets:
         _warn('ka9q-web: no radiod status stream in coordination — pages '
               'not installed.  Configure radiod, then re-run: '
@@ -17171,29 +17210,40 @@ def _radiods_renamed(radiods: list, old: str, new: str) -> list:
     return out
 
 
-def _ka9q_web_holder(radiods: list):
-    """The id of the radiod whose page is on port 8081, or None."""
+def _ka9q_web_holder(targets: list):
+    """The id of the radiod whose page is on port 8081 in these targets, or None."""
     from sigmond.ka9q_web_units import radiod_id_of
-    for unit, _status, port in _ka9q_web_targets_for(radiods):
+    for unit, _status, port in targets:
         if port == 8081:
             return radiod_id_of(unit)
     return None
 
 
+def _ka9q_web_rename_carry(old: str, new: str, old_status: str) -> dict:
+    """{new id: old id} for a rename, keyed as _radiods_renamed renames: by
+    id, or by status DNS where bring-up keyed the radiod that way."""
+    from sigmond.radiod_rename import default_status
+    return {new: old, default_status(new): old_status}
+
+
 def _ka9q_web_port_map_for_rename(old: str, new: str):
     """(before lines, after lines) of the ka9q-web port map for a rename,
-    computed in memory; the after map marks a changed 8081 holder (spec
-    §10.2: shown in the plan, not discovered)."""
+    computed in memory from the installed ports, as the rename hook's
+    writer will read them (spec §10.2: shown in the plan, not discovered).
+    Each page keeps its port, the renamed radiod's included; the after map
+    marks a changed 8081 holder."""
     from sigmond.radiod_rename import default_status
     local = _ka9q_web_local_radiods()
-    before = _ka9q_web_targets_for(local)
+    before = _ka9q_web_targets_for(local, _ka9q_web_installed_ports(local))
     if not before:
         return None
+    old_status = _radiod_conf_status(old)
     renamed = _radiods_renamed(local, old, new)
-    after = _ka9q_web_targets_for(renamed)
-    was = _ka9q_web_holder(local)
-    rename = {old: new, _radiod_conf_status(old): default_status(new)}
-    changed = rename.get(was, was) != _ka9q_web_holder(renamed)
+    after = _ka9q_web_targets_for(renamed, _ka9q_web_installed_ports(
+        renamed, carry=_ka9q_web_rename_carry(old, new, old_status)))
+    was = _ka9q_web_holder(before)
+    rename = {old: new, old_status: default_status(new)}
+    changed = rename.get(was, was) != _ka9q_web_holder(after)
     return (_ka9q_web_port_map(before),
             _ka9q_web_port_map(after, holder_changed=changed))
 
@@ -17244,8 +17294,9 @@ def _ka9q_web_rewrite_for_rename(old: str, new: str, *, before: list,
     The dispatch takes, before the handler touches anything, ``before``
     (_ka9q_web_targets()), ``was_active`` (_ka9q_web_pages_up of them:
     socket -> its page was up) and ``old_status`` (radiod@<old>'s status).
-    A page belongs to a radiod, keyed by its status, not to a port: a
-    rename that changes the sort order moves 8081 to another radiod.
+    A page belongs to a radiod, keyed by its status.  Each page keeps the
+    port it is installed on; the renamed radiod's page keeps its own, since
+    the writer reads the old id's env file for the new id (``carry``).
 
     _write_ka9q_web_units is the whole change: it retires
     ka9q-web-<old>.*, writes ka9q-web-<new>.*, daemon-reloads, enables
@@ -17264,7 +17315,8 @@ def _ka9q_web_rewrite_for_rename(old: str, new: str, *, before: list,
     new_status = default_status(new)
     if not _ka9q_web_present():
         return ['ka9q-web: no units installed here; nothing to regenerate']
-    after = _ka9q_web_targets()
+    carry = _ka9q_web_rename_carry(old, new, old_status)
+    after = _ka9q_web_targets(carry=carry)
     if not after:
         return ['ka9q-web: no local radiod in coordination; units left as '
                 'they are']
@@ -17284,7 +17336,7 @@ def _ka9q_web_rewrite_for_rename(old: str, new: str, *, before: list,
              'ka9q-web port map after:',
              *(f'  {x}' for x in _ka9q_web_port_map(after,
                                                     holder_changed=changed))]
-    if not _write_ka9q_web_units():
+    if not _write_ka9q_web_units(carry=carry):
         e = RuntimeError('ka9q-web unit writer failed')
         e.lines = ['ka9q-web: the unit writer failed and put the previous '
                    'pages back (see above)']
@@ -32044,8 +32096,7 @@ def cmd_admin_viewers(args) -> int:
         gmag_installed = compute_state('gmag-webui').installed
     except Exception:
         gmag_installed = False
-    targets = [(u, s, viewers.installed_port(u, p))
-               for u, s, p in _ka9q_web_targets()]
+    targets = _ka9q_web_targets()       # each page on its installed port
     try:
         from sigmond.coordination import load_coordination
         reporters = viewers.reporter_labels(load_coordination())

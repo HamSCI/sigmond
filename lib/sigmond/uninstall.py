@@ -497,6 +497,13 @@ def plan_uninstall(*, keep_config: bool, wipe_data: bool, revert_host: bool,
 
     # ka9q-web 2.91 sockets, workers, env files and nginx site
     plan.web_sockets, plan.web_workers, plan.web_files = _web_footprint()
+    if keep_config:
+        # The env files hold each page's port (final review C1): config,
+        # kept for the reinstall like the rest of /etc/sigmond.
+        plan.web_files = [(label, f) for label, f in plan.web_files
+                          if label != "web-env"]
+        if WEB_ENV_DIR.is_dir():
+            plan.config_dirs.append(WEB_ENV_DIR)
     plan.nginx_remove = NGINX_MARKER.exists()
 
     # sigmond host layer

@@ -48,7 +48,15 @@ class Host:
         for d in (self.systemd, self.sites, self.avail):
             d.mkdir(parents=True, exist_ok=True)
         monkeypatch.setattr(smd, "_run", self.run)
-        monkeypatch.setattr(smd, "_ka9q_web_targets", lambda: list(self.targets))
+        monkeypatch.setattr(smd, "_ka9q_web_targets", lambda **k: list(self.targets))
+        # The native-build-failed marker the writer sets for its commit stage.
+        self.markers = set()
+        monkeypatch.setattr(smd, "_mark_native_build_failed",
+                            lambda b, why: self.markers.add(b))
+        monkeypatch.setattr(smd, "_clear_native_build_failed",
+                            lambda b: self.markers.discard(b))
+        monkeypatch.setattr(smd, "_native_failed_markers",
+                            lambda: sorted(self.markers))
         monkeypatch.setattr(smd, "_SYSTEMD_DIR", self.systemd)
         monkeypatch.setattr(smd, "_KJ6MKI_SITE_LINK", self.sites / "ka9q-web-ws")
         monkeypatch.setattr(kw, "ENV_DIR", str(self.env))

@@ -66,13 +66,9 @@ def test_second_radiod_skips_gmag_webui_port(smd, monkeypatch):
                                       ("ka9q-web-b.socket", "b-status.local", 8083)]
 
 
-def test_first_radiod_always_8081(smd):
-    assert smd._ka9q_web_port(0, frozenset({8081})) == 8081
-
-
 def test_ports_skip_reserved_and_count_up(smd):
-    assert smd._ka9q_web_port(1, frozenset({8082, 8000})) == 8083
-    assert smd._ka9q_web_port(2, frozenset({8082, 8000})) == 8084
+    three = smd._ka9q_web_targets_for([_loc("a"), _loc("b"), _loc("c")])
+    assert [p for _u, _s, p in three] == [8081, 8083, 8084]
 
 
 def test_remote_radiods_get_units_after_the_local_ones(smd, monkeypatch):

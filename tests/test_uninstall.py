@@ -365,6 +365,19 @@ class TestKa9qWebFootprint(unittest.TestCase):
                          ["other.service"])
         self.assertFalse(self.legacy_link.is_symlink())
 
+    def test_keep_config_keeps_the_web_env_dir(self):
+        # The env files hold each page's real port (final review C1): a
+        # reinstall after --keep-config must find them.
+        self._lay_out()
+        plan = uninstall.plan_uninstall(
+            keep_config=True, wipe_data=False, revert_host=False,
+            remove_users=False, remove_source=False)
+        body = "\n".join(render_plan(plan))
+        self.assertIn(f"KEEP {self.env}", body)
+        self.assertEqual(uninstall.execute_uninstall(plan), 0)
+        self.assertTrue((self.env / "kfs-a.env").exists())
+        self.assertFalse(self.site.exists())
+
     def test_uninstall_dry_run_lists_web_files(self):
         self._lay_out(legacy=True)
         self.marker.write_text("")
