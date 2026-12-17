@@ -4,6 +4,7 @@ Description=Service restarts and memory kills, every 5 minutes
 
 [Timer]
 OnBootSec=2min
+OnActiveSec=2min
 OnUnitActiveSec=5min
 
 [Install]

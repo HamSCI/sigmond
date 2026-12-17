@@ -204,12 +204,17 @@ def unit_items(base: Path, enabled: Mapping[str, bool], *,
                is_enabled: Callable[[str], bool],
                service_active: Callable[[str], bool],
                template_instances: Callable[[str], int],
+               service_crashed: Callable[[str], bool] = lambda unit: False,
                dormant=frozenset(),
                left_off: Callable[[str], "set | None"] = lambda name: None,
                retired=None) -> list:
     """``left_off(name)``: the units the component's own service profile
     leaves off (`profile_left_off`), or None when unknown.  An installed
     timer it names raises no "not enabled" fault.
+
+    ``service_crashed``: the main service is down though nobody stopped it
+    (`build_report.systemctl_crashed`).  Its component is in use, so its
+    missing and disabled units still fault.
 
     ``dormant``: components whose local device reads absent (v3.94
     Task 8).  A stopped one raises no "not running" drift: `smd start`
@@ -231,10 +236,14 @@ def unit_items(base: Path, enabled: Mapping[str, bool], *,
                     and not component_running(units, True, service_active)):
                 if name in dormant:
                     continue
+                crashed = service_crashed(svc)
+                state = ("has failed or is still starting" if crashed
+                         else "is not running")
                 out.append(Item("unit", "drift", svc,
-                                f"{name} is enabled but {svc} is not "
-                                "running", f"smd start {name}"))
-                continue
+                                f"{name} is enabled but {svc} {state}",
+                                f"smd start {name}"))
+                if not crashed:
+                    continue
             if (name == KA9Q_WEB and _exists(unit_dir, KA9Q_WEB_LEGACY)
                     and is_enabled(KA9Q_WEB_LEGACY)):
                 # Old shape still resident: its env files are not sockets

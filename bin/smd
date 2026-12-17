@@ -1360,6 +1360,12 @@ _NATIVE_BUILD_DEPS = ['cmake', 'build-essential', 'libssl-dev',
 # still bounded.  Applies to every apt lock, not only dpkg's frontend.
 _APT_LOCK_WAIT = 600
 
+# Seconds to wait before each further try of an `apt-get install` that failed.
+# A mirror that drops one connection fails the whole install, and apt does not
+# try that file again (v3.98's golden VM build, 2026-12-16).  apt keeps what it
+# has already fetched, so a second run costs only the missing files.
+_APT_INSTALL_WAITS = (10, 30)
+
 
 def _apt(*args, **kwargs):
     """Run apt-get, told to WAIT for the dpkg lock rather than die on it.
@@ -1367,8 +1373,17 @@ def _apt(*args, **kwargs):
     Every apt-get invocation in smd goes through here — see _APT_LOCK_WAIT.
     """
     apt = shutil.which('apt-get') or 'apt-get'
-    return _run([apt, '-o', f'DPkg::Lock::Timeout={_APT_LOCK_WAIT}', *args],
-                **kwargs)
+    cmd = [apt, '-o', f'DPkg::Lock::Timeout={_APT_LOCK_WAIT}', *args]
+    r = _run(cmd, **kwargs)
+    if args[:1] != ('install',):
+        return r
+    for wait in _APT_INSTALL_WAITS:
+        if r.returncode == 0:
+            break
+        _warn(f'apt install failed (exit {r.returncode}); trying again in {wait} s')
+        time.sleep(wait)
+        r = _run(cmd, **kwargs)
+    return r
 
 
 def _ensure_native_build_deps(label: str = 'build') -> bool:
@@ -7071,7 +7086,7 @@ _PRELOAD_MODULES = {
                'sigmond.receivers', 'sigmond.bringup', 'sigmond.sources',
                'sigmond.environment', 'sigmond.paths', 'sigmond.safe_write',
                'sigmond.station_role'),
-    'align': ('sigmond.radiod_confs', 'sigmond.align', 'sigmond.sysctl_rmem', 'sigmond.service_events',
+    'align': ('sigmond.unit_load', 'sigmond.radiod_confs', 'sigmond.align', 'sigmond.sysctl_rmem', 'sigmond.service_events',
               # coordination.write_host_identity's grid check
               'sigmond.client_identity',
               # _align_units_started_at's systemd 249 fallback
@@ -9994,7 +10009,8 @@ def _align_enable_declared_units(apply: bool, *, base='/opt/git/sigmond',
     A component qualifies when it has a catalog checkout under `base`,
     topology enables it, the site does not manage it by hand, and it runs
     by the drift rule (`drift.units.component_running`).  A main service
-    an operator stopped (KFS-OMNI stops hf-timestd) gets nothing.  A main
+    that crashed still counts (`build_report.systemctl_crashed`).  One
+    an operator stopped (KFS-OMNI stops hf-timestd) gets one line.  A main
     service whose unit file is missing marks a failed install: the drift
     report faults it, and align's install stages own the repair, so it is
     skipped here too.
@@ -10042,14 +10058,18 @@ def _align_enable_declared_units(apply: bool, *, base='/opt/git/sigmond',
         if not (repo / 'deploy.toml').is_file():
             continue
         units = drift_units.declared_units(base, name)
-        if not drift_units.component_running(units, True,
-                                             drift_report.systemctl_active):
-            continue
         svc = drift_units.main_service(units)
         if svc is not None and not os.path.lexists(_ALIGN_UNIT_DIR / svc):
             continue
         timers = [u for u in units if u.endswith('.timer') and '@.' not in u]
         if not timers:
+            continue
+        # A crashed main service still counts as running: nobody stopped it
+        # (WB6CXC 2026-12-14 lost its timing authority's links to this).
+        if not drift_units.component_running(
+                units, True, lambda u: drift_report.systemctl_active(u)
+                or drift_report.systemctl_crashed(u)):
+            say(f'  {name}: {svc} is stopped, so its declared timers stay as they are')
             continue
         on_off, why = drift_units.profile_units(base, name)
         if on_off is None:
@@ -10184,8 +10204,8 @@ def _align_unit_moves(apply: bool, *, base='/opt/git/sigmond', plan=None,
         if name in local:
             return f'this site manages {name} by hand (locally_managed)'
         svc = drift_units.main_service(drift_units.declared_units(base, name))
-        if svc is not None and svc not in owner_targets and not unit_moves.unit_state(
-                svc, unit_dir=_ALIGN_UNIT_DIR, run=run)[1]:
+        if svc is not None and svc not in owner_targets and not unit_moves.unit_in_use(
+                svc, unit_dir=_ALIGN_UNIT_DIR, run=run):
             return f'{svc} is stopped, so {name} stays as the operator left it'
         if no_restart:
             return '--no-restart; the move waits for an align without --no-restart'
@@ -10660,6 +10680,13 @@ def _align_catalog_prune(apply: bool, *, say=print) -> int:
 _ALIGN_LOCK_WAIT_S = 300
 
 
+def _align_warn_unit_load() -> None:
+    """Print a warning when systemd holds thousands of units (read-only)."""
+    from sigmond import unit_load
+    for line in unit_load.warning_lines():
+        print(f'  {line}')
+
+
 def _align_apply(args) -> int:
     """The `--apply` path for `smd align` (Plan 2a): verify the release,
     classify every component, bring sigmond forward first if it needs it
@@ -10699,6 +10726,7 @@ def _align_apply(args) -> int:
             print(f'smd align --apply — aligning to {align.target_label(rel)} '
                   f'from {rel.manifest_path}')
 
+        _align_warn_unit_load()
         live, dirty, origins, errors = _align_live_state(base)
         catalog = {}
         try:
@@ -11859,6 +11887,7 @@ def cmd_align(args) -> int:
     last = _aa_rec.alignment_summary()
     if last:
         print(f'  last alignment: {last}')
+    _align_warn_unit_load()
     print('  components:')
     catalog = {}
     if not getattr(args, 'no_cost', False):

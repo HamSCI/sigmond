@@ -40,7 +40,7 @@ def test_install_sh_wires_it():
     assert 'ln -sf "$REPO_DIR/scripts/sigmond-integrity"' in text
     assert "/usr/local/sbin/sigmond-integrity" in text
     assert "install -d -m 0755 -o sigmond -g sigmond /var/lib/sigmond/integrity" in text
-    assert "systemctl enable --now sigmond-integrity.timer" in text
+    assert "systemctl enable --now --no-reload sigmond-integrity.timer" in text
 
 
 def test_service_holds_numpy_to_one_thread():

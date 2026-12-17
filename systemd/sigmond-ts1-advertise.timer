@@ -3,6 +3,7 @@ Description=Probe the local TS-1 every 5 minutes and refresh its LAN advertiseme
 
 [Timer]
 OnBootSec=2min
+OnActiveSec=2min
 OnUnitActiveSec=5min
 AccuracySec=30s
 

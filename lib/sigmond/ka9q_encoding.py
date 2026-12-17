@@ -21,21 +21,30 @@ ENCODING_NAMES: dict[int, str] = {
     3: "opus",
     4: "f32",
     5: "ax25",
+    6: "f16",
+    7: "opus-voip",
     8: "f32be",
+    9: "f16be",
+    10: "mulaw",
+    11: "alaw",
 }
 
-# Friendly name (case-insensitive, plus a few common aliases) → numeric.
+# Name (case-insensitive) → numeric: every spelling radiod's own
+# parse_encoding() takes (ka9q-radio src/rtp.c), as ka9q.parse_encoding does.
 # Used to compare what a client config declares against what the live
 # channel reports.
 ENCODING_INTS: dict[str, int] = {
     "s16le": 1,
-    "s16be": 2,
-    "opus":  3,
-    "f32":   4,
-    "f32le": 4,
-    "float": 4,     # wspr-recorder config alias for f32
-    "ax25":  5,
+    "s16be": 2, "s16": 2, "int": 2,
+    "opus": 3,
+    "f32": 4, "f32le": 4, "float": 4,
+    "ax25": 5, "ax.25": 5,
+    "f16": 6, "f16le": 6,
+    "opus-voip": 7,
     "f32be": 8,
+    "f16be": 9,
+    "mulaw": 10, "ulaw": 10, "pcmu": 10,
+    "alaw": 11, "pcma": 11,
 }
 
 

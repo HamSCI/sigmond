@@ -7,7 +7,8 @@ default: it says what differs from the release and changes nothing.
 
 What it never touches, whatever the flags: the host's network (interfaces,
 vmbr1, NAT, netfix/setnet), CPU/IRQ/cache tuning (host-apply, the fence,
-irq-affinity, resctrl, grub, vfio), Proxmox packages (one exception: the
+irq-affinity, resctrl, grub, vfio; one exception: --apply adds the decoder
+memory cap where a host has none), Proxmox packages (one exception: the
 pairing step installs sudo on a host that has none), the hostname, the
 VM's configuration, and the host's ssh key.  Those take a station off the
 air; they stay with a reinstall or an explicit, separate act.
@@ -78,13 +79,14 @@ RAW = "https://raw.githubusercontent.com/HamSCI"
 PROXMOX_FILES = ("pm-heartbeat.py", "pm-heartbeat.service", "pm-heartbeat.timer",
                  "pm-heartbeat-setup.sh", "pm-align.py",
                  "pm-storage.py", "pm-storage.service", "pm-storage.timer",
-                 "pm-memory.py", "pm-memory-boot.service", "pm-firmware.py")
+                 "pm-memory.py", "pm-memory-boot.service", "pm-firmware.py",
+                 "sigmond-host-resctrl.sh")
 # Files a release may predate: a 404 leaves them absent.  pm-storage arrived
 # with the storage ledger (v3.86); pm-heartbeat-setup.sh installs it from
 # its own directory whenever the release carries it.
 OPTIONAL_PROXMOX_FILES = ("pm-align.py", "pm-storage.py", "pm-storage.service",
                           "pm-storage.timer", "pm-memory.py", "pm-memory-boot.service",
-                          "pm-firmware.py")
+                          "pm-firmware.py", "sigmond-host-resctrl.sh")
 # pm-memory (v3.93) reports the BIOS graphics carve-out and the VM's memory
 # against the install rule.  pm-align installs it and prints its one-line
 # finding.  pm-align never changes the VM's configuration itself; from v3.96
@@ -597,7 +599,9 @@ NOT_TOUCHED = (
     "(exact lines; the original is kept as /etc/network/interfaces.pre-vm4relay), "
     "and replaces the five unrestricted DNAT rules with its own chain",
     "tuning: grub, vfio, kernel modules, initramfs, radiod-vm-fence, host IRQ affinity, "
-    "resctrl (CAT), and the VM's CPU-pinning hookscript (/var/lib/vz/snippets/*)",
+    "resctrl (CAT), and the VM's CPU-pinning hookscript (/var/lib/vz/snippets/*).  One "
+    "exception: the decoder memory cap, added live and to the boot line of "
+    "sigmond-host-resctrl.service on a host that has none (nothing restarts)",
     "Proxmox itself and every apt package (one exception: on a host with no sudo, "
     "the pairing step installs sudo, which its one sudoers line needs)",
     "the hostname, /etc/pve, and the VM's own configuration (qm set, of any kind)",
@@ -1870,7 +1874,7 @@ def _hand_off(mine: "Change", root: Path, run, now, argv: list) -> int:
 def _do_apply(changes: list, rel: Release, root: Path, run, now, *, src: Sources, vmid: int,
              heartbeat_opt_in: bool, heartbeat_dest: Optional[str]) -> int:
     """The --apply steps, in order: files, relays, record, push to VM,
-    pairing, heartbeat, then the tunnel launch LAST (it may drop the
+    the decoder memory cap, pairing, heartbeat, then the tunnel launch LAST (it may drop the
     operator's ssh session)."""
     stamp = now.strftime("%Y%m%dT%H%M%SZ")
     backup_dir = _under(root, f"{BACKUP_BASE}/{stamp}")
@@ -1888,11 +1892,13 @@ def _do_apply(changes: list, rel: Release, root: Path, run, now, *, src: Sources
     # Always push, even when nothing above changed and the record already
     # existed -- the VM may have been reinstalled since the last alignment.
     _say(f"  recorded (VM copy: {_apply_record_push(record, vmid, run=run)})")
+    cap_msg, cap_rc = decoder_cap_apply(root, src, vmid, backup_dir, run=run)
+    _say(f"  {cap_msg}")
     pair_rc = _apply_pairing(root, run)
     hb_rc = _apply_heartbeat(root, src, run=run, vmid=vmid, opt_in=heartbeat_opt_in,
                              dest=heartbeat_dest)
     tunnel_rc = _apply_tunnel(root, run)
-    return max(pair_rc, hb_rc, tunnel_rc)
+    return max(cap_rc, pair_rc, hb_rc, tunnel_rc)
 
 
 def _dry_run_tunnel_note(root: Path) -> tuple:
@@ -1929,6 +1935,166 @@ def _pairing_note(root: Path) -> str:
     if not shown:
         return f"pairing: no pairing recorded ({PAIRING_RECORD})"
     return f"pairing ({PAIRING_RECORD}): {shown}"
+
+
+# The decoder memory cap.  A WSPR decode burst competes with radiod's FFT for
+# memory; on an uncapped host the FFT can fall so far behind that the RX888's
+# buffer overwrites itself (AI6VN-1, 2026-12-16: 79 garbled blocks in 16 min,
+# none in 93 min at 8 GB/s).  New installs get the cap from host-apply.sh.
+# This adds it to an older host: a separate resctrl group, made live, plus two
+# words on the boot line.  It never restarts sigmond-host-resctrl.service --
+# that steps the guest's clock by about 2 s.
+RESCTRL = "/sys/fs/resctrl"
+RESCTRL_UNIT = "/etc/systemd/system/sigmond-host-resctrl.service"
+RESCTRL_SCRIPT = "/usr/local/sbin/sigmond-host-resctrl.sh"
+SNIPPETS = "/var/lib/vz/snippets"
+NO_DECODER_CAP = "/etc/sigmond-appliance/no-decoder-cap"   # the operator's "no"
+
+
+class _CapRefused(Exception):
+    """This host's layout is not one the cap can be added to safely."""
+
+
+def _resctrl_write(path: Path, text: str) -> None:
+    path.write_text(text)
+
+
+def _resctrl_rmdir(path: Path) -> None:
+    os.rmdir(path)
+
+
+def _cpus(text: str) -> set:
+    """A kernel CPU list ("0-3,8") as a set."""
+    out = set()
+    for part in text.strip().split(","):
+        if part:
+            first, _, last = part.partition("-")
+            out.update(range(int(first), int(last or first) + 1))
+    return out
+
+
+def _cpu_list(cpus) -> str:
+    return ",".join(str(c) for c in sorted(cpus))
+
+
+def _cap_gbps(root: Path, cpus: set) -> int:
+    """2 GB/s per physical decoder core, never under 8: what both measured CPUs
+    came to (5560U 8, 5825U 12), and host-apply.sh's decoder_cap_default.
+    4 GB/s doubled the decode time on a 5560U (2026-11-06)."""
+    cores = {_under(root, f"/sys/devices/system/cpu/cpu{c}/topology/thread_siblings_list")
+             .read_text().strip() for c in cpus}
+    return max(8, 2 * len(cores))
+
+
+def _decoder_cap(root: Path, src: Sources, vmid: int) -> tuple:
+    """(state, message, todo).  state is "ok" (nothing to do) or "add"; raises
+    _CapRefused on a layout it does not recognise.  Reads only."""
+    r = _under(root, RESCTRL)
+    if _under(root, NO_DECODER_CAP).exists():
+        return "ok", f"off by the operator ({NO_DECODER_CAP})", None
+    info = _under(root, "/proc/cpuinfo")
+    words = set(info.read_text().split()) if info.exists() else set()
+    if "AuthenticAMD" not in words or "mba" not in words:
+        return "ok", "not available (needs an AMD CPU with mba)", None
+    if not (r / "radiod").is_dir():
+        return "ok", "not added: this host has no cache split for radiod", None
+
+    unit = _under(root, RESCTRL_UNIT).read_text()
+    lines = re.findall(r"^ExecStart=.*$", unit, re.M)
+    boot = lines[0].split() if len(lines) == 1 else []
+    if len(boot) not in (4, 6) or boot[0] != f"ExecStart={RESCTRL_SCRIPT}":
+        raise _CapRefused(f"the boot line in {RESCTRL_UNIT} is not one pm-align knows")
+    if (r / "decoders").is_dir():
+        m = re.search(r"MB:0=(\d+)", (r / "decoders/schemata").read_text())
+        if len(boot) != 6 or not m:
+            raise _CapRefused("a decoders group is live but the boot line or its limit is missing")
+        return "ok", f"{int(m.group(1)) / 8:g} GB/s, live and at boot", None
+    if len(boot) == 6:
+        return "ok", f"{boot[5]} GB/s, set for the next host boot", None
+
+    if len(list(_under(root, SNIPPETS).glob("cpu-pin-*.sh"))) != 1:
+        raise _CapRefused("this host does not have exactly one pinned VM")
+    hook = _under(root, f"{SNIPPETS}/cpu-pin-{vmid}.sh").read_text()
+    pins = {k: [int(x) for x in v.split()] for k, v in
+            re.findall(r"^(WORKER_CPUS|RADIOD_CPUS|VCPU_TO_PCPU)=\(([0-9 ]*)\)", hook, re.M)}
+    pcpu = pins["VCPU_TO_PCPU"]
+    decoders = {pcpu[g] for g in pins["WORKER_CPUS"]}
+    radiod = {pcpu[g] for g in pins["RADIOD_CPUS"]}
+    if not decoders or not radiod or decoders & radiod:
+        raise _CapRefused("the pinning gives the decoders no CPUs of their own")
+    if not (radiod == _cpus(boot[1]) == _cpus((r / "radiod/cpus_list").read_text())):
+        raise _CapRefused("the pinning, the boot line and the live cache split name "
+                          "different CPUs for radiod")
+    if not (decoders <= _cpus(boot[2]) and
+            decoders <= _cpus((r / "others/cpus_list").read_text())):
+        raise _CapRefused("the decoders' CPUs are not all in the cache split's other half")
+
+    top = re.search(r"^\s*MB:0=(\d+)\s*$", (r / "schemata").read_text(), re.M)
+    if (r / "info/MB/bandwidth_gran").read_text().strip() != "1" or not top \
+            or int(top.group(1)) <= 100 \
+            or "mba_MBps" in _under(root, "/proc/mounts").read_text():
+        raise _CapRefused("resctrl does not count memory in AMD's 1/8 GB/s here")
+    l3 = re.search(r"^\s*(L3:.*\S)\s*$", (r / "others/schemata").read_text(), re.M)
+    if not l3:
+        raise _CapRefused("the cache split's other half shows no L3 share")
+    script = None
+    if b"DECODER_MB_GBPS" not in _under(root, RESCTRL_SCRIPT).read_bytes():
+        script = src.proxmox.get("sigmond-host-resctrl.sh")
+        if not script or b"DECODER_MB_GBPS" not in script:
+            raise _CapRefused("the host's boot script cannot set a cap, and neither can "
+                              "the release's")
+    gbps = _cap_gbps(root, decoders)
+    return "add", f"{gbps} GB/s on CPUs {_cpu_list(decoders)}", {
+        "gbps": gbps, "decoders": decoders, "l3": l3.group(1), "script": script,
+        "unit": unit.replace(lines[0], f"{lines[0].rstrip()} {_cpu_list(decoders)} {gbps}")}
+
+
+def _decoder_cap_or_refusal(root: Path, src: Sources, vmid: int) -> tuple:
+    try:
+        return _decoder_cap(root, src, vmid)
+    except _CapRefused as exc:
+        return "refused", f"REFUSED — {exc}", None
+    except (OSError, ValueError, KeyError, IndexError) as exc:
+        return "refused", f"REFUSED — cannot read this host's CPU layout: {exc!r}", None
+
+
+def decoder_cap_note(root: Path, src: Sources, vmid: int) -> tuple:
+    """(message, pending) for the dry run."""
+    state, msg, _ = _decoder_cap_or_refusal(root, src, vmid)
+    if state == "add":
+        return f"decoder memory cap: --apply would hold the decoders to {msg}", True
+    return f"decoder memory cap: {msg}", state == "refused"
+
+
+def decoder_cap_apply(root: Path, src: Sources, vmid: int, backup_dir: Path, *, run) -> tuple:
+    """(message, rc).  Live first; the boot line only once the live group holds."""
+    state, msg, todo = _decoder_cap_or_refusal(root, src, vmid)
+    if state != "add":
+        return f"decoder memory cap: {msg}", int(state == "refused")
+    r = _under(root, RESCTRL)
+    group = r / "decoders"
+    others = _cpus((r / "others/cpus_list").read_text())
+    try:
+        group.mkdir()
+        # Limits first, CPUs last: the decoders never run in radiod's cache.
+        _resctrl_write(group / "schemata", todo["l3"] + "\n")
+        _resctrl_write(group / "schemata", f"MB:0={todo['gbps'] * 8}\n")
+        _resctrl_write(group / "cpus_list", _cpu_list(todo["decoders"]) + "\n")
+        files = [HostFile(RESCTRL_UNIT, todo["unit"].encode(), 0o644, "decoder cap")]
+        if todo["script"]:
+            files.insert(0, HostFile(RESCTRL_SCRIPT, todo["script"], 0o755, "decoder cap"))
+        apply_files([Change(f, "changed") for f in files], root, backup_dir)
+    except OSError as exc:
+        detail = f"FAILED — {exc}; the decoders are back as they were"
+        try:
+            if group.exists():
+                _resctrl_rmdir(group)      # its CPUs fall to the default group
+            _resctrl_write(r / "others/cpus_list", _cpu_list(others) + "\n")
+        except OSError as undo:
+            detail = f"FAILED — {exc}; putting the decoders back failed too: {undo} — needs hands"
+        return f"decoder memory cap: {detail}", 1
+    run(["systemctl", "daemon-reload"], capture_output=True, text=True)
+    return f"decoder memory cap: {msg}, live now and at every boot", 0
 
 
 def _brief_note(root: Path, run, tool: str, prefix: str) -> Optional[str]:
@@ -2076,6 +2242,8 @@ def main(argv=None, *, root: Path = Path("/"), urlopen: Callable = urllib.reques
     _say(f"  {vm4_msg}")
     vm6_msg, vm6_pending = _dry_run_vm6proxy_note(root, src)
     _say(f"  {vm6_msg}")
+    cap_msg, cap_pending = decoder_cap_note(root, src, vmid)
+    _say(f"  {cap_msg}")
     if _can_pair(src.wizard):
         if _no_private_link(root):
             _say(f"  pairing: skipped: {NO_PRIVATE_LINK}")
@@ -2083,7 +2251,7 @@ def main(argv=None, *, root: Path = Path("/"), urlopen: Callable = urllib.reques
             _say(f"  pairing: --apply pairs the decoder VM with this host, or re-asserts it ({SETUP} {PAIR_FLAG})")
     _host_notes(root, run)
     _say(f"  summary: {len(pending)} file(s) to refresh; re-run with --apply as root")
-    return 1 if (pending or tunnel_pending or vm4_pending or vm6_pending) else 0
+    return 1 if (pending or tunnel_pending or vm4_pending or vm6_pending or cap_pending) else 0
 
 
 if __name__ == "__main__":

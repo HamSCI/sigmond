@@ -23,6 +23,7 @@ Description=Check for a vanished RX-888 and recover it
 # and the ABSENT_GRACE_S window — not this timer — is what protects a card that
 # is merely slow to enumerate, so checking sooner cannot cycle a healthy card.
 OnBootSec=45s
+OnActiveSec=45s
 OnUnitActiveSec=30s
 AccuracySec=5s
 
