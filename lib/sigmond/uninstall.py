@@ -92,7 +92,7 @@ _PROTECTED_DIRS = frozenset(Path(x) for x in (
 SERVICE_USERS = ("sigmond", "wsprrec", "pskrec", "timestd", "magrec", "radio")
 
 _LIBRARY_NAMES = frozenset({
-    "ka9q-python", "callhash", "hs-uploader", "ft8_lib", "onion",
+    "ka9q-python", "callhash", "hs-uploader", "ft8_lib",
 })
 
 # --- non-contract upstream components: footprint tracked via `make -n install` #

@@ -51,6 +51,16 @@ def test_unknown_checkout_is_drift(tmp_path):
 def test_known_things_give_no_items(tmp_path):
     for d in ("ubersdr", "wsjtx", ".hidden"):
         (tmp_path / "decoders" / d).mkdir(parents=True)
-    for d in ("psk-recorder", "onion", "sigmond"):
+    for d in ("psk-recorder", "sigmond"):
         (tmp_path / "git" / d / ".git").mkdir(parents=True)
     assert _run(tmp_path, [_ref("default")]) == []
+
+
+def test_stale_onion_checkout_is_a_stray(tmp_path):
+    """onion left /opt/git/sigmond with ka9q-web 2.91; a station upgraded
+    from v3.98 still has it, and the operator learns to delete it here."""
+    (tmp_path / "git" / "onion" / ".git").mkdir(parents=True)
+    items = _run(tmp_path)
+    assert [(i.kind, i.severity) for i in items] == [("stray", "drift")]
+    assert items[0].subject.endswith("/onion")
+    assert items[0].fix.startswith("remove ")

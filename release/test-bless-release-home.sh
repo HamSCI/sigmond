@@ -139,10 +139,10 @@ mkscene() {
     (   cd "$S/sig-seed" || exit 1
         ln -s "$REAL_LIB" lib
         mkdir -p bin release docs
-        printf "_ONION_COMMIT = '%s'\n_WSJTX_COMMIT = '%s'\n_UBERSDR_COMMIT = '%s'\n" "$A40" "$B40" "$C40" > bin/smd
+        printf "_WSJTX_COMMIT = '%s'\n_UBERSDR_COMMIT = '%s'\n" "$B40" "$C40" > bin/smd
         {   printf 'version = "%s"\n\n[components]\n' "${SC_LIST_VERSION:-$v}"
             local p n s
-            for p in onion:$A40 wsjtx:$B40 ubersdr_wsprd:$C40 sigmond-proxmox:$PX $OTHER_ROWS; do
+            for p in wsjtx:$B40 ubersdr_wsprd:$C40 sigmond-proxmox:$PX $OTHER_ROWS; do
                 n="${p%%:*}"; s="${p#*:}"
                 [ "${SC_LIST_ROW%%=*}" = "$n" ] && s="${SC_LIST_ROW#*=}"
                 printf '%s = "%s"\n' "$n" "$s"
@@ -188,11 +188,10 @@ mkscene() {
         echo "appliance_tag: $v"
         echo "firstboot_sha256: $fb"
         echo "native_built_capture: ok"
-        echo "native_built_onion: $A40"; echo "native_built_wsjtx: $B40"; echo "native_built_ubersdr_wsprd: $C40"
+        echo "native_built_wsjtx: $B40"; echo "native_built_ubersdr_wsprd: $C40"
         echo "native_provenance_wsjtx: $B40"; echo "native_provenance_ubersdr_wsprd: $C40"
         echo
         echo "components (live):"
-        echo "    onion            ${A40:0:7}"
         echo "    sigmond          ${SIG:0:9}"
         echo "    ubersdr_wsprd    ${C40:0:7}"
         echo "    wsjtx            ${B40:0:9}"

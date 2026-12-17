@@ -7,7 +7,7 @@
 # newest main shipped /etc/sigmond/component-pins.toml, a per-station file that
 # won over sigmond's constants: SIGMA, KFS-MAIN and AC1SN held ubersdr_wsprd at
 # 8719788 that way while sigmond pinned 5eeeb53.  sigmond no longer reads the
-# file, so gate 9 refuses an image whose onion, wsjtx or ubersdr_wsprd checkout,
+# file, so gate 9 refuses an image whose wsjtx or ubersdr_wsprd checkout,
 # or recorded build (native_built_* preamble lines), differs from bin/smd's
 # constants at the manifest's sigmond commit.
 #
@@ -39,7 +39,6 @@ EOF
 chmod +x "$T/bin/gh"
 export PATH="$T/bin:$PATH"
 
-ONION=124c28c8f74fa73ffa2cc5a3b0273633563be366
 WSJTX=ccdfaf3c1c109010d15399674ce278167cfde848
 UBER=5eeeb53576d8d3f9c73de8b8fa9a3d9a39175395
 OLD=8719788cccccccccccccccccccccccccccccccc1
@@ -50,7 +49,6 @@ mkdir -p "$SIG/bin"
 git -C "$SIG" init -q
 cat > "$SIG/bin/smd" <<EOF
 #!/usr/bin/env python3
-_ONION_COMMIT = '$ONION'   # master
 _WSJTX_COMMIT = '$WSJTX'   # v3.0.2 GA
 _UBERSDR_COMMIT = '$UBER'   # madpsy main
 EOF
@@ -73,7 +71,6 @@ scene() { # scene <ubersdr row> <preamble lines> [sigmond row] [row to omit]
         echo
         echo "components (live):"
         {   echo "    callhash         adc9d9d"
-            echo "    onion            ${ONION:0:7}"
             echo "    sigmond          ${3:-$SIGSHA}"
             echo "    ubersdr_wsprd    $1"
             echo "    wsjtx            ${WSJTX:0:9}"
@@ -88,13 +85,13 @@ scene() { # scene <ubersdr row> <preamble lines> [sigmond row] [row to omit]
 }
 
 PROV="native_provenance_wsjtx: $WSJTX\nnative_provenance_ubersdr_wsprd: $UBER\n"
-BUILT_ONLY="native_built_onion: $ONION\nnative_built_wsjtx: $WSJTX\nnative_built_ubersdr_wsprd: $UBER\n"
+BUILT_ONLY="native_built_wsjtx: $WSJTX\nnative_built_ubersdr_wsprd: $UBER\n"
 BUILT="native_built_capture: ok\n$BUILT_ONLY$PROV"
 
 echo "scene 1: checkouts and builds at sigmond's pins"
 scene "${UBER:0:7}" "$BUILT"
 has "gate 9 passes" "$ROW" "PASS"
-has "it counts the build records and provenance" "$ROW" "3 build record(s) and 2 decoder provenance(s) match sigmond $SIGSHA"
+has "it counts the build records and provenance" "$ROW" "2 build record(s) and 2 decoder provenance(s) match sigmond $SIGSHA"
 
 echo "scene 2: the image's ubersdr_wsprd checkout trails the pin (SIGMA, 11-20)"
 scene "${OLD:0:7}" "$BUILT"
@@ -104,13 +101,13 @@ has "it says how to fix it" "$ROW" "write the commits into bin/smd's constants i
 has "the bless is blocked" "$OUT" "BLOCKED"
 
 echo "scene 3: the checkout sits at the pin, the build came from elsewhere"
-scene "${UBER:0:7}" "native_built_capture: ok\nnative_built_onion: $ONION\nnative_built_wsjtx: $WSJTX\nnative_built_ubersdr_wsprd: $OLD\n$PROV"
+scene "${UBER:0:7}" "native_built_capture: ok\nnative_built_wsjtx: $WSJTX\nnative_built_ubersdr_wsprd: $OLD\n$PROV"
 has "gate 9 fails" "$ROW" "FAIL"
 has "it names the built commit" "$ROW" "ubersdr_wsprd built from 8719788cc, pin 5eeeb5357"
 
 echo "scene 4: a newest-main candidate whose commits never reached sigmond"
-scene "${UBER:0:7}" "native_built_capture: ok\nnative_built_onion: 9999999000000000000000000000000000000000\nnative_built_wsjtx: $WSJTX\nnative_built_ubersdr_wsprd: $UBER\n$PROV"
-has "gate 9 fails on onion" "$ROW" "onion built from 999999900, pin 124c28c8f"
+scene "${UBER:0:7}" "native_built_capture: ok\nnative_built_wsjtx: 9999999000000000000000000000000000000000\nnative_built_ubersdr_wsprd: $UBER\n$PROV"
+has "gate 9 fails on wsjtx" "$ROW" "wsjtx built from 999999900, pin ccdfaf3c1"
 
 echo "scene 5: a manifest from before the build-record capture (no marker, no lines)"
 scene "${UBER:0:7}" ""
@@ -128,9 +125,9 @@ has "gate 9 fails" "$ROW" "FAIL"
 has "it names the failed capture" "$ROW" "the build-record capture failed"
 
 echo "scene 8: only some build records (no marker)"
-scene "${UBER:0:7}" "native_built_onion: $ONION\nnative_built_ubersdr_wsprd: $UBER\n"
+scene "${UBER:0:7}" "native_built_ubersdr_wsprd: $UBER\n"
 has "gate 9 fails" "$ROW" "FAIL"
-has "it counts the lines" "$ROW" "only 2 of 3 native_built_ lines"
+has "it counts the lines" "$ROW" "only 1 of 2 native_built_ lines"
 
 echo "scene 9: a native checkout row is missing"
 scene "${UBER:0:7}" "$BUILT" "" wsjtx

@@ -61,7 +61,7 @@ def test_station_pin_file_never_wins(pin_file, tmp_path):
     assert smd._native_pin("ubersdr_wsprd") == smd._UBERSDR_COMMIT
     assert smd._UBERSDR_COMMIT.startswith("668cfd2")
     assert smd._native_build_pins() == {
-        "onion": smd._ONION_COMMIT, "wsjtx": smd._WSJTX_COMMIT,
+        "wsjtx": smd._WSJTX_COMMIT,
         "ubersdr_wsprd": smd._UBERSDR_COMMIT}
     assert smd._expected_build_pins()["ubersdr-decoders"] == {
         "ubersdr_wsprd": smd._UBERSDR_COMMIT}
@@ -309,13 +309,6 @@ def test_locally_managed_is_no_catalog_override(tmp_path):
 
 
 # -- fix round 1 -------------------------------------------------------------
-
-def test_onion_pin_is_the_onion_the_v393_image_built():
-    # Ruling 2026-11-20: the blessed v3.93 image built and tested onion
-    # 124c28c; a constant left at de8ea93 would roll SIGMA, KFS-MAIN and
-    # AC1SN back once align retires their pin file.
-    assert smd._ONION_COMMIT == "124c28c8f74fa73ffa2cc5a3b0273633563be366"
-
 
 PROFILE_REPO = REPO_CAT + ('[profile.dasi2]\ndescription = "core"\n'
                            'clients = ["a", "b"]\n')

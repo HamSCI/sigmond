@@ -15,19 +15,19 @@ from dataclasses import dataclass
 from typing import Callable, Optional
 
 from sigmond.align import COMPONENT_NAME_RE, RELEASE_TAG_RE, _preamble
-from sigmond.doctor import _parse_manifest_components, _sha_equal
+from sigmond.doctor import (RETIRED_CHECKOUTS, _parse_manifest_components,
+                            _sha_equal)
 
 ROWS = (
     "callhash", "chirp-recorder", "codar-sounder", "ft8_lib", "gmag-webui", "gpsdo-monitor",
     "hamsci-dsp", "hamsci-physics", "hf-tec", "hf-timestd", "hfdl-recorder",
     "hs-uploader", "igmp-querier", "ka9q-python", "ka9q-radio", "ka9q-web",
-    "mag-recorder", "meteor-scatter", "onion", "psk-recorder",
+    "mag-recorder", "meteor-scatter", "psk-recorder",
     "sigmond-proxmox", "sigmond-rac", "station-web", "superdarn-sounder",
     "ubersdr_wsprd", "wsjtx", "wspr-recorder",
 )
 PROXMOX_ROW = "sigmond-proxmox"
-NATIVE_CONSTANTS = {"onion": "_ONION_COMMIT", "wsjtx": "_WSJTX_COMMIT",
-                    "ubersdr_wsprd": "_UBERSDR_COMMIT"}
+NATIVE_CONSTANTS = {"wsjtx": "_WSJTX_COMMIT", "ubersdr_wsprd": "_UBERSDR_COMMIT"}
 
 HEADER = (
     "# sigmond release list -- written by `smd admin release-list --write`, reviewed, committed.\n"
@@ -66,6 +66,10 @@ def parse_list(text: str) -> ReleaseList:
     comps = data.get("components")
     if not isinstance(comps, dict):
         raise ReleaseListError("release list has no [components] table")
+    for name in [n for n in comps if n in RETIRED_CHECKOUTS]:
+        print(f"info: release list row {name} is retired and ignored",
+              file=sys.stderr)
+        comps = {k: v for k, v in comps.items() if k != name}
     for name, value in comps.items():
         if name == "sigmond":
             raise ReleaseListError("sigmond has no row: the tag names sigmond's own commit")

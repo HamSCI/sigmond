@@ -17,7 +17,7 @@ from sigmond.release_list import (
 REPO = Path(__file__).resolve().parent.parent
 SMD = REPO / "bin" / "smd"
 
-DERIVED = {"onion", "wsjtx", "ubersdr_wsprd", "ka9q-radio", "ft8_lib"}
+DERIVED = {"wsjtx", "ubersdr_wsprd", "ka9q-radio", "ft8_lib"}
 
 
 def sha(i):
@@ -78,7 +78,7 @@ def test_compute_before_the_rename_reads_the_image_repo_by_its_old_name():
 def test_compute_takes_heads_and_owners():
     rl = compute()
     assert rl.components["hf-timestd"] == HEADS[FAKE_URLS["hf-timestd"]]
-    assert rl.components["onion"] == ONION
+    assert "onion" not in rl.components
     assert rl.components["wsjtx"] == WSJTX and rl.components["ubersdr_wsprd"] == UBER
     assert rl.components["ka9q-radio"] == COMPAT
     assert rl.components["ft8_lib"] == FT8

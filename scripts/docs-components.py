@@ -29,7 +29,6 @@ END = "<!-- END components -->"
 DESCRIBED = {
     "ka9q-python": "Python library for ka9q-radio control and monitoring; every RF client receives through it (on PyPI)",
     "ft8_lib": "FT8/FT4 decoder library behind psk-recorder's `decode_ft8`, its low-CPU option (pinned by psk-recorder)",
-    "onion": "HTTP library that ka9q-web links (built natively by sigmond)",
     "ubersdr_wsprd": "UberSDR's `wsprd` and `jt9`: the station's WSPR, FT8/FT4 and MSK144 decoders (built natively, checked against WSJT-X)",
     "wsjtx": "WSJT-X's `wsprd` and `jt9`: the fallback decoders and the parity reference (built natively)",
     "sigmond-proxmox": "Build pipeline for the Proxmox USB image: a Proxmox host with the station in a VM",
@@ -40,7 +39,7 @@ OWNED_ELSEWHERE = {"ft8_lib": "https://github.com/ka9q/ft8_lib"}
 # Components whose source and documentation belong to someone else.  Each
 # also needs a row in COMPONENTS.md's "Upstream components" table
 # (tests/test_docs_components.py checks it).
-UPSTREAM = {"ka9q-radio", "ka9q-web", "onion", "ubersdr_wsprd", "wsjtx", "ft8_lib"}
+UPSTREAM = {"ka9q-radio", "ka9q-web", "ubersdr_wsprd", "wsjtx", "ft8_lib"}
 
 # Our components whose repository has no docs/INDEX.md yet (checked against
 # GitHub 2026-11-21).  Every other one of ours links its INDEX.
@@ -67,7 +66,7 @@ def rows() -> list[dict]:
 
     smd = (REPO / "bin" / "smd").read_text()
     native_repo = {name: _repo_url(m.group(1)) for name, const in
-                   (("onion", "_ONION_REPO"), ("wsjtx", "_WSJTX_REPO"),
+                   (("wsjtx", "_WSJTX_REPO"),
                     ("ubersdr_wsprd", "_UBERSDR_REPO"))
                    for m in [re.search(rf"^{const}\s*=\s*'([^']+)'", smd, re.M)] if m}
 

@@ -260,15 +260,15 @@ install_script  = "/opt/git/sigmond/superdarn-sounder/scripts/install.sh"
 [client.ka9q-web]
 kind            = "server"
 description     = "Web interface for ka9q-radio (radiod status UI)"
-repo            = "https://github.com/mijahauan/ka9q-web"   # fork until wa2n-code/ka9q-web#12 (audio data destination) merges
-replaces        = ["https://github.com/wa2n-code/ka9q-web"]  # smd align repoints old clones; flip both back after the merge
+repo            = "https://github.com/wa2n-code/ka9q-webant"   # 2.91 is webant; it contains 6a703a3, so the fork is no longer needed
+replaces        = ["https://github.com/mijahauan/ka9q-web", "https://github.com/wa2n-code/ka9q-web"]  # smd align repoints old clones
 uses            = []
 requires        = ["ka9q-radio"]
 contract        = ""                                  # C project — not contract-conformant
-install_script  = ""                                  # built natively (_build_ka9q_web_with_onion)
+install_script  = ""                                  # built natively (_build_ka9q_web)
 start_priority  = 200
-# Build pulls in davidmoreno/onion; the recipe lives in-tree (bin/smd
-# _build_ka9q_web_with_onion), not in a per-repo install.sh.
+# The recipe lives in-tree (bin/smd _build_ka9q_web; 2.91 needs no libonion),
+# not in a per-repo install.sh.
 
 [client.gpsdo-monitor]
 kind            = "infra"
