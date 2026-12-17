@@ -1324,7 +1324,7 @@ class AlignInstallMissingTests(unittest.TestCase):
 
 class AlignInstallMissingNativeSourceTests(unittest.TestCase):
     """A release pins smd's from-source native dependencies (ubersdr_wsprd,
-    wsjtx, onion) beside the catalog clients, but none of them is a catalog
+    wsjtx) beside the catalog clients, but none of them is a catalog
     component.  On 2026-10-28 AC0G-ND, installed before the UberSDR decoders
     existed, had no ubersdr_wsprd checkout; align sent it to the catalog
     installer, which raised "not in the catalog", and the run stopped before
@@ -1363,14 +1363,6 @@ class AlignInstallMissingNativeSourceTests(unittest.TestCase):
         note, err, m_clone, m_build, _ = self._install("ubersdr_wsprd", built=False)
         self.assertIsNotNone(err)
         self.assertIn("decoder build failed", str(err))
-        m_clone.assert_not_called()
-
-    def test_a_missing_onion_source_names_its_installer(self):
-        note, err, m_clone, m_build, _ = self._install("onion")
-        self.assertIsNotNone(err)
-        self.assertIn("smd install ka9q-web", str(err))
-        self.assertNotIn("not in the catalog", str(err))
-        m_build.assert_not_called()
         m_clone.assert_not_called()
 
 

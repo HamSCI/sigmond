@@ -307,7 +307,7 @@ class SmdChokepointTests(unittest.TestCase):
 
     def test_rebuild_component_builds_nothing_when_locally_managed(self):
         _profile('[components]\nlocally_managed = ["ka9q-web"]\n')
-        with mock.patch.object(smd, '_build_ka9q_web_with_onion', side_effect=_no_git), \
+        with mock.patch.object(smd, '_build_ka9q_web', side_effect=_no_git), \
                 mock.patch.object(smd, '_checkout_short_head', return_value=None), \
                 contextlib.redirect_stdout(io.StringIO()):
             self.assertIsNone(smd._rebuild_component(

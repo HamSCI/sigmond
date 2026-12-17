@@ -149,7 +149,7 @@ class ForcedTagFetch(unittest.TestCase):
 
     def test_native_source_fetches_force_tags(self):
         src = (REPO / "bin" / "smd").read_text()
-        self.assertEqual(src.count("'fetch', '--quiet', '--tags', '--force', 'origin'"), 3)
+        self.assertEqual(src.count("'fetch', '--quiet', '--tags', '--force', 'origin'"), 2)
         self.assertNotIn("_native_git(src, 'fetch', '--quiet', 'origin')", src)
 
 

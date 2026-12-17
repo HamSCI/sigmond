@@ -22,7 +22,7 @@ this file pins one regression test to each.
     It is a RACE — the same log shows ka9q-web building fine minutes earlier,
     which is why this survived every lab install.
 
-2.  `_build_ka9q_web_with_onion` installed build deps BEFORE checking whether
+2.  `_build_ka9q_web` installed build deps BEFORE checking whether
     a compile was needed.  The binary was already built and current (it ships
     in the golden image), so that apt run bought nothing — yet its failure
     propagated all the way out and `_write_ka9q_web_unit` never ran.
@@ -189,7 +189,7 @@ class Ka9qWebSkipsUnneededBuildTests(unittest.TestCase):
             for p in patches:
                 p.start()
             try:
-                ok = smd._build_ka9q_web_with_onion(self.src)
+                ok = smd._build_ka9q_web(self.src)
             finally:
                 for p in reversed(patches):
                     p.stop()
@@ -218,20 +218,18 @@ class Ka9qWebSkipsUnneededBuildTests(unittest.TestCase):
             ran.append([str(c) for c in cmd])
             return _OK
 
-        with mock.patch.object(smd, "_run", side_effect=fake_run), \
-             mock.patch.object(smd, "_build_onion", return_value=True), \
-             mock.patch.object(smd, "_ONION_SRC", self._tmp / "onion-src"):
+        with mock.patch.object(smd, "_run", side_effect=fake_run):
             for p in patches:
                 p.start()
             try:
-                (self._tmp / "onion-src").mkdir()
-                ok = smd._build_ka9q_web_with_onion(self.src)
+                ok = smd._build_ka9q_web(self.src)
             finally:
                 for p in reversed(patches):
                     p.stop()
 
         self.assertTrue(ok)
-        self.assertIn("radiod-deps", self.dep_calls)
+        self.assertIn("native:ka9q-web", self.dep_calls)
+        self.assertNotIn("radiod-deps", self.dep_calls)   # 2.91 needs no radiod tree
         self.assertTrue(
             any(argv[:1] == ["make"] for argv in ran),
             f"a stale binary was not rebuilt: {ran}")
@@ -246,20 +244,18 @@ class Ka9qWebSkipsUnneededBuildTests(unittest.TestCase):
             ran.append([str(c) for c in cmd])
             return _OK
 
-        with mock.patch.object(smd, "_run", side_effect=fake_run), \
-             mock.patch.object(smd, "_build_onion", return_value=True), \
-             mock.patch.object(smd, "_ONION_SRC", self._tmp / "onion-src"):
+        with mock.patch.object(smd, "_run", side_effect=fake_run):
             for p in patches:
                 p.start()
             try:
-                (self._tmp / "onion-src").mkdir()
-                ok = smd._build_ka9q_web_with_onion(self.src)
+                ok = smd._build_ka9q_web(self.src)
             finally:
                 for p in reversed(patches):
                     p.stop()
 
         self.assertTrue(ok)
-        self.assertIn("radiod-deps", self.dep_calls)
+        self.assertIn("native:ka9q-web", self.dep_calls)
+        self.assertNotIn("radiod-deps", self.dep_calls)   # 2.91 needs no radiod tree
         self.assertTrue(any(argv[:1] == ["make"] for argv in ran))
 
 

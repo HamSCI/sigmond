@@ -6,7 +6,7 @@ ubersdr_wsprd at 529ec5d, then rolled sigmond forward to a pin of 8719788.
 `smd update --apply` left the checkout and the decoders at 529ec5d: the
 planner said "the next build returns it", and nothing in the update ran
 that build.  The same run refused to fetch four native checkouts (ft8_lib,
-onion, ubersdr_wsprd, wsjtx) because they were root-owned: `smd install`
+ubersdr_wsprd, wsjtx) because they were root-owned: `smd install`
 elevates itself, so each builder's `git clone` ran as root.
 
 `smd admin native-build` is the step that returns a source to its pin: the
@@ -272,16 +272,16 @@ class NativeBuildVerbTests(_SourceRig):
     # -- one marker per builder (re-review of 68c0ce8) ----------------------
 
     def test_another_builders_success_leaves_the_ubersdr_failure(self):
-        """ubersdr fails, ka9q-web then succeeds: the ubersdr finding
+        """ubersdr fails, wsjtx then succeeds: the ubersdr finding
         stays."""
         self._pin(self.new)
         self.build.return_value = False
         self._verb(apply=True)
         with mock.patch.object(smd, "_native_rebuilds_due", return_value=[
-                ("onion", "ka9q-web", "a" * 40, "b" * 40)]), \
-                mock.patch.object(smd, "_build_ka9q_web_with_onion",
+                ("wsjtx", "wsjtx-decoders", "a" * 40, "b" * 40)]), \
+                mock.patch.object(smd, "_build_wsjtx_decoders",
                                   return_value=True):
-            rc, text = self._verb("ka9q-web", apply=True)
+            rc, text = self._verb("wsjtx-decoders", apply=True)
         self.assertEqual(rc, 0, text)
         self.assertEqual([f.component for f in
                           smd._native_build_failed_findings()],
@@ -479,36 +479,11 @@ class NativeBuildVerbTests(_SourceRig):
         self.assertEqual(len(found), 1)
         self.assertIn("not a regular file", found[0].detail)
 
-    def test_a_ka9q_web_build_says_to_restart_the_viewer(self):
-        with mock.patch.object(smd, "_ONION_COMMIT", "f" * 40), \
-                mock.patch.object(smd, "_build_ka9q_web_with_onion",
-                                  return_value=True):
-            onion = self.base / "onion"
-            onion.mkdir()
-            _git("init", "-q", "-b", "master", cwd=onion)
-            (onion / "x").write_text("x\n")
-            _git("add", "-A", cwd=onion)
-            _git("commit", "-qm", "x", cwd=onion)
-            self._pin(self.old)
-            rc, text = self._verb("ka9q-web", apply=True)
-        self.assertEqual(rc, 0, text)
-        self.assertIn("restart ka9q-web", text)
-
     def test_a_named_builder_limits_the_run(self):
         self._pin(self.new)
         rc, text = self._verb("wsjtx-decoders", apply=True)
         self.assertEqual(rc, 0, text)
         self.build.assert_not_called()
-
-    def test_onion_rebuilds_ka9q_web_by_force(self):
-        """ka9q-web's own freshness check compares the ka9q-web binary
-        only; onion off its pin would pass it untouched."""
-        with mock.patch.object(smd, "_build_ka9q_web_with_onion",
-                               return_value=True) as kw:
-            ok = smd._run_native_builder("ka9q-web", self.base)
-        self.assertTrue(ok)
-        kw.assert_called_once_with(self.base / "ka9q-web", force=True)
-
 
 class NativeGitOwnershipTests(unittest.TestCase):
     """The root-owned case.  v3.85's image build ran `smd install`, which
@@ -675,16 +650,6 @@ class BuildersUseTheOwnerAwareGitTests(unittest.TestCase):
                     mock.patch.object(smd, "_WSJTX_SRC", src),
                     mock.patch.object(smd, "_DECODER_DIR", dest),
                     mock.patch.object(smd, "_adopt_legacy_decoders"))
-
-    def test_onion(self):
-        src = self._existing("onion")
-        web = self._existing("ka9q-web")
-        self._drive(lambda: smd._build_ka9q_web_with_onion(web, force=True),
-                    src, "_ONION_COMMIT",
-                    mock.patch.object(smd, "_ONION_SRC", src),
-                    mock.patch.object(smd, "_install_radiod_deps",
-                                      return_value=True))
-
 
 class _StopBuild(Exception):
     pass

@@ -420,13 +420,13 @@ class PinnedComponentTests(_Rig):
 
 
 class _NativePinRig(_Rig):
-    """A checkout sigmond's own native build pins (onion, wsjtx).
+    """A checkout sigmond's own native build pins (wsjtx, ubersdr_wsprd).
 
-    On 2026-10-07 20:02Z upstream onion gained its first commit in four
-    years.  Every station holds onion on branch master AT the pinned
-    commit with no `.pin` file, so `smd update` counted that commit as
-    "behind" and planned `[pull] onion` plus a service restart.  The
-    pull would move the source off the commit libonion was built from.
+    On 2026-10-07 20:02Z upstream gained a commit on a source every station
+    holds on branch master AT the pinned commit with no `.pin` file, so
+    `smd update` counted it as "behind" and planned a `[pull]` plus a
+    service restart.  The pull would move the source off the commit its
+    build came from.
     """
 
     def _head(self, repo=None):
@@ -467,9 +467,9 @@ class _NativePinRig(_Rig):
         return rc, out.getvalue() + err.getvalue()
 
 
-class NativeBuildPinOnionTests(_NativePinRig):
-    COMP = "onion"
-    CONST = "_ONION_COMMIT"
+class NativeBuildPinWsjtxTests(_NativePinRig):
+    COMP = "wsjtx"
+    CONST = "_WSJTX_COMMIT"
 
     def _at_pin(self):
         """HEAD is the pin; upstream sits one commit ahead (setUp)."""
@@ -477,20 +477,20 @@ class NativeBuildPinOnionTests(_NativePinRig):
         self._pin_constant(self.CONST, pin)
         return pin
 
-    def test_onion_at_its_pin_is_not_pulled(self):
+    def test_wsjtx_at_its_pin_is_not_pulled(self):
         """The defect: the one commit upstream gained planned a pull."""
         pin = self._at_pin()
         rc, text = self._run_update()
-        self.assertNotIn("[pull] onion", text)
+        self.assertNotIn("[pull] wsjtx", text)
         self.assertNotIn("commit(s) behind", text)
         self.assertNotIn("[restart]", text)
         self.assertEqual(rc, 0, text)
         self.assertEqual(self._head(), pin)
 
-    def test_onion_at_its_pin_is_held_as_a_pin_refusal(self):
+    def test_wsjtx_at_its_pin_is_held_as_a_pin_refusal(self):
         pin = self._at_pin()
         rc, text = self._run_update()
-        self.assertIn(f"onion: HELD — pinned by sigmond's native build to "
+        self.assertIn(f"wsjtx: HELD — pinned by sigmond's native build to "
                       f"{pin[:8]} (docs/native-binaries.md)", text)
         # A pin hold is the steady state: exit 0, and the sentinel the
         # fleet post-check reads (Controller ruling 4).
@@ -513,10 +513,10 @@ class NativeBuildPinOnionTests(_NativePinRig):
         pin = self._at_pin()
         rc, text = self._run_update(apply=True, unpin=True)
         self.assertEqual(self._head(), pin, text)
-        self.assertNotIn("[pull] onion", text)
+        self.assertNotIn("[pull] wsjtx", text)
         self.assertEqual(rc, 0, text)
         self.assertEqual(
-            sum("onion: stays held under --unpin" in l
+            sum("wsjtx: stays held under --unpin" in l
                 for l in text.splitlines()), 1, text)
         self.assertIn("sigmond's native build pins it", text)
 
@@ -531,28 +531,28 @@ class NativeBuildPinOnionTests(_NativePinRig):
         (self.host / "a.txt").write_text("edited\n")
         rc, text = self._run_update()
         self.assertEqual(rc, 0, text)
-        self.assertIn("onion: HELD — pinned by sigmond's native build", text)
+        self.assertIn("wsjtx: HELD — pinned by sigmond's native build", text)
         self.assertNotIn("modified file", text)
 
     def test_a_shorter_pin_constant_matches_the_full_head(self):
         pin = self._head()
         self._pin_constant(self.CONST, pin[:12])
         rc, text = self._run_update()
-        self.assertIn("onion: HELD — pinned by sigmond's native build to "
+        self.assertIn("wsjtx: HELD — pinned by sigmond's native build to "
                       f"{pin[:8]}", text)
-        self.assertNotIn("[pull] onion", text)
+        self.assertNotIn("[pull] wsjtx", text)
 
-    def test_off_its_pin_onion_plans_its_ka9q_web_build(self):
-        """HEAD differs from the pin: the update plans the ka9q-web build
+    def test_off_its_pin_wsjtx_plans_its_ka9q_web_build(self):
+        """HEAD differs from the pin: the update plans the wsjtx-decoders build
         that returns it, and never pulls it somewhere else (2026-11-09)."""
         head = self._head()
         pin = self._origin_head()            # a commit HEAD is not at
         self._pin_constant(self.CONST, pin)
         step = self._mock_native_step()
         rc, text = self._run_update()
-        self.assertNotIn("[pull] onion", text)
-        self.assertIn("[native-build] ka9q-web", text)
-        self.assertIn(f"rebuild ka9q-web: pin {head[:7]} → {pin[:7]}", text)
+        self.assertNotIn("[pull] wsjtx", text)
+        self.assertIn("[native-build] wsjtx-decoders", text)
+        self.assertIn(f"rebuild wsjtx-decoders: pin {head[:7]} → {pin[:7]}", text)
         self.assertNotIn("cannot compare against upstream", text)
         self.assertEqual(self._head(), head, text)
         self.assertEqual(rc, 0, text)
@@ -568,9 +568,9 @@ class NativeBuildPinOnionTests(_NativePinRig):
 
         self.assertEqual(rc, 0, text)
         self.assertIn("pinclient: HELD — pinned by smd align to", text)
-        self.assertIn("onion: HELD — pinned by sigmond's native build to", text)
+        self.assertIn("wsjtx: HELD — pinned by sigmond's native build to", text)
         self.assertIn("[pull] otherclient", text)
-        self.assertNotIn("[pull] onion", text)
+        self.assertNotIn("[pull] wsjtx", text)
         self.assertNotIn("[pull] pinclient", text)
 
     @needs_real_sudo
@@ -583,8 +583,8 @@ class NativeBuildPinOnionTests(_NativePinRig):
         self.assertEqual(rc, 0, text)
         self.assertFalse((pinned / ".pin").exists(), text)      # released
         self.assertIn("[pull] pinclient", text)
-        self.assertEqual(self._head(), pin, text)               # onion held
-        self.assertIn("onion: stays held under --unpin", text)
+        self.assertEqual(self._head(), pin, text)               # wsjtx held
+        self.assertIn("wsjtx: stays held under --unpin", text)
 
 
 class NativeBuildPinWsjtxTests(_NativePinRig):
@@ -739,22 +739,20 @@ class NativeBuildPinTableTests(unittest.TestCase):
 
     def test_the_table_covers_every_pinned_native_source(self):
         self.assertEqual(smd._native_build_pins(),
-                         {"onion": smd._ONION_COMMIT,
-                          "wsjtx": smd._WSJTX_COMMIT,
+                         {"wsjtx": smd._WSJTX_COMMIT,
                           "ubersdr_wsprd": smd._UBERSDR_COMMIT})
 
     def test_the_table_follows_the_constants(self):
-        with mock.patch.object(smd, "_ONION_COMMIT", "a" * 40), \
-             mock.patch.object(smd, "_WSJTX_COMMIT", "b" * 40), \
+        with mock.patch.object(smd, "_WSJTX_COMMIT", "b" * 40), \
              mock.patch.object(smd, "_UBERSDR_COMMIT", "c" * 40):
             self.assertEqual(smd._native_build_pins(),
-                             {"onion": "a" * 40, "wsjtx": "b" * 40,
+                             {"wsjtx": "b" * 40,
                               "ubersdr_wsprd": "c" * 40})
 
     def test_every_key_names_a_checkout_the_build_clones(self):
         for name in smd._native_build_pins():
             self.assertIn(Path("/opt/git/sigmond") / name,
-                          (smd._ONION_SRC, smd._WSJTX_SRC, smd._UBERSDR_SRC))
+                          (smd._WSJTX_SRC, smd._UBERSDR_SRC))
 
     def test_every_pinned_source_has_a_named_build(self):
         # _NATIVE_BUILD_OF drives the off-pin warning's "re-run X" advice.

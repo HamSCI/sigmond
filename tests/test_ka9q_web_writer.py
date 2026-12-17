@@ -394,3 +394,117 @@ def test_kj6mki_workers_are_stopped(smd_mod, monkeypatch, tmp_path):
     assert smd_mod._write_ka9q_web_units(http_get=_ok) is True
     stop = h.index(["systemctl", "stop", "ka9q-web-ws@*.service"])
     assert h.index(["systemctl", "disable", "--now", "ka9q-web-ws.socket"]) < stop
+
+
+# ── Task 4: build without onion; nginx package ──────────────────────────
+
+class _NginxHost:
+    """_run fake for `_ensure_nginx`: apt-cache policy, apt, file commands."""
+
+    def __init__(self, smd, monkeypatch, root: Path, *, present, light=True,
+                 apt_rc=0):
+        self.calls = []
+        self.apt_rc = apt_rc
+        self.light = light
+        self.present = present
+        self.marker = root / "state" / "nginx-installed-by-smd"
+        self.default = root / "sites-enabled" / "default"
+        self.default.parent.mkdir(parents=True)
+        self.default.write_text("default site\n")
+        monkeypatch.setattr(smd, "_NGINX_MARKER", self.marker)
+        monkeypatch.setattr(smd, "_NGINX_DEFAULT_SITE", self.default)
+        monkeypatch.setattr(smd, "_run", self.run)
+        monkeypatch.setattr(smd.shutil, "which",
+                            lambda name, *a, **k:
+                            (("/usr/sbin/nginx" if self.present else None)
+                             if name == "nginx" else "/usr/bin/" + name))
+
+    def run(self, cmd, **kw):
+        argv = [str(c) for c in cmd]
+        self.calls.append((argv, bool(kw.get("sudo"))))
+        out = ""
+        if argv[:2] == ["apt-cache", "policy"]:
+            out = ("nginx-light:\n  Candidate: 1.26\n" if self.light
+                   else "nginx-light:\n  Candidate: (none)\n")
+        elif "install" in argv and argv[0].endswith("apt-get"):
+            return types.SimpleNamespace(returncode=self.apt_rc, stdout="",
+                                         stderr="e")
+        elif argv[:2] == ["mkdir", "-p"]:
+            Path(argv[2]).mkdir(parents=True, exist_ok=True)
+        elif argv[0] == "touch":
+            Path(argv[1]).touch()
+        elif argv[:2] == ["rm", "-f"]:
+            Path(argv[2]).unlink(missing_ok=True)
+        return types.SimpleNamespace(returncode=0, stdout=out, stderr="")
+
+    def apt_install(self):
+        return [a for a, _ in self.calls
+                if a[0].endswith("apt-get") and "install" in a]
+
+
+def test_ensure_nginx_installs_and_drops_default_site(smd_mod, monkeypatch, tmp_path):
+    h = _NginxHost(smd_mod, monkeypatch, tmp_path, present=False)
+    assert smd_mod._ensure_nginx() is True
+    (argv,) = h.apt_install()
+    assert "nginx-light" in argv and "nginx" not in argv
+    assert any("DPkg::Lock::Timeout" in a for a in argv)
+    assert h.marker.exists()
+    assert not h.default.exists()
+    assert (["systemctl", "enable", "nginx"], True) in h.calls
+
+
+def test_ensure_nginx_falls_back_to_nginx(smd_mod, monkeypatch, tmp_path):
+    h = _NginxHost(smd_mod, monkeypatch, tmp_path, present=False, light=False)
+    assert smd_mod._ensure_nginx() is True
+    (argv,) = h.apt_install()
+    assert "nginx" in argv and "nginx-light" not in argv
+
+
+def test_preinstalled_nginx_keeps_default_site(smd_mod, monkeypatch, tmp_path):
+    h = _NginxHost(smd_mod, monkeypatch, tmp_path, present=True)
+    assert smd_mod._ensure_nginx() is True
+    assert h.apt_install() == []
+    assert h.default.exists()
+    assert not h.marker.exists()
+
+
+def test_ensure_nginx_apt_failure_returns_false(smd_mod, monkeypatch, tmp_path):
+    h = _NginxHost(smd_mod, monkeypatch, tmp_path, present=False, apt_rc=100)
+    assert smd_mod._ensure_nginx() is False
+    assert not h.marker.exists()
+    assert h.default.exists()
+
+
+def test_native_deps_gate_ignores_gnutls_and_gcrypt(smd_mod, monkeypatch):
+    seen = []
+
+    def fake_run(argv, **kw):
+        seen.append(list(argv))
+        return types.SimpleNamespace(returncode=0, stdout="", stderr="")
+    monkeypatch.setattr(smd_mod.subprocess, "run", fake_run)
+    monkeypatch.setattr(smd_mod.shutil, "which", lambda n, *a, **k: "/usr/bin/" + n)
+    assert smd_mod._ensure_native_build_deps() is True
+    pc = [a for a in seen if a[:1] == ["pkg-config"]]
+    assert pc and all(a[-1] == "libbsd" for a in pc)
+    assert "libgnutls28-dev" not in smd_mod._NATIVE_BUILD_DEPS
+    assert "libgcrypt20-dev" not in smd_mod._NATIVE_BUILD_DEPS
+    assert "libssl-dev" in smd_mod._NATIVE_BUILD_DEPS
+
+
+def test_install_native_orders_build_nginx_units(smd_mod, monkeypatch):
+    order = []
+    monkeypatch.setattr(smd_mod, "get_entry", lambda *a, **k: object())
+    monkeypatch.setattr(smd_mod, "_clone_repo", lambda *a, **k: Path("/x"))
+    monkeypatch.setattr(smd_mod, "_build_ka9q_web",
+                        lambda *a, **k: order.append("build") or True)
+    monkeypatch.setattr(smd_mod, "_ensure_nginx",
+                        lambda: order.append("nginx") or True)
+    monkeypatch.setattr(smd_mod, "_write_ka9q_web_units",
+                        lambda: order.append("units") or True)
+    assert smd_mod._install_ka9q_web_native({}) is True
+    assert order == ["build", "nginx", "units"]
+    order.clear()
+    monkeypatch.setattr(smd_mod, "_ensure_nginx",
+                        lambda: order.append("nginx") or False)
+    assert smd_mod._install_ka9q_web_native({}) is False
+    assert order == ["build", "nginx"]

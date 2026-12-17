@@ -8,7 +8,7 @@ ka9q-radio.  align also never built ka9q-web after moving its checkout.
 
 These tests drive the real `cmd_align` (dry run and --apply) over real git
 checkouts in a temp dir.  Only the builders' compile step
-(`_build_ka9q_radio`, `_build_ka9q_web_with_onion`), the live stages
+(`_build_ka9q_radio`, `_build_ka9q_web`), the live stages
 (`_quiet_live_stages`) and the root-only unit install stay stubbed.
 """
 from __future__ import annotations
@@ -131,7 +131,7 @@ class _Rig(unittest.TestCase):
             ok = install("ka9q-web", self.web_bin, src)
             self.calls[-1] = self.calls[-1][:2] + (force,) + self.calls[-1][3:]
             return ok
-        return dict(_build_ka9q_radio=radiod, _build_ka9q_web_with_onion=web)
+        return dict(_build_ka9q_radio=radiod, _build_ka9q_web=web)
 
     # --- drivers ----------------------------------------------------------
 

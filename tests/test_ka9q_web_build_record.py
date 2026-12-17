@@ -65,8 +65,6 @@ class Ka9qWebBuildRecordTests(unittest.TestCase):
         self.manifests = self._tmp / "manifests"
         self.manifests.mkdir()
         self.record = self.manifests / "ka9q-web.toml"
-        self.onion = self._tmp / "onion-src"
-        self.onion.mkdir()
         self.ran: list[list[str]] = []
         self.make_rc = 0
 
@@ -95,16 +93,29 @@ class Ka9qWebBuildRecordTests(unittest.TestCase):
         with mock.patch.object(smd, "_run", side_effect=self._fake_run), \
              mock.patch.object(smd, "_KA9Q_WEB_BIN", self.installed), \
              mock.patch.object(smd, "_BUILD_MANIFEST_DIR", self.manifests), \
-             mock.patch.object(smd, "_ONION_SRC", self.onion), \
-             mock.patch.object(smd, "_build_onion", return_value=True), \
              mock.patch.object(smd, "_ensure_native_build_deps", return_value=True), \
-             mock.patch.object(smd, "_install_radiod_deps", return_value=True), \
+             mock.patch.object(smd, "_install_radiod_deps", create=True,
+                               side_effect=AssertionError("radiod deps")), \
              mock.patch.object(smd, "_native_pin", return_value=""):
-            return smd._build_ka9q_web_with_onion(self.src)
+            return smd._build_ka9q_web(self.src)
 
     def _make_argvs(self):
         return [a for a in self.ran
                 if a[:1] == ["make"] and a[1:2] != ["--version"]]
+
+    def test_build_needs_no_onion_or_radiod_headers(self):
+        self._write_record(self.a)
+        self.assertTrue(self._call())
+        makes = [a[1] for a in self._make_argvs()]
+        self.assertEqual([m for m in makes if not m.startswith("-j")],
+                         ["clean", "install"])
+        self.assertTrue(any(m.startswith("-j") for m in makes))
+        for argv in self.ran:
+            self.assertNotIn("onion", " ".join(argv))
+            self.assertNotEqual(argv[:2], ["git", "clone"])
+        self.assertNotIn("onion", self.record.read_text())
+        self.assertRegex(self.record.read_text(),
+                         r'builder\s*=\s*"_build_ka9q_web"')
 
     def test_no_rebuild_writes_no_record(self):
         self._write_record(self.b)
