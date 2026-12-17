@@ -380,6 +380,22 @@ def _files(top: Path, prune: frozenset = frozenset()):
                 yield p
 
 
+def _writer_owned(p: Path, root: Path) -> bool:
+    """A file `smd install ka9q-web`'s writer regenerates after the rename:
+    its nginx site, its env files, and every ka9q-web-* unit (sockets,
+    workers and their .d drop-ins).  Edited here, the writer would find
+    the old id's units renamed in place and could not retire them."""
+    from . import ka9q_web_units as kw
+    try:
+        rel = '/' + p.relative_to(root).as_posix()
+    except ValueError:
+        return False
+    if rel == kw.SITE_PATH or rel.startswith(kw.ENV_DIR.rstrip('/') + '/'):
+        return True
+    units = '/etc/systemd/system/'
+    return rel.startswith(units + 'ka9q-web-')
+
+
 def _read(p: Path) -> str | None:
     try:
         if p.stat().st_size > _MAX_SCAN_BYTES:
@@ -497,6 +513,8 @@ def plan(old: str, new: str, *, description: str | None = None,
             if p in skip or p in seen:
                 continue
             seen.add(p)
+            if _writer_owned(p, root):
+                continue
             text = _read(p)
             if text is None or not _has_token(text, old, old_status):
                 continue
@@ -513,7 +531,7 @@ def plan(old: str, new: str, *, description: str | None = None,
     prune = frozenset(edit_dirs)
     for top in (root / 'etc', root / 'var/lib/sigmond'):
         for p in _files(top, prune):
-            if p in seen:
+            if p in seen or _writer_owned(p, root):
                 continue
             text = _read(p)
             if text is None or not _has_token(text, old, old_status):

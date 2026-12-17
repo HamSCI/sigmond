@@ -16722,10 +16722,6 @@ def _install_ka9q_web_native(catalog, *, force: bool = False,
     return True
 
 
-_KA9Q_WEB_UNIT = Path('/etc/systemd/system/ka9q-web.service')
-_KA9Q_WEB_TEMPLATE = Path('/etc/systemd/system/ka9q-web@.service')
-
-
 def _ka9q_web_port(index: int, reserved: frozenset) -> int:
     """Port for the index-th local radiod's ka9q-web.
 
@@ -17202,133 +17198,130 @@ def _ka9q_web_port_map_for_rename(old: str, new: str):
             _ka9q_web_port_map(after, holder_changed=changed))
 
 
+def _ka9q_web_present() -> bool:
+    """ka9q-web is installed here in either shape: 2.91's (an env file or a
+    ``ka9q-web-*.socket`` unit file) or the resident one's (the plain or
+    the template unit file)."""
+    import sigmond.ka9q_web_units as kw
+    if any(Path(kw.ENV_DIR).glob('*.env')):
+        return True
+    if any(_SYSTEMD_DIR.glob('ka9q-web-*.socket')):
+        return True
+    return any((_SYSTEMD_DIR / n).exists()
+               for n in ('ka9q-web.service', 'ka9q-web@.service'))
+
+
+def _ka9q_web_pages_up(targets, is_active) -> dict:
+    """{socket unit: its radiod's page is up} for these targets.  Up when
+    the socket is active, or, on a station not yet migrated, the resident
+    unit that served the same page is: ka9q-web.service (or KJ6MKI's
+    ka9q-web-ws.socket) on 8081, ka9q-web@<id>.service elsewhere."""
+    from sigmond.ka9q_web_units import radiod_id_of
+    out = {}
+    for unit, _status, port in targets:
+        names = [unit]
+        if port == 8081:
+            names += ['ka9q-web.service', 'ka9q-web-ws.socket']
+        else:
+            names.append(f'ka9q-web@{radiod_id_of(unit)}.service')
+        out[unit] = any(is_active(n) for n in names)
+    return out
+
+
+def _ka9q_web_8081_status(targets):
+    for _unit, status, port in targets:
+        if port == 8081:
+            return status
+    return None
+
+
 def _ka9q_web_rewrite_for_rename(old: str, new: str, *, before: list,
                                  was_active: dict, old_status: str,
-                                 allowed: set, handler_web=None,
-                                 is_active=None) -> list:
-    """After a rename's writes: regenerate the ka9q-web units and leave each
+                                 allowed: set) -> list:
+    """After a rename's writes: rewrite the ka9q-web pages and leave each
     radiod's page up exactly when it was up before.  Returns lines to print.
 
     The dispatch takes, before the handler touches anything, ``before``
-    (_ka9q_web_targets()), ``was_active`` (unit -> is-active for each of
-    them) and ``old_status`` (radiod@<old>'s status).  A page belongs to a
-    radiod, not to a unit name: when the rename changes the sort order the
-    plain unit (8081) passes to another radiod, so each target after is
-    matched to the unit that served the same radiod before.
+    (_ka9q_web_targets()), ``was_active`` (_ka9q_web_pages_up of them:
+    socket -> its page was up) and ``old_status`` (radiod@<old>'s status).
+    A page belongs to a radiod, keyed by its status, not to a port: a
+    rename that changes the sort order moves 8081 to another radiod.
 
-    The handler has already rewritten the plain unit file and runs its own
-    daemon-reload only after this hook, so the writer may see nothing to
-    change; reload here before any restart or a unit comes back with its
-    old ``-m``.  ``handler_web`` is the handler's own list of the
-    ka9q-web units it stops and starts again (radiod_rename.web_units_for,
-    published as ``web_units_owned``); the starts of those that were up are
-    deferred to the handler so they follow radiod@<new>, unless the unit is
-    still active here (the handler did not stop it), when it is restarted
-    now.  ``allowed`` is filled with the ka9q-web units the handler may
-    start; the dispatch gates the handler's other ka9q-web starts on it
-    (_ka9q_web_start_gate).  A page that was not up before is disabled
-    again after the writer (which enables every target).
+    _write_ka9q_web_units is the whole change: it retires
+    ka9q-web-<old>.*, writes ka9q-web-<new>.*, daemon-reloads, enables
+    every socket, reloads nginx once and checks each page (rolling back on
+    a failure); on a station still on the resident units it migrates it
+    too.  Nothing is restarted: a worker is spawned per connection and an
+    old one ends with its browser session.  The writer enables every
+    target, so a page that was not up before is disabled and stopped
+    again here.  ``allowed`` is filled with the sockets whose page was up:
+    the only ka9q-web units the handler may start (_ka9q_web_start_gate).
 
-    On a failure after the writer ran, the exception raised carries
-    ``lines``: the actions already taken, for the handler's exit-4 report.
+    A failure raises with ``lines``: the ka9q-web actions already taken,
+    for the handler's exit-4 report.
     """
     from sigmond.radiod_rename import default_status
-    if is_active is None:
-        from sigmond.commands.radiod_rename import is_active
     new_status = default_status(new)
-    if not (_KA9Q_WEB_UNIT.exists() or _KA9Q_WEB_TEMPLATE.exists()):
+    if not _ka9q_web_present():
         return ['ka9q-web: no units installed here; nothing to regenerate']
     after = _ka9q_web_targets()
     if not after:
         return ['ka9q-web: no local radiod in coordination; units left as '
                 'they are']
+
+    def renamed(status):
+        return new_status if status == old_status else status
+
+    page_up = {}
+    for unit, status, _port in before:
+        key = renamed(status)
+        page_up[key] = page_up.get(key, False) or bool(was_active.get(unit))
+    holder_was = _ka9q_web_8081_status(before)
+    changed = (holder_was is not None
+               and renamed(holder_was) != _ka9q_web_8081_status(after))
     lines = ['ka9q-web port map before:',
              *(f'  {x}' for x in _ka9q_web_port_map(before)),
              'ka9q-web port map after:',
-             *(f'  {x}' for x in _ka9q_web_port_map(after))]
+             *(f'  {x}' for x in _ka9q_web_port_map(after,
+                                                    holder_changed=changed))]
     if not _write_ka9q_web_units():
-        raise RuntimeError('ka9q-web unit writer failed')
-    taken = ['ka9q-web: units regenerated (writer ran)']
+        e = RuntimeError('ka9q-web unit writer failed')
+        e.lines = ['ka9q-web: the unit writer failed and put the previous '
+                   'pages back (see above)']
+        raise e
+    taken = [f'ka9q-web: pages rewritten (writer ran: ka9q-web-{old}.* '
+             f'retired, ka9q-web-{new}.* written, nginx reloaded)']
     try:
-        _ka9q_web_settle_after_rename(
-            old, new, before=before, after=after, was_active=was_active,
-            old_status=old_status, new_status=new_status, allowed=allowed,
-            handler_web=handler_web, is_active=is_active, taken=taken)
+        for unit, status, port in after:
+            # A radiod the before map did not have: the writer's state.
+            if page_up.get(status, True):
+                allowed.add(unit)
+                continue
+            r = _run(['systemctl', 'disable', '--now', unit], sudo=True)
+            taken.append(f'ka9q-web: {unit} serves {status}, whose page was '
+                         f'not running: left stopped and disabled'
+                         + ('' if r.returncode == 0 else '  (FAILED)'))
     except Exception as e:
         try:
             e.lines = list(taken)
         except AttributeError:
             raise RuntimeError(str(e)) from e
         raise
-    return lines + taken[1:]
-
-
-def _ka9q_web_settle_after_rename(old, new, *, before, after, was_active,
-                                  old_status, new_status, allowed,
-                                  handler_web, is_active, taken) -> None:
-    """The body of _ka9q_web_rewrite_for_rename after the writer: append
-    each action to ``taken`` as it is done."""
-    r = _run(['systemctl', 'daemon-reload'], sudo=True)
-    if r.returncode != 0:
-        raise RuntimeError('systemctl daemon-reload failed after the '
-                           'ka9q-web units were written')
-
-    # The page each radiod (keyed by its status after the rename) had.
-    page_was_up = {}
-    for unit, status, _port in before:
-        key = new_status if status == old_status else status
-        page_was_up[key] = page_was_up.get(key, False) or bool(was_active.get(unit))
-    # What the handler will start after radiod@<new>: its own list
-    # (radiod_rename.web_units_for), each under its new name, if it was up.
-    if handler_web is None:
-        handler_web = [f'ka9q-web@{old}.service']
-    handler_starts = set()
-    for w in handler_web:
-        if was_active.get(w):
-            handler_starts.add(f'ka9q-web@{new}.service'
-                               if w == f'ka9q-web@{old}.service' else w)
-
-    then = {unit: (status, port) for unit, status, port in before}
-    now = {unit: (status, port) for unit, status, port in after}
-    for unit, status, port in before:
-        if unit not in now:
-            _run(['systemctl', 'stop', unit], sudo=True)
-            _run(['systemctl', 'disable', unit], sudo=True)
-            taken.append(f'ka9q-web: stopped and disabled {unit}')
-            if unit.startswith('ka9q-web@'):
-                inst = unit[len('ka9q-web@'):-len('.service')]
-                env = f'/etc/sigmond/ka9q-web/{inst}.env'
-                _run(['rm', '-f', env], sudo=True)
-                taken.append(f'ka9q-web: removed {env}')
-    for unit, status, port in after:
-        if page_was_up.get(status, False):
-            if unit in handler_starts and not is_active(unit):
-                allowed.add(unit)
-                continue
-            if (unit not in handler_starts and then.get(unit) == (status, port)
-                    and is_active(unit)):
-                continue
-            r = _run(['systemctl', 'restart', unit], sudo=True)
-            taken.append(f'ka9q-web: restarted {unit} ({status} :{port})'
-                         + ('' if r.returncode == 0 else '  (FAILED)'))
-        else:
-            if is_active(unit):
-                _run(['systemctl', 'stop', unit], sudo=True)
-            # The writer enables every target; this page was not up.
-            _run(['systemctl', 'disable', unit], sudo=True)
-            taken.append(f'ka9q-web: {unit} serves {status}, whose page was '
-                         f'not running: left stopped and disabled')
+    return lines + taken
 
 
 def _ka9q_web_start_gate(systemctl, allowed: set):
     """Wrap the rename handler's systemctl so its `start` of a ka9q-web unit
-    goes through only for units in ``allowed`` (filled by
+    goes through only for the sockets in ``allowed`` (filled by
     _ka9q_web_rewrite_for_rename): a page that was parked stays parked, and
-    no start is sent to a unit the writer did not generate."""
+    no start reaches a resident unit the writer has migrated away from or
+    a worker."""
+    from sigmond.ka9q_web_units import radiod_id_of
+
     def gated(*args):
         if (len(args) == 2 and args[0] == 'start'
                 and args[1].startswith('ka9q-web')
-                and args[1] not in allowed):
+                and not (args[1] in allowed and radiod_id_of(args[1]))):
             return 0
         return systemctl(*args)
     return gated
@@ -38054,17 +38047,14 @@ def main() -> int:
             # Taken before the handler stops or writes anything.
             web_before = _ka9q_web_targets()
             web_active = ({} if args.dry_run else
-                          {u: _rr.is_active(u) for u, _s, _p in web_before})
+                          _ka9q_web_pages_up(web_before, _rr.is_active))
             web_old_status = _radiod_conf_status(args.old)
             web_allowed: set = set()
 
             def _rewrite(old, new):
-                # web_units_owned: the handler's own ownership rule, set
-                # from its plan before it calls this hook.
                 return _ka9q_web_rewrite_for_rename(
                     old, new, before=web_before, was_active=web_active,
-                    old_status=web_old_status, allowed=web_allowed,
-                    handler_web=_rr.web_units_owned)
+                    old_status=web_old_status, allowed=web_allowed)
 
             _rr.ka9q_web_rewrite = _rewrite
             _rr.systemctl = _ka9q_web_start_gate(_rr.systemctl, web_allowed)
