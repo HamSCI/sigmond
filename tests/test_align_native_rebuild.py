@@ -86,6 +86,11 @@ class _Rig(unittest.TestCase):
             p = mock.patch.object(smd, name, path)
             p.start()
             self.addCleanup(p.stop)
+        # ka9q-web 2.91's page is on disk (<HTML_ROOT>/version.json): the
+        # migration may run.  KJ6MKI live-test fix 3 gates it on that.
+        p = mock.patch.object(smd, "_ka9q_web_291_installed", return_value=True)
+        p.start()
+        self.addCleanup(p.stop)
         self.local = LocallyManaged()
         p = mock.patch.object(smd, "_locally_managed", side_effect=lambda: self.local)
         p.start()

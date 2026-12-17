@@ -334,6 +334,8 @@ def test_page_ok_needs_both_paths(smd_mod, monkeypatch):
     import urllib.request
     monkeypatch.setattr(urllib.request, "build_opener",
                         opener({"": 200, "version.json": 200}))
+    # The /ws probe has its own tests (test_ka9q_web_final_review.py).
+    monkeypatch.setattr(smd_mod, "_ka9q_web_ws_ok", lambda port: True)
     assert smd_mod._page_ok(8081) is True
     assert ("http://127.0.0.1:8081/", 5) in seen
     assert ("http://127.0.0.1:8081/version.json", 5) in seen
@@ -505,6 +507,7 @@ def test_install_native_orders_build_nginx_units(smd_mod, monkeypatch):
     monkeypatch.setattr(smd_mod, "_clone_repo", lambda *a, **k: Path("/x"))
     monkeypatch.setattr(smd_mod, "_build_ka9q_web",
                         lambda *a, **k: order.append("build") or True)
+    monkeypatch.setattr(smd_mod, "_ka9q_web_291_installed", lambda: True)
     monkeypatch.setattr(smd_mod, "_ensure_nginx",
                         lambda: order.append("nginx") or True)
     monkeypatch.setattr(smd_mod, "_write_ka9q_web_units",

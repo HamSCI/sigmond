@@ -19,6 +19,9 @@ def test_socket_listens_on_its_unix_path_and_caps_clients():
 def test_worker_reads_fd0_and_names_only_its_radiod():
     t = k.worker_text("a", "a-status.local")
     assert "StandardInput=socket" in t and "DynamicUser=yes" in t
+    # systemd 249: with StandardInput=socket stdout goes to the socket too,
+    # and the worker's log lines broke every WebSocket (KJ6MKI live test).
+    assert "StandardOutput=journal\n" in t and "StandardError=journal\n" in t
     assert "AmbientCapabilities=CAP_SYS_NICE" in t and "TimeoutStopSec=5" in t
     assert "ExecStart=/usr/local/sbin/ka9q-web -m a-status.local\n" in t
     assert " -p " not in t and "Restart=" not in t and "[Install]" not in t

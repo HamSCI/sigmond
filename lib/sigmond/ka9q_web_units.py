@@ -61,6 +61,10 @@ def worker_text(rid: str, status: str) -> str:
         "\n"
         "[Service]\n"
         "StandardInput=socket\n"
+        # systemd 249 sends stdout to the socket too when stdin is the
+        # socket: the worker's log lines broke every WebSocket (KJ6MKI).
+        "StandardOutput=journal\n"
+        "StandardError=journal\n"
         "DynamicUser=yes\n"
         "AmbientCapabilities=CAP_SYS_NICE\n"
         "TimeoutStopSec=5\n"

@@ -180,6 +180,7 @@ def test_radiod_only_host_builds_but_never_installs_nginx(smd, tmp_path):
     order = []
     with mock.patch.multiple(
             smd, _build_ka9q_web=lambda *a, **k: True,
+            _ka9q_web_291_installed=lambda: True,
             _station_enables_ka9q_web=lambda: False, _SYSTEMD_DIR=tmp_path,
             _ensure_nginx=lambda: order.append("nginx") or True,
             _write_ka9q_web_units=lambda **k: order.append("writer") or True), \
@@ -253,6 +254,7 @@ def test_failure_messages_say_page_down(smd, monkeypatch, tmp_path, capsys):
     marked = []
     with mock.patch.multiple(
             smd, _ka9q_web_migration_due=lambda: "x",
+            _ka9q_web_291_installed=lambda: True,
             _ka9q_web_migrate=lambda: False,
             _mark_native_build_failed=lambda b, why: marked.append(why)):
         assert smd._align_ka9q_web_migration([]) is False
@@ -425,3 +427,176 @@ def test_rollback_skips_reload_when_nginx_t_fails(smd, monkeypatch, tmp_path):
     assert len(tests) == 2
     assert ["systemctl", "reload", "nginx"] not in h.calls
     assert {"ka9q-web.service"} <= h.enabled & h.active
+
+
+# ------------------------------------------------- KJ6MKI live-test fixes
+#
+# _page_ok passed a dead page: / and /version.json answered while every
+# WebSocket died, because the worker's log lines went into it after the 101.
+
+import socket
+import threading
+import time
+
+
+class _FakePage:
+    """127.0.0.1:<port>: 200 for any plain GET, and for /ws a 101 followed
+    by ``mode``: "text" (KJ6MKI's bytes), "close" (gone at 0.2 s),
+    "quiet" (open, silent), or "binary" (one binary frame)."""
+
+    def __init__(self, mode):
+        self.mode = mode
+        self.srv = socket.socket()
+        self.srv.bind(("127.0.0.1", 0))
+        self.srv.listen(8)
+        self.srv.settimeout(10)
+        self.port = self.srv.getsockname()[1]
+        self.upgrades = []
+        self.stop = False
+        threading.Thread(target=self._serve, daemon=True).start()
+
+    def _serve(self):
+        while not self.stop:
+            try:
+                conn, _ = self.srv.accept()
+            except OSError:
+                return
+            threading.Thread(target=self._one, args=(conn,), daemon=True).start()
+
+    def _one(self, conn):
+        conn.settimeout(10)
+        buf = b""
+        try:
+            while b"\r\n\r\n" not in buf:
+                chunk = conn.recv(4096)
+                if not chunk:
+                    return
+                buf += chunk
+            line = buf.split(b"\r\n", 1)[0].decode()
+            if " /ws " not in line:
+                conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n"
+                             b"Connection: close\r\n\r\nok")
+                return
+            self.upgrades.append(buf.decode())
+            conn.sendall(b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\n"
+                         b"Connection: Upgrade\r\nSec-WebSocket-Accept: x\r\n\r\n")
+            if self.mode == "text":
+                conn.sendall(b"audio: asking radiod for the audio stream\n")
+            elif self.mode == "close":
+                time.sleep(0.2)
+                return
+            elif self.mode == "binary":
+                conn.sendall(b"\x82\x02ab")
+            while conn.recv(4096):          # until the client closes
+                pass
+        except OSError:
+            pass
+        finally:
+            conn.close()
+
+    def close(self):
+        self.stop = True
+        self.srv.close()
+
+
+@pytest.fixture
+def fake_page():
+    made = []
+
+    def make(mode):
+        made.append(_FakePage(mode))
+        return made[-1]
+    yield make
+    for p in made:
+        p.close()
+
+
+def test_page_ok_rejects_text_after_101(smd, fake_page):
+    page = fake_page("text")
+    assert smd._page_ok(page.port, tries=1) is False
+    req = page.upgrades[0]
+    assert req.startswith("GET /ws HTTP/1.1\r\n")
+    assert "Upgrade: websocket" in req and "Sec-WebSocket-Version: 13" in req
+    assert "Sec-WebSocket-Key: " in req
+
+
+def test_page_ok_rejects_close_within_2s(smd, fake_page):
+    assert smd._page_ok(fake_page("close").port, tries=1) is False
+
+
+def test_page_ok_accepts_open_quiet_socket(smd, fake_page):
+    # A 2.91 worker sends frames only once radiod's status arrives: a quiet
+    # but open socket passes, so a radiod briefly down rolls nothing back.
+    t0 = time.monotonic()
+    assert smd._page_ok(fake_page("quiet").port, tries=1) is True
+    assert time.monotonic() - t0 < 6
+
+
+def test_page_ok_accepts_binary_frame(smd, fake_page):
+    assert smd._page_ok(fake_page("binary").port, tries=1) is True
+
+
+# Migrate only when 2.91 is installed: 2.90's make install never writes
+# <HTML_ROOT>/version.json.
+
+WAITS = ("ka9q-web: migration to 2.91 waits for the 2.91 build "
+         "(installed page is pre-2.91)")
+
+
+def _paths(smd, monkeypatch, tmp_path, v291):
+    html = tmp_path / "html"
+    html.mkdir(exist_ok=True)
+    if v291:
+        (html / "version.json").write_text("{}")
+    monkeypatch.setattr(kw, "HTML_ROOT", str(html))
+
+
+def test_migration_waits_without_version_json(smd, monkeypatch, tmp_path, capsys):
+    _paths(smd, monkeypatch, tmp_path, v291=False)
+    marks = []
+
+    def never(*a, **k):
+        raise AssertionError("migrated a pre-2.91 install")
+    monkeypatch.setattr(smd, "_ensure_nginx", never)
+    monkeypatch.setattr(smd, "_write_ka9q_web_units", never)
+    monkeypatch.setattr(smd, "_mark_native_build_failed",
+                        lambda *a: marks.append(("mark", a)))
+    monkeypatch.setattr(smd, "_clear_native_build_failed",
+                        lambda *a: marks.append(("clear", a)))
+    monkeypatch.setattr(smd, "_station_enables_ka9q_web", lambda: True)
+    monkeypatch.setattr(smd, "_build_ka9q_web", lambda *a, **k: True)
+    # align: the standalone retry...
+    monkeypatch.setattr(smd, "_ka9q_web_migration_due", lambda: "x")
+    assert smd._align_ka9q_web_migration([]) is True
+    # ...and a rebuild.
+    assert smd._align_native_build("ka9q-web", tmp_path) == 0
+    # update's rebuild.
+    entry = types.SimpleNamespace(install_script=None, repo="x", kind="client")
+    monkeypatch.setattr(smd, "_locally_managed", lambda: set())
+    assert smd._rebuild_component("ka9q-web", entry, tmp_path, {}) is True
+    # install.
+    monkeypatch.setattr(smd, "get_entry", lambda n, c: object())
+    monkeypatch.setattr(smd, "_clone_repo", lambda *a, **k: tmp_path)
+    assert smd._install_ka9q_web_native({}) is True
+    out = "".join(capsys.readouterr())
+    assert out.count(WAITS) == 4, out
+    assert marks == []
+
+
+def test_migration_runs_with_version_json(smd, monkeypatch, tmp_path):
+    _paths(smd, monkeypatch, tmp_path, v291=True)
+    order = []
+    monkeypatch.setattr(smd, "_ensure_nginx", lambda: order.append("nginx") or True)
+    monkeypatch.setattr(smd, "_write_ka9q_web_units",
+                        lambda **k: order.append("writer") or True)
+    monkeypatch.setattr(smd, "_clear_native_build_failed", lambda b: order.append("clear"))
+    monkeypatch.setattr(smd, "_station_enables_ka9q_web", lambda: True)
+    monkeypatch.setattr(smd, "_build_ka9q_web", lambda *a, **k: True)
+    monkeypatch.setattr(smd, "_ka9q_web_migration_due", lambda: "x")
+    with contextlib.redirect_stdout(io.StringIO()):
+        assert smd._align_ka9q_web_migration([]) is True
+        assert smd._align_native_build("ka9q-web", tmp_path) == 0
+        monkeypatch.setattr(smd, "get_entry", lambda n, c: object())
+        monkeypatch.setattr(smd, "_clone_repo", lambda *a, **k: tmp_path)
+        assert smd._install_ka9q_web_native({}) is True
+    assert order == ["nginx", "writer", "clear", "nginx", "writer", "nginx", "writer"]
