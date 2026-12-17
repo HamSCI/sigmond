@@ -1,7 +1,7 @@
 # Planning a station's capacity: from the job to the machine
 
 > **Audience:** contributor, operator
-> **Status:** draft (for Rob and Michael to review; the limits in section 5 are proposals)
+> **Status:** draft (for Rob and Michael to review; the limits in section 5 are proposals, except loss)
 > **Verified against:** sigmond ffb232a on 2026-12-17 — code, and live read-only measurements on nine stations
 > **Canonical for:** matching a station's work to the machines that carry it
 
@@ -128,11 +128,16 @@ takes a bench test.  A card without it remains half empty.
 
 ## 5. The reserve: when do we call a machine full?
 
-These limits are proposals.  They fit what we have seen on a handful of stations, and nobody has tested them.
+**The standard is zero loss with the full set of clients.**  Michael confirmed it on 2026-12-17; Rob has yet to answer.
+Zero covers all three places where samples vanish: USB, garbled blocks inside radiod, and packets that never reach a
+client.  We still have to agree how long a station must run clean before we say it passes.  I suggest seven days.
+
+The other limits serve that one.  They are proposals.  They fit what we have seen on a handful of stations, and nobody
+has tested them.  If a station meets them all and still loses data, the limits are wrong.
 
 | Resource | Proposed limit | Why |
 |---|---|---|
-| Loss | zero, with the full set of clients | our August plan set it; Rob and Michael have yet to confirm it |
+| Loss | zero, with the full set of clients | the standard, above |
 | FFT | busy (p95) at or below 80 % of its core | memory may then slow it by a quarter before it falls behind |
 | Client CPUs, average | 60 % of the logical CPUs the clients may use | two logical CPUs share one core and do less than two |
 | Client bursts | each cycle's work done in two thirds of its time | leaves room for a busy band |
@@ -224,7 +229,7 @@ band or changed code could each do it.  Find out before replacing the number.
 
 I propose this order.  None of it exists yet.
 
-1. Agree on the limits in section 5, loss first.
+1. Agree on the rest of the limits in section 5, and on how long a clean run must last.
 2. Give each client a measured `costs.toml`.
 3. Run the bench test on machines we can spare, and finish their cards.
 4. Teach the check about bursts, memory traffic, memory and the network.  Then run it for every station, and let an
