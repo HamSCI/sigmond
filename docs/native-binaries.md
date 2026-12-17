@@ -62,7 +62,7 @@ locked in its `uv.lock`.
 `ka9q-radio` (radiod, plus the in-tree `fobos` driver) and `ka9q-web`
 (2.91, which needs no library of its own) are a different case from the
 client binaries above: their source repos are **upstream** and not
-sigmond-owned (`ka9q/ka9q-radio`, `wa2n-code/ka9q-webant`), so sigmond cannot commit a prebuilt binary +
+sigmond-owned (`ka9q/ka9q-radio`, `wa2n-code/ka9q-web`), so sigmond cannot commit a prebuilt binary +
 provenance sidecar *into* them. sigmond builds them from source on the
 host instead (`_install_radiod_native`, `_install_ka9q_web_native` in
 `bin/smd`).
@@ -82,7 +82,7 @@ provenance moves out of the (un-ownable) upstream repo and into sigmond:
 | Component | Native dep | Source | Pinned? | Provenance? | Gap to close |
 |---|---|---|---|---|---|
 | `ka9q-radio` | radiod + `fobos` driver | `ka9q/ka9q-radio` (fobos in-tree) | tracks upstream | no | `fobos` disabled by default; `libfobos` is proprietary/external, so it stays opt-in |
-| `ka9q-web` | none (2.91 drops libonion; nginx serves the page) | `wa2n-code/ka9q-webant` | **yes** — by the release list (`release/components.toml`) | **yes** — `build-manifest/ka9q-web.toml` | pin (release list) + manifest.  `smd admin diag` does not drift-check it (`_expected_build_pins` lists only wsjtx and ubersdr); align's staleness check compares the build manifest's recorded commit with the checkout |
+| `ka9q-web` | none (2.91 drops libonion; nginx serves the page) | `wa2n-code/ka9q-web` | **yes** — by the release list (`release/components.toml`) | **yes** — `build-manifest/ka9q-web.toml` | pin (release list) + manifest.  `smd admin diag` does not drift-check it (`_expected_build_pins` lists only wsjtx and ubersdr); align's staleness check compares the build manifest's recorded commit with the checkout |
 | `wspr-recorder`, `psk-recorder` | `wsprd`, `jt9` (WSJT-X) | `WSJTX/wsjtx` | **yes** — `_WSJTX_COMMIT` | **yes** — `build-manifest/wsjtx-decoders.toml` | ✓ the FALLBACK since 2026-10-24 |
 | `wspr-recorder`, `psk-recorder` | `wsprd`, `jt9` (UberSDR) | `rrobinett/ubersdr_wsprd` (temporary fork of `madpsy/ubersdr_wsprd`, below) | **yes** — `_UBERSDR_COMMIT` | **yes** — `build-manifest/ubersdr-decoders.toml` | ✓ the DEFAULT; selection gated on a parity check |
 
@@ -256,7 +256,7 @@ its own.
   (`_WSJTX_COMMIT`, `_UBERSDR_COMMIT`).  Every lookup goes through
   `_native_pin()`, so builds, `smd update`, `smd doctor` and the drift report
   agree on one commit.
-- **ka9q-web** (2.91, `wa2n-code/ka9q-webant`; no libonion) has no constant and
+- **ka9q-web** (2.91, `wa2n-code/ka9q-web`; no libonion) has no constant and
   is not in `_native_pin()`.  Its commit is the one `release/components.toml`
   names: `smd install --release-list` passes it to the build as its ref, and
   `smd align` reads the same list.
