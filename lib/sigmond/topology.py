@@ -68,8 +68,10 @@ CPU_FREQ_FAST_MODES = ('radiod', 'fft-pair')
 # a U/H/HS/HX part -- 5560U, 5600U, 5625U, 5800U, 5825U, 5850U, 5875U, 5800H
 # ...) default lower: Rob 2026-11-15, VK5ARG (5850U, 129.6 Msps) drew ~30 %
 # less package power at radiod 2000 / others 1600 MHz with the FFT 70 % busy
-# and no sample loss.  Every other CPU keeps 3200/1400.  A station's own
-# [cpu_freq] values win either way.
+# and no sample loss.  Since 2026-12-17 this holds only where every radiod
+# runs at <= 64.8 Msps (smd's _zen3_default_fits: KJ6MKI's FFT collapsed at
+# 129.6).  Every other CPU keeps 3200/1400.  A station's own [cpu_freq]
+# values win either way.
 CPUINFO = Path('/proc/cpuinfo')
 _ZEN3_MOBILE_CPU_FREQ = {'radiod_max_mhz': 2000, 'other_max_mhz': 1600}
 
@@ -213,7 +215,7 @@ def load_topology(path: Path = TOPOLOGY_PATH,
 
     cpu_freq = cpu_freq_defaults()
     cf = raw.get('cpu_freq', {})
-    # Rob 2026-11-16: the Zen 3 values hold only where they fit (one radiod, or every radiod at
+    # Rob 2026-11-16: the Zen 3 values hold only where they fit (every radiod at
     # <= 64.8 Msps); smd's cpu-freq decides that from the radiod confs, so mark where they came from.
     if (cpu_freq['radiod_max_mhz'], cpu_freq['other_max_mhz']) == tuple(_ZEN3_MOBILE_CPU_FREQ.values()) \
             and 'radiod_max_mhz' not in cf and 'other_max_mhz' not in cf:

@@ -51,7 +51,8 @@ smd_bin = "/usr/local/sbin/smd"
 #                   opts out.  Never applied on a Proxmox guest or host.
 #
 #   Defaults: radiod 3200 / others 1400 MHz; 2000 / 1600 on a Zen 3 mobile
-#   CPU (Ryzen 5x00U/H Cezanne or Barcelo: 5560U, 5825U, 5850U, ...).
+#   CPU (Ryzen 5x00U/H Cezanne or Barcelo: 5560U, 5825U, 5850U, ...) whose
+#   radiods all run at 64.8 Msps or less.
 #
 # [cpu_freq]
 # enabled        = true
