@@ -624,7 +624,8 @@ Decisions the implementation phases can make without re-opening §1-9:
   Each instance is independent by construction. If a future need
   surfaces, address it with a separate spec.
 - Reporter-ID schema for non-recorder clients (gpsdo-monitor,
-  hf-timestd, ka9q-web). Those clients are host-singleton today and
+  hf-timestd, ka9q-web). Those clients are host-singleton today (ka9q-web
+  has one nginx site and one socket per radiod, not per reporter) and
   don't have a reporter-identity dimension. The multi-instance
   pattern is opt-in per client; clients without per-reporter
   meaningfulness stay singleton.

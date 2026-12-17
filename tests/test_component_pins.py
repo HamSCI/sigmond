@@ -53,8 +53,7 @@ class _PinFile(unittest.TestCase):
 class PinFilePrecedence(_PinFile):
     def test_no_file_means_the_constants(self):
         self.assertEqual(smd._native_build_pins(),
-                         {"onion": smd._ONION_COMMIT,
-                          "wsjtx": smd._WSJTX_COMMIT,
+                         {"wsjtx": smd._WSJTX_COMMIT,
                           "ubersdr_wsprd": smd._UBERSDR_COMMIT})
 
     def test_ka9q_radio_pin_belongs_to_ka9q_python_alone(self):
@@ -89,20 +88,19 @@ class TrackMain(_PinFile):
 
     def test_track_main_resolves_each_source_to_its_remote_head(self):
         os.environ["SIGMOND_TRACK_MAIN"] = "1"
-        self.write(onion=A)    # the pin file loses to track-main
-        calls, p = self._ls_remote({smd._ONION_REPO: B,
-                                    smd._WSJTX_REPO: C,
+        self.write(ubersdr_wsprd=A)    # the pin file loses to track-main
+        calls, p = self._ls_remote({smd._WSJTX_REPO: C,
                                     smd._UBERSDR_REPO: D})
         with p:
             # wsjtx is pinned on purpose: track-main leaves it at its pin.
             self.assertEqual(smd._native_build_pins(),
-                             {"onion": B, "wsjtx": smd._WSJTX_COMMIT,
+                             {"wsjtx": smd._WSJTX_COMMIT,
                               "ubersdr_wsprd": D})
-            smd._native_pin("onion")
+            smd._native_pin("ubersdr_wsprd")
         self.assertTrue(all(c[:3] == ["git", "ls-remote", c[2]]
                             and c[3] == "HEAD" for c in calls))
         # one ls-remote per url per run, none for wsjtx or ka9q-radio
-        self.assertEqual(len(calls), 2)
+        self.assertEqual(len(calls), 1)
         self.assertNotIn(smd._WSJTX_REPO, [c[2] for c in calls])
 
     def test_unreachable_remote_falls_back_to_the_pin(self):
@@ -111,12 +109,11 @@ class TrackMain(_PinFile):
         _, p = self._ls_remote({})
         with p, mock.patch.object(smd, "_warn") as warn:
             self.assertEqual(smd._native_pin("wsjtx"), smd._WSJTX_COMMIT)
-            self.assertEqual(smd._native_pin("onion"), smd._ONION_COMMIT)
             self.assertEqual(smd._native_pin("ubersdr_wsprd"), smd._UBERSDR_COMMIT)
         self.assertTrue(warn.called)
 
     def test_without_the_env_ls_remote_is_never_called(self):
-        _, p = self._ls_remote({smd._ONION_REPO: B})
+        _, p = self._ls_remote({smd._UBERSDR_REPO: B})
         with p as run:
             smd._native_build_pins()
         run.assert_not_called()
@@ -132,7 +129,7 @@ def _row(name, head, tip, kind="component", **kw):
 class PlanLatest(unittest.TestCase):
     def test_everything_at_its_tip_plans_nothing(self):
         self.assertEqual(smd._plan_latest([_row("hf-timestd", A, A),
-                                           _row("onion", B, B, "native")]),
+                                           _row("ubersdr_wsprd", B, B, "native")]),
                          [])
 
     def test_order_and_kinds(self):
@@ -142,7 +139,6 @@ class PlanLatest(unittest.TestCase):
             _row("hf-timestd", A, B, installer=True),
             _row("hamsci-physics", A, B, build=True),
             _row("callhash", A, A),
-            _row("onion", C, D, "native"),
             _row("wsjtx", C, D, "native"),
         ]
         plan = smd._plan_latest(rows)
@@ -151,7 +147,6 @@ class PlanLatest(unittest.TestCase):
             ("move", "hamsci-physics"), ("build", "hamsci-physics"),
             ("move", "hf-timestd"), ("install", "hf-timestd"),
             ("radiod", "ka9q-radio"),
-            ("native-build", "ka9q-web"),
             ("native-build", "ubersdr-decoders"),
             ("restart", "services"),
         ])
@@ -167,12 +162,12 @@ class PlanLatest(unittest.TestCase):
         self.assertNotIn("restart", [s[0] for s in plan])
 
     def test_one_native_build_per_builder(self):
-        plan = smd._plan_latest([_row("onion", A, B, "native",
-                                      builder="ka9q-web"),
-                                 _row("onion2", A, B, "native",
-                                      builder="ka9q-web")])
+        plan = smd._plan_latest([_row("ubersdr_wsprd", A, B, "native",
+                                      builder="ubersdr-decoders"),
+                                 _row("ubersdr2", A, B, "native",
+                                      builder="ubersdr-decoders")])
         self.assertEqual([s for s in plan if s[0] == "native-build"],
-                         [("native-build", "ka9q-web", mock.ANY)])
+                         [("native-build", "ubersdr-decoders", mock.ANY)])
 
     def test_pinned_on_purpose_is_held_not_moved(self):
         plan = smd._plan_latest([_row("wsjtx", A, B, "native",

@@ -38,7 +38,7 @@ def base_manifest(version="v3.95"):
             f"wizard_commit: {SIGMOND_BASE}\n"
             "firstboot_sha256: " + "f" * 64 + "\n"
             "built_utc: 2026-11-24T16:15:33+00:00\n"
-            "native_built_onion: " + BASE.components["onion"] + "\n"
+            "native_built_wsjtx: " + BASE.components["wsjtx"] + "\n"
             "image_sha256: " + "e" * 64 + "\n"
             "\n"
             "image:      (unstamped)\n"
@@ -82,7 +82,7 @@ def test_no_moved_pin_refuses():
         rp.moved_rows(BASE, point())
 
 
-@pytest.mark.parametrize("row", ["sigmond-proxmox", "ka9q-radio", "ft8_lib", "onion",
+@pytest.mark.parametrize("row", ["sigmond-proxmox", "ka9q-radio", "ft8_lib",
                                  "wsjtx", "ubersdr_wsprd"])
 def test_fixed_rows_refuse(row):
     comps = dict(BASE.components, **{row: FIX})
@@ -118,7 +118,7 @@ def test_manifest_names_the_point_and_moves_the_rows():
     assert _preamble(text, "wizard_commit") == SIGMOND_POINT
     assert _preamble(text, "appliance_commit") == BASE.components["sigmond-proxmox"]
     assert _preamble(text, "image_sha256") is None
-    assert _preamble(text, "native_built_onion") == BASE.components["onion"]
+    assert _preamble(text, "native_built_wsjtx") == BASE.components["wsjtx"]
     rows = _parse_manifest_components(text)
     assert rows["sigmond"] == SIGMOND_POINT[:9]
     assert rows["meteor-scatter"] == FIX[:9]

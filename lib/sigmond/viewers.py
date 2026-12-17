@@ -3,8 +3,9 @@
 Two kinds run here: one ka9q-web per local radiod (spectrum and waterfall),
 and gmag-webui (magnetometer).  Each row carries the port and systemd unit so
 a front page can link to it.  Two viewers on one port show up as a conflict.
-smd skips the ports other viewers own when it numbers ka9q-web (the second
-radiod gets 8083, since gmag-webui holds 8082), so none is expected.
+Each ka9q-web page keeps the port it is installed on; smd numbers only a new
+one, skipping the ports other pages and viewers own (the second radiod gets
+8083, since gmag-webui holds 8082), so none is expected.
 """
 import re
 import subprocess
@@ -12,6 +13,7 @@ from pathlib import Path
 from typing import Callable, Optional
 
 from sigmond import gmag_webui
+from sigmond.ka9q_web_units import radiod_id_of
 
 UNKNOWN = "unknown"
 _TIMEOUT_S = 5
@@ -34,24 +36,35 @@ def systemctl_is_active(unit: str) -> str:
     return lines[0].strip() if lines else UNKNOWN
 
 
-def installed_port(unit: str, port: int, root: Path = Path("/")) -> int:
+def installed_port(unit: str, port: Optional[int], root: Path = Path("/"),
+                   unit_dir: Optional[Path] = None) -> Optional[int]:
     """The port this ka9q-web unit really listens on, as installed.
 
-    `_ka9q_web_targets` recomputes each port from today's numbering rules,
-    but a unit keeps the port it was written with: KFS-OMNI-SW (2026-11-11)
-    ran ka9q-web@KFS-SW on 8084 from its 11-05 env file while this listing
-    said 8083, where Phil's web-monitor listens, so the station page linked
-    to the wrong service.  The templated unit reads KA9Q_WEB_PORT from
-    /etc/sigmond/ka9q-web/<id>.env; the plain one carries `-p N` in its
-    ExecStart.  Falls back to ``port`` when nothing is installed yet.
+    A page keeps the port it was written with (final review C1):
+    KFS-OMNI-SW (2026-11-11) ran ka9q-web@KFS-SW on 8084 from its 11-05 env
+    file while the numbering gave 8083, where Phil's web-monitor listens.
+    A 2.91 socket unit (ka9q-web-<id>.socket) and the old templated unit
+    (ka9q-web@<id>.service) both read KA9Q_WEB_PORT from
+    <ENV_DIR>/<id>.env; the old plain unit carries `-p N` in its ExecStart
+    (under ``unit_dir``, default <root>/etc/systemd/system).  Returns
+    ``port`` when nothing is installed.  bin/smd's
+    `_ka9q_web_installed_ports` is the one caller: the writer, the port
+    maps, the rename hook and `smd admin viewers` all read its result.
     """
+    from sigmond import ka9q_web_units as kw
+    env_dir = root / kw.ENV_DIR.lstrip("/")
     try:
-        if unit.startswith("ka9q-web@") and unit.endswith(".service"):
+        rid = radiod_id_of(unit)
+        if rid is not None:
+            text = (env_dir / f"{rid}.env").read_text()
+            m = re.search(r"^KA9Q_WEB_PORT=(\d+)\s*$", text, re.M)
+        elif unit.startswith("ka9q-web@") and unit.endswith(".service"):
             inst = unit[len("ka9q-web@"):-len(".service")]
-            text = (root / "etc/sigmond/ka9q-web" / f"{inst}.env").read_text()
+            text = (env_dir / f"{inst}.env").read_text()
             m = re.search(r"^KA9Q_WEB_PORT=(\d+)\s*$", text, re.M)
         else:
-            text = (root / "etc/systemd/system" / unit).read_text()
+            d = unit_dir if unit_dir is not None else root / "etc/systemd/system"
+            text = (d / unit).read_text()
             m = re.search(r"^ExecStart=.*\s-p\s+(\d+)\b", text, re.M)
     except OSError:
         return port

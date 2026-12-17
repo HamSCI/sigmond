@@ -116,7 +116,7 @@ def test_rename_inactive_omni_to_se_starts_nothing(station, capsys):
 def test_rename_running_ai6vn_to_omni_restarts_clients_in_order(station, capsys):
     root = station.root
     _first_rename_done(root)
-    h = station(active={"radiod@AI6VN.service", "ka9q-web.service", *CLIENTS},
+    h = station(active={"radiod@AI6VN.service", "ka9q-web-AI6VN.socket", *CLIENTS},
                 enabled={"radiod@AI6VN.service"})
     rc = rr.cmd_radiod_rename(_args("AI6VN", "omni", description="TCI-530 Omni"))
     assert rc == 0, capsys.readouterr()
@@ -125,13 +125,13 @@ def test_rename_running_ai6vn_to_omni_restarts_clients_in_order(station, capsys)
         ("stop", "meteor-scatter@AI6VN.service"),
         ("stop", "wspr-recorder@AI6VN.service"),
         ("stop", "psk-recorder@AI6VN.service"),
-        ("stop", "ka9q-web.service"),
+        ("stop", "ka9q-web-AI6VN.socket"),
         ("stop", "radiod@AI6VN.service"),
         ("disable", "radiod@AI6VN.service"),
         ("daemon-reload",),
         ("enable", "radiod@omni.service"),
         ("start", "radiod@omni.service"),
-        ("start", "ka9q-web.service"),
+        ("start", "ka9q-web-omni.socket"),
         ("start", "psk-recorder@AI6VN.service"),
         ("start", "wspr-recorder@AI6VN.service"),
         ("start", "meteor-scatter@AI6VN.service"),
@@ -163,7 +163,7 @@ def test_rename_running_ai6vn_to_omni_restarts_clients_in_order(station, capsys)
     starts = [l for l in out.splitlines() if l.startswith("starting ")]
     assert starts == [
         "starting radiod@omni.service ...",
-        "starting ka9q-web.service ...",
+        "starting ka9q-web-omni.socket ...",
         "starting psk-recorder@AI6VN.service ...",
         "starting wspr-recorder@AI6VN.service ...",
         "starting meteor-scatter@AI6VN.service ...",
@@ -249,7 +249,7 @@ UNITS_LINE = ("units: radiod@AI6VN.service stopped and disabled; "
 def test_write_failure_midway_exits_4_and_lists_written(station, capsys, monkeypatch):
     root = station.root
     _first_rename_done(root)
-    h = station(active={"radiod@AI6VN.service", "ka9q-web.service", *CLIENTS},
+    h = station(active={"radiod@AI6VN.service", "ka9q-web-AI6VN.socket", *CLIENTS},
                 enabled={"radiod@AI6VN.service"})
     real = rr.write_atomic
     n = {"edits": 0}
@@ -284,7 +284,7 @@ def test_write_failure_midway_exits_4_and_lists_written(station, capsys, monkeyp
 def test_failed_daemon_reload_exits_4_and_starts_nothing(station, capsys):
     root = station.root
     _first_rename_done(root)
-    h = station(active={"radiod@AI6VN.service", "ka9q-web.service", *CLIENTS},
+    h = station(active={"radiod@AI6VN.service", "ka9q-web-AI6VN.socket", *CLIENTS},
                 enabled={"radiod@AI6VN.service"})
     h.fail = {("daemon-reload",)}
     assert rr.cmd_radiod_rename(_args("AI6VN", "omni")) == 4
@@ -301,13 +301,14 @@ def test_failed_daemon_reload_exits_4_and_starts_nothing(station, capsys):
 def test_hook_failure_lists_ka9q_web_actions_taken(station, capsys, monkeypatch):
     root = station.root
     _first_rename_done(root)
-    h = station(active={"radiod@AI6VN.service", "ka9q-web.service", *CLIENTS},
+    h = station(active={"radiod@AI6VN.service", "ka9q-web-AI6VN.socket", *CLIENTS},
                 enabled={"radiod@AI6VN.service"})
 
     def hook(old, new):
         e = RuntimeError("systemctl restart blew up")
-        e.lines = ["ka9q-web: stopped and disabled ka9q-web@omni.service",
-                   "ka9q-web: removed /etc/sigmond/ka9q-web/omni.env"]
+        e.lines = ["ka9q-web: pages rewritten (writer ran)",
+                   "ka9q-web: ka9q-web-se.socket serves se-status.local, whose "
+                   "page was not running: left stopped and disabled"]
         raise e
     monkeypatch.setattr(rr, "ka9q_web_rewrite", hook)
     assert rr.cmd_radiod_rename(_args("AI6VN", "omni")) == 4
@@ -318,8 +319,9 @@ def test_hook_failure_lists_ka9q_web_actions_taken(station, capsys, monkeypatch)
     i = tail.index(UNITS_LINE)
     assert tail[i + 1:] == [
         "ka9q-web actions already taken:",
-        "  ka9q-web: stopped and disabled ka9q-web@omni.service",
-        "  ka9q-web: removed /etc/sigmond/ka9q-web/omni.env",
+        "  ka9q-web: pages rewritten (writer ran)",
+        "  ka9q-web: ka9q-web-se.socket serves se-status.local, whose "
+        "page was not running: left stopped and disabled",
     ]
 
 
@@ -335,32 +337,38 @@ def test_units_line_when_old_radiod_was_not_enabled(station, capsys):
 
 
 def test_web_units_for_is_the_handlers_rule(station):
+    # ka9q-web 2.91: the handler owns radiod@<old>'s page socket; it stops
+    # it, and starts ka9q-web-<new>.socket after radiod@<new> if it was up.
+    # The legacy units are the writer's to migrate, not the handler's.
     root = station.root
     _first_rename_done(root)
     station()
     p = plan("AI6VN", "omni", root=root, components=COMPONENTS)
-    assert rr.web_units_for(p) == ["ka9q-web.service", "ka9q-web@AI6VN.service"]
-    p.edits = [e for e in p.edits
-               if e.path != root / "etc/systemd/system/ka9q-web.service"]
-    assert rr.web_units_for(p) == ["ka9q-web@AI6VN.service"]
+    assert rr.web_units_for(p) == ["ka9q-web-AI6VN.socket"]
+    assert rr._web_after("ka9q-web-AI6VN.socket", "AI6VN", "omni") == \
+        "ka9q-web-omni.socket"
+    assert rr._web_after("ka9q-web-se.socket", "AI6VN", "omni") == \
+        "ka9q-web-se.socket"
 
 
-def test_handler_publishes_its_web_units_before_the_hook(station, monkeypatch):
+def test_plan_names_the_page_sockets(station, capsys):
     root = station.root
     _first_rename_done(root)
-    h = station(active={"radiod@AI6VN.service", "ka9q-web.service"})
-    seen = []
-    monkeypatch.setattr(rr, "web_units_owned", None)
-    monkeypatch.setattr(rr, "ka9q_web_rewrite",
-                        lambda old, new: seen.append(rr.web_units_owned) or [])
-    assert rr.cmd_radiod_rename(_args("AI6VN", "omni")) == 0
-    assert seen == [["ka9q-web.service", "ka9q-web@AI6VN.service"]]
+    station()
+    assert rr.cmd_radiod_rename(_args("AI6VN", "omni", dry_run=True)) == 0
+    out = capsys.readouterr().out
+    stops = out.split("stops (each only if running):")[1].split("starts")[0]
+    starts = out.split("starts (only what was running before):")[1]
+    assert "  ka9q-web-AI6VN.socket" in stops
+    assert "  ka9q-web-omni.socket" in starts
+    assert "ka9q-web.service" not in stops + starts
+    assert "ka9q-web@" not in stops + starts
 
 
 def test_unit_that_does_not_start_is_exit_5(station, capsys):
     root = station.root
     _first_rename_done(root)
-    h = station(active={"radiod@AI6VN.service", "ka9q-web.service", *CLIENTS},
+    h = station(active={"radiod@AI6VN.service", "ka9q-web-AI6VN.socket", *CLIENTS},
                 enabled={"radiod@AI6VN.service"})
     h.fail = {("start", "wspr-recorder@AI6VN.service")}
     assert rr.cmd_radiod_rename(_args("AI6VN", "omni")) == 5
@@ -378,7 +386,7 @@ def test_unit_that_does_not_start_is_exit_5(station, capsys):
 def test_gated_ka9q_web_start_is_not_reported_as_started(station, capsys, monkeypatch):
     root = station.root
     _first_rename_done(root)
-    h = station(active={"radiod@AI6VN.service", "ka9q-web.service", *CLIENTS},
+    h = station(active={"radiod@AI6VN.service", "ka9q-web-AI6VN.socket", *CLIENTS},
                 enabled={"radiod@AI6VN.service"})
     real = h.systemctl
 
@@ -390,11 +398,11 @@ def test_gated_ka9q_web_start_is_not_reported_as_started(station, capsys, monkey
 
     monkeypatch.setattr(rr, "systemctl", systemctl)
     assert rr.cmd_radiod_rename(_args("AI6VN", "omni")) == 0
-    assert ("start", "ka9q-web.service") in h.calls
+    assert ("start", "ka9q-web-omni.socket") in h.calls
     out = capsys.readouterr().out
     started = out.split("started again:")[1].split("\n", 1)[1]
     started = started.split("history stays")[0]
-    assert "ka9q-web.service" not in started
+    assert "ka9q-web-omni.socket" not in started
 
 
 def test_failed_enable_of_new_radiod_is_exit_5(station, capsys):

@@ -12,6 +12,7 @@ import os
 import pytest
 
 from sigmond import coordination
+from sigmond import ka9q_web_units as kw
 from sigmond.coordination import Radiod
 
 
@@ -44,7 +45,7 @@ def _with(monkeypatch, radiods):
 
 def test_single_local_radiod_is_unchanged(smd, monkeypatch):
     _with(monkeypatch, [Radiod(id="b4", host="localhost", status_dns="AC0G-B4-status.local")])
-    assert smd._ka9q_web_targets() == [("ka9q-web.service", "AC0G-B4-status.local", 8081)]
+    assert smd._ka9q_web_targets() == [("ka9q-web-b4.socket", "AC0G-B4-status.local", 8081)]
 
 
 def test_two_local_radiods_get_two_units(smd, monkeypatch):
@@ -53,25 +54,21 @@ def test_two_local_radiods_get_two_units(smd, monkeypatch):
         Radiod(id="ac0g-b1-a", host="localhost", status_dns="ac0g-b1-a-status.local"),
     ])
     assert smd._ka9q_web_targets() == [
-        ("ka9q-web.service", "ac0g-b1-a-status.local", 8081),
-        ("ka9q-web@ac0g-b1-b.service", "ac0g-b1-b-status.local", 8083),
+        ("ka9q-web-ac0g-b1-a.socket", "ac0g-b1-a-status.local", 8081),
+        ("ka9q-web-ac0g-b1-b.socket", "ac0g-b1-b-status.local", 8083),
     ]
 
 
 def test_second_radiod_skips_gmag_webui_port(smd, monkeypatch):
     _with(monkeypatch, [Radiod(id="a", host="localhost", status_dns="a-status.local"),
                         Radiod(id="b", host="localhost", status_dns="b-status.local")])
-    assert smd._ka9q_web_targets() == [("ka9q-web.service", "a-status.local", 8081),
-                                      ("ka9q-web@b.service", "b-status.local", 8083)]
-
-
-def test_first_radiod_always_8081(smd):
-    assert smd._ka9q_web_port(0, frozenset({8081})) == 8081
+    assert smd._ka9q_web_targets() == [("ka9q-web-a.socket", "a-status.local", 8081),
+                                      ("ka9q-web-b.socket", "b-status.local", 8083)]
 
 
 def test_ports_skip_reserved_and_count_up(smd):
-    assert smd._ka9q_web_port(1, frozenset({8082, 8000})) == 8083
-    assert smd._ka9q_web_port(2, frozenset({8082, 8000})) == 8084
+    three = smd._ka9q_web_targets_for([_loc("a"), _loc("b"), _loc("c")])
+    assert [p for _u, _s, p in three] == [8081, 8083, 8084]
 
 
 def test_remote_radiods_get_units_after_the_local_ones(smd, monkeypatch):
@@ -83,25 +80,19 @@ def test_remote_radiods_get_units_after_the_local_ones(smd, monkeypatch):
         Radiod(id="aa-there", host="AI6VN-R1", status_dns="aa-there-status.local"),
     ])
     assert smd._ka9q_web_targets() == [
-        ("ka9q-web.service", "zz-here-status.local", 8081),
-        ("ka9q-web@aa-there.service", "aa-there-status.local", 8083),
+        ("ka9q-web-zz-here.socket", "zz-here-status.local", 8081),
+        ("ka9q-web-aa-there.socket", "aa-there-status.local", 8083),
     ]
 
 
-def test_template_reads_its_env_file(smd):
-    t = smd._ka9q_web_unit_text("", 0, True)
-    assert "EnvironmentFile=/etc/sigmond/ka9q-web/%i.env" in t
-    assert "-m ${KA9Q_WEB_STATUS} -p ${KA9Q_WEB_PORT}" in t
-
-
-def test_units_need_no_radiod_runtime(smd):
+def test_workers_need_no_radiod_runtime():
     """A client host serves pages for a remote radiod (AC0G-B2): no `radio`
     user, no radiod ReadWritePaths."""
-    for t in (smd._ka9q_web_unit_text("a-status.local", 8081, False),
-              smd._ka9q_web_unit_text("", 0, True)):
-        assert "DynamicUser=yes" in t
-        assert "User=radio" not in t
-        assert "ReadWritePaths" not in t
+    from sigmond.ka9q_web_units import worker_text
+    t = worker_text("a", "a-status.local")
+    assert "DynamicUser=yes" in t
+    assert "User=radio" not in t
+    assert "ReadWritePaths" not in t
 
 
 def test_template_is_cpu_fenced():
@@ -119,11 +110,11 @@ def test_targets_for_is_pure_and_sorted(smd, monkeypatch):
     monkeypatch.setattr(coordination, "load_coordination",
                         lambda *a, **k: pytest.fail("targets_for must not load"))
     before = smd._ka9q_web_targets_for([_loc("omni"), _loc("AI6VN")])
-    assert before == [("ka9q-web.service", "AI6VN-status.local", 8081),
-                      ("ka9q-web@omni.service", "omni-status.local", 8083)]
+    assert before == [("ka9q-web-AI6VN.socket", "AI6VN-status.local", 8081),
+                      ("ka9q-web-omni.socket", "omni-status.local", 8083)]
     after = smd._ka9q_web_targets_for([_loc("se"), _loc("omni")])
-    assert after == [("ka9q-web.service", "omni-status.local", 8081),
-                     ("ka9q-web@se.service", "se-status.local", 8083)]
+    assert after == [("ka9q-web-omni.socket", "omni-status.local", 8081),
+                     ("ka9q-web-se.socket", "se-status.local", 8083)]
 
 
 def test_targets_still_reads_coordination(smd, monkeypatch):
@@ -133,186 +124,283 @@ def test_targets_still_reads_coordination(smd, monkeypatch):
 
 
 def test_port_map_lines(smd):
-    assert smd._ka9q_web_port_map([("ka9q-web.service", "a-status.local", 8081)]) \
-        == ["ka9q-web: ka9q-web.service  a-status.local  :8081"]
+    assert smd._ka9q_web_port_map([("ka9q-web-a.socket", "a-status.local", 8081)]) \
+        == ["ka9q-web: ka9q-web-a.socket  a-status.local  :8081"]
 
 
 def test_port_map_marks_a_changed_8081_holder(smd, monkeypatch):
     # AI6VN renamed to zz: omni now sorts first and takes 8081.
     _with(monkeypatch, [_loc("AI6VN"), _loc("omni")])
     before, after = smd._ka9q_web_port_map_for_rename("AI6VN", "zz")
-    assert before == ["ka9q-web: ka9q-web.service  AI6VN-status.local  :8081",
-                      "ka9q-web: ka9q-web@omni.service  omni-status.local  :8083"]
-    assert after == ["ka9q-web: ka9q-web.service  omni-status.local  :8081"
+    assert before == ["ka9q-web: ka9q-web-AI6VN.socket  AI6VN-status.local  :8081",
+                      "ka9q-web: ka9q-web-omni.socket  omni-status.local  :8083"]
+    assert after == ["ka9q-web: ka9q-web-omni.socket  omni-status.local  :8081"
                      "  <- 8081 holder changes",
-                     "ka9q-web: ka9q-web@zz.service  zz-status.local  :8083"]
+                     "ka9q-web: ka9q-web-zz.socket  zz-status.local  :8083"]
 
 
 def test_port_map_keeps_8081_holder_unmarked(smd, monkeypatch):
     # omni -> se: AI6VN still sorts first; only the templated unit moves.
     _with(monkeypatch, [_loc("AI6VN"), _loc("omni")])
     _, after = smd._ka9q_web_port_map_for_rename("omni", "se")
-    assert after == ["ka9q-web: ka9q-web.service  AI6VN-status.local  :8081",
-                     "ka9q-web: ka9q-web@se.service  se-status.local  :8083"]
+    assert after == ["ka9q-web: ka9q-web-AI6VN.socket  AI6VN-status.local  :8081",
+                     "ka9q-web: ka9q-web-se.socket  se-status.local  :8083"]
     # Renaming the 8081 holder itself, keeping it first, is no holder change.
     _, after = smd._ka9q_web_port_map_for_rename("AI6VN", "AA")
     assert "holder" not in after[0]
 
 
-class _Host:
-    """Fakes _run / the writer / is_active for the rename hook."""
+# ------------------------------------------------ radiod rename (2.91 shape)
+#
+# The hook runs after the handler's writes.  _write_ka9q_web_units does the
+# whole change: it retires ka9q-web-<old>.*, writes ka9q-web-<new>.*,
+# daemon-reloads, enables the sockets and reloads nginx once.  The hook only
+# keeps a page that was not up before switched off.  Nothing is restarted:
+# a worker is spawned per connection and an old one ends with its browser.
 
-    class _R:
-        returncode = 0
-        stdout = stderr = ""
-
-    def __init__(self, smd, monkeypatch, active=()):
-        self.calls, self.active = [], set(active)
-        monkeypatch.setattr(smd, "_run", self.run)
-        monkeypatch.setattr(smd, "_write_ka9q_web_unit",
-                            lambda: self.calls.append(["WRITER"]) or True)
-        monkeypatch.setattr(smd, "_KA9Q_WEB_UNIT", _Exists())
-        import os as _os
-        from pathlib import Path as _P
-        monkeypatch.setattr(_P, "unlink", lambda *a, **k: pytest.fail("no direct unlink"))
-        monkeypatch.setattr(_os, "remove", lambda *a, **k: pytest.fail("no direct remove"))
-
-    def run(self, cmd, **k):
-        assert k.get("sudo")
-        self.calls.append(cmd)
-        if cmd[:2] == ["systemctl", "stop"]:
-            self.active.discard(cmd[2])
-        if cmd[:2] == ["systemctl", "restart"]:
-            self.active.add(cmd[2])
-        return self._R()
-
-    def is_active(self, unit):
-        return unit in self.active
-
-    def did(self, verb):
-        return [c[2] for c in self.calls if c[:2] == ["systemctl", verb]]
+from tests.test_ka9q_web_writer import Host as _WHost
 
 
-class _Exists:
-    def exists(self):
-        return True
+def _ok(port):
+    return True
 
 
-def _rename(smd, monkeypatch, host, old, new, before_ids, after_ids, active,
-            handler_web=None):
-    """Run the hook as the dispatch would: before taken first, then the
-    handler stops the ka9q-web units it owns (web_units_for: the plain unit
-    when the planner edited it, plus ka9q-web@<old>), then the hook."""
-    before = smd._ka9q_web_targets_for([_loc(i) for i in before_ids])
-    was = {u: u in active for u, _s, _p in before}
-    if handler_web is None:
-        handler_web = [u for u, s, _p in before
-                       if u == "ka9q-web.service" and s == f"{old}-status.local"]
-        handler_web.append(f"ka9q-web@{old}.service")
-    for u in handler_web:                # radiod_rename stops these first
-        host.active.discard(u)
-    _with(monkeypatch, [_loc(i) for i in after_ids])
+def _station(smd, monkeypatch, tmp_path, ids, *, parked=()):
+    """A migrated station serving ``ids``; the pages of ``parked`` are off."""
+    before = smd._ka9q_web_targets_for([_loc(i) for i in ids])
+    h = _WHost(smd, monkeypatch, tmp_path, before)
+    real = smd._write_ka9q_web_units
+    monkeypatch.setattr(smd, "_write_ka9q_web_units",
+                        lambda **k: h.calls.append(["WRITER"]) or real(http_get=_ok))
+    assert real(http_get=_ok)
+    for rid in parked:
+        h.enabled.discard(f"ka9q-web-{rid}.socket")
+        h.active.discard(f"ka9q-web-{rid}.socket")
+    h.calls.clear()
+    return h, before
+
+
+def _rename(smd, h, before, old, new, after_ids):
+    """As the dispatch, then the handler, would: page state read first, the
+    handler stops ka9q-web-<old>.socket, then the hook."""
+    was = smd._ka9q_web_pages_up(before, lambda u: u in h.active)
+    h.active.discard(f"ka9q-web-{old}.socket")
+    h.targets = smd._ka9q_web_targets_for([_loc(i) for i in after_ids])
     allowed = set()
     lines = smd._ka9q_web_rewrite_for_rename(
         old, new, before=before, was_active=was,
-        old_status=f"{old}-status.local", allowed=allowed,
-        handler_web=handler_web, is_active=host.is_active)
+        old_status=f"{old}-status.local", allowed=allowed)
     return lines, allowed
 
 
-def test_rewrite_reloads_before_any_restart(smd, monkeypatch):
-    # Rob's AI6VN -> omni (beside se): AI6VN's plain unit keeps 8081 as
-    # omni.  The handler rewrote the plain unit file already, so the writer
-    # sees no change and would not reload on its own.
-    host = _Host(smd, monkeypatch, active={"ka9q-web.service", "ka9q-web@se.service"})
-    lines, allowed = _rename(smd, monkeypatch, host, "AI6VN", "omni",
-                             ["AI6VN", "se"], ["omni", "se"],
-                             active={"ka9q-web.service", "ka9q-web@se.service"})
-    reload_at = host.calls.index(["systemctl", "daemon-reload"])
-    assert host.calls.index(["WRITER"]) < reload_at
-    restarts = [i for i, c in enumerate(host.calls) if c[:2] == ["systemctl", "restart"]]
-    assert all(i > reload_at for i in restarts)
-    # The plain unit served the old radiod: the handler starts it after
-    # radiod@omni; the bystander @se is untouched.
-    assert allowed == {"ka9q-web.service"}
-    assert host.did("restart") == [] and host.did("stop") == []
+def _nginx_reloads(h):
+    return [c for c in h.calls if c[0] == "systemctl" and c[-1] == "nginx"
+            and c[1] in ("reload", "reload-or-restart", "restart")]
 
 
-def test_rewrite_restart_of_changed_bystander_follows_reload(smd, monkeypatch):
-    host = _Host(smd, monkeypatch, active={"ka9q-web.service", "ka9q-web@omni.service"})
-    _rename(smd, monkeypatch, host, "AI6VN", "zz", ["AI6VN", "omni"], ["zz", "omni"],
-            active={"ka9q-web.service", "ka9q-web@omni.service"})
-    reload_at = host.calls.index(["systemctl", "daemon-reload"])
-    first_restart = next(i for i, c in enumerate(host.calls)
-                         if c[:2] == ["systemctl", "restart"])
-    assert reload_at < first_restart
+def _touching(h, unit):
+    return [c for c in h.calls if c[0] == "systemctl" and c[-1] == unit
+            and c[1] in ("stop", "disable", "restart", "start")]
 
 
-def test_rewrite_for_rename_retires_stale_templated_unit(smd, monkeypatch):
-    # AI6VN -> zz beside omni flips the 8081 holder: @omni vanishes, the
-    # plain unit now serves omni and zz's page moves to @zz.
-    host = _Host(smd, monkeypatch, active={"ka9q-web.service", "ka9q-web@omni.service"})
-    lines, allowed = _rename(smd, monkeypatch, host, "AI6VN", "zz",
-                             ["AI6VN", "omni"], ["zz", "omni"],
-                             active={"ka9q-web.service", "ka9q-web@omni.service"})
-    assert ["systemctl", "stop", "ka9q-web@omni.service"] in host.calls
-    assert ["systemctl", "disable", "ka9q-web@omni.service"] in host.calls
-    assert ["rm", "-f", "/etc/sigmond/ka9q-web/omni.env"] in host.calls
-    # zz's page was up (on the plain unit): it comes up on @zz.
-    assert "ka9q-web@zz.service" in host.did("restart")
-    # omni's page was up: the plain unit, which the handler stopped, is
-    # started by the handler after radiod (allowed), not here.
-    assert allowed == {"ka9q-web.service"}
+def test_rename_writes_new_socket_and_retires_old(smd, monkeypatch, tmp_path):
+    # A fresh 2.91 host (no legacy unit file): the hook must not bail.
+    h, before = _station(smd, monkeypatch, tmp_path, ["AI6VN"])
+    lines, allowed = _rename(smd, h, before, "AI6VN", "omni", ["omni"])
+    assert h.calls.count(["WRITER"]) == 1
+    assert ["systemctl", "disable", "--now", "ka9q-web-AI6VN.socket"] in h.calls
+    for gone in ("ka9q-web-AI6VN.socket", "ka9q-web-AI6VN@.service"):
+        assert not (h.systemd / gone).exists()
+    assert not (h.env / "AI6VN.env").exists()
+    assert "ka9q-web-omni.socket" in h.enabled & h.active
+    assert (h.env / "omni.env").read_text() == \
+        kw.env_text("omni", "omni-status.local", 8081)      # port unchanged
+    assert (h.systemd / "ka9q-web-omni@.service").read_text() == \
+        kw.worker_text("omni", "omni-status.local")
+    assert h.site.read_text() == kw.site_text([("omni", 8081)])
+    # daemon-reload before the new socket starts; nginx reloaded once;
+    # nothing restarted (workers end with their browser sessions).
+    assert h.index(["systemctl", "daemon-reload"]) < \
+        h.index(["systemctl", "enable", "--now", "ka9q-web-omni.socket"])
+    assert len(_nginx_reloads(h)) == 1
+    assert h.sysctl("restart") == []
+    assert allowed == {"ka9q-web-omni.socket"}
     text = "\n".join(lines)
-    assert "ka9q-web: ka9q-web@omni.service  omni-status.local  :8083" in text
-    assert "ka9q-web: ka9q-web@zz.service  zz-status.local  :8083" in text
-    assert "stopped and disabled ka9q-web@omni.service" in text
-    assert "restarted ka9q-web@zz.service" in text
+    assert "ka9q-web port map before:" in text and "ka9q-web port map after:" in text
+    assert "ka9q-web-AI6VN.socket  AI6VN-status.local  :8081" in text
+    assert "ka9q-web-omni.socket  omni-status.local  :8081" in text
 
 
-def test_flip_with_parked_bystander_keeps_it_parked(smd, monkeypatch):
-    # omni's page was parked: the plain unit (now omni's) must not be
-    # started by the handler, and zz's page still comes up.
-    host = _Host(smd, monkeypatch, active={"ka9q-web.service"})
-    lines, allowed = _rename(smd, monkeypatch, host, "AI6VN", "zz",
-                             ["AI6VN", "omni"], ["zz", "omni"],
-                             active={"ka9q-web.service"})
-    assert "ka9q-web.service" not in allowed
-    assert "ka9q-web.service" not in host.did("restart")
-    assert "ka9q-web@zz.service" in host.did("restart")
-    assert any("left stopped" in x and "ka9q-web.service" in x for x in lines)
+def test_rename_on_unmigrated_host_migrates_and_renames(smd, monkeypatch, tmp_path):
+    # Still on the resident units: ka9q-web.service (AI6VN, 8081) and
+    # ka9q-web@omni.service, both up.  omni -> se migrates in the same step.
+    before = smd._ka9q_web_targets_for([_loc("AI6VN"), _loc("omni")])
+    legacy = {"ka9q-web.service", "ka9q-web@omni.service"}
+    h = _WHost(smd, monkeypatch, tmp_path, before, enabled=legacy,
+               active=legacy, instances=["ka9q-web@omni.service"])
+    (h.systemd / "ka9q-web.service").write_text(
+        "[Service]\nExecStart=/usr/local/sbin/ka9q-web -m AI6VN-status.local -p 8081\n")
+    h.env.mkdir(parents=True, exist_ok=True)
+    (h.env / "omni.env").write_text("STATUS=omni-status.local\nPORT=8083\n")
+    real = smd._write_ka9q_web_units
+    monkeypatch.setattr(smd, "_write_ka9q_web_units",
+                        lambda **k: h.calls.append(["WRITER"]) or real(http_get=_ok))
+    lines, allowed = _rename(smd, h, before, "omni", "se", ["AI6VN", "se"])
+    assert h.calls.count(["WRITER"]) == 1
+    for u in legacy:
+        assert ["systemctl", "disable", "--now", u] in h.calls
+        assert u not in h.active
+    # Both pages were up on the old units: both sockets stay up.
+    assert {"ka9q-web-AI6VN.socket", "ka9q-web-se.socket"} <= h.enabled & h.active
+    assert allowed == {"ka9q-web-AI6VN.socket", "ka9q-web-se.socket"}
+    assert not (h.env / "omni.env").exists()
+    assert (h.env / "se.env").read_text() == kw.env_text("se", "se-status.local", 8083)
+    assert len(_nginx_reloads(h)) == 1
+    assert h.sysctl("restart") == []
+    assert not any("left stopped" in x for x in lines)
 
 
-def test_flip_with_parked_renamed_page_starts_nothing_for_it(smd, monkeypatch):
-    host = _Host(smd, monkeypatch, active={"ka9q-web@omni.service"})
-    lines, allowed = _rename(smd, monkeypatch, host, "AI6VN", "zz",
-                             ["AI6VN", "omni"], ["zz", "omni"],
-                             active={"ka9q-web@omni.service"})
-    assert host.did("restart") == ["ka9q-web.service"]   # omni's page, new def
+def test_rename_flip_moves_the_bystander_page_without_a_restart(smd, monkeypatch, tmp_path):
+    # AI6VN -> zz beside omni: omni now sorts first and takes 8081.  Its
+    # socket is not touched; the nginx reload moves the page.
+    h, before = _station(smd, monkeypatch, tmp_path, ["AI6VN", "omni"])
+    lines, allowed = _rename(smd, h, before, "AI6VN", "zz", ["zz", "omni"])
+    assert _touching(h, "ka9q-web-omni.socket") == []
+    assert h.site.read_text() == kw.site_text([("omni", 8081), ("zz", 8083)])
+    assert (h.env / "omni.env").read_text() == \
+        kw.env_text("omni", "omni-status.local", 8081)
+    assert len(_nginx_reloads(h)) == 1
+    assert h.sysctl("restart") == []
+    assert allowed == {"ka9q-web-omni.socket", "ka9q-web-zz.socket"}
+    assert any("<- 8081 holder changes" in x for x in lines)
+
+
+def test_rename_of_a_bystander_leaves_the_8081_page_alone(smd, monkeypatch, tmp_path):
+    h, before = _station(smd, monkeypatch, tmp_path, ["AI6VN", "omni"])
+    env_before = (h.env / "AI6VN.env").read_text()
+    lines, allowed = _rename(smd, h, before, "omni", "se", ["AI6VN", "se"])
+    assert _touching(h, "ka9q-web-AI6VN.socket") == []
+    assert (h.env / "AI6VN.env").read_text() == env_before
+    assert ["systemctl", "disable", "--now", "ka9q-web-omni.socket"] in h.calls
+    assert not (h.env / "omni.env").exists()
+    assert allowed == {"ka9q-web-AI6VN.socket", "ka9q-web-se.socket"}
+    assert not any("holder" in x for x in lines)
+
+
+def test_flip_with_parked_bystander_keeps_it_parked(smd, monkeypatch, tmp_path):
+    # omni's page was parked: the writer enables every socket, so the hook
+    # switches omni's off again; zz's page still comes up.
+    h, before = _station(smd, monkeypatch, tmp_path, ["AI6VN", "omni"],
+                         parked=["omni"])
+    lines, allowed = _rename(smd, h, before, "AI6VN", "zz", ["zz", "omni"])
+    assert allowed == {"ka9q-web-zz.socket"}
+    assert "ka9q-web-omni.socket" not in h.enabled | h.active
+    assert "ka9q-web-zz.socket" in h.enabled & h.active
+    assert any("left stopped" in x and "ka9q-web-omni.socket" in x for x in lines)
+
+
+def test_flip_with_parked_renamed_page_starts_nothing_for_it(smd, monkeypatch, tmp_path):
+    h, before = _station(smd, monkeypatch, tmp_path, ["AI6VN", "omni"],
+                         parked=["AI6VN"])
+    lines, allowed = _rename(smd, h, before, "AI6VN", "zz", ["zz", "omni"])
+    assert allowed == {"ka9q-web-omni.socket"}
+    assert "ka9q-web-zz.socket" not in h.enabled | h.active
+    assert _touching(h, "ka9q-web-omni.socket") == []
+
+
+def test_page_that_was_not_up_is_disabled_after_the_writer(smd, monkeypatch, tmp_path):
+    # The writer enables every target; a page that was down before stays
+    # down, at the next boot too.
+    h, before = _station(smd, monkeypatch, tmp_path, ["AI6VN", "omni"],
+                         parked=["omni"])
+    lines, allowed = _rename(smd, h, before, "omni", "se", ["AI6VN", "se"])
+    nginx = h.index(["systemctl", "reload-or-restart", "nginx"])
+    off = h.index(["systemctl", "disable", "--now", "ka9q-web-se.socket"])
+    assert nginx < off
+    assert _touching(h, "ka9q-web-AI6VN.socket") == []
+    assert any("ka9q-web-se.socket" in x and "disabled" in x for x in lines)
+
+
+def test_hook_failure_carries_the_actions_taken(smd, monkeypatch, tmp_path):
+    h, before = _station(smd, monkeypatch, tmp_path, ["AI6VN", "omni", "se"],
+                         parked=["omni", "se"])
+    real = h.run
+
+    def run(cmd, **k):
+        if cmd == ["systemctl", "disable", "--now", "ka9q-web-sx.socket"]:
+            raise OSError("sudo went away")
+        return real(cmd, **k)
+    monkeypatch.setattr(smd, "_run", run)
+    with pytest.raises(Exception) as ei:
+        _rename(smd, h, before, "se", "sx", ["AI6VN", "omni", "sx"])
+    lines = ei.value.lines
+    assert lines[0].startswith("ka9q-web: pages rewritten")
+    assert any("ka9q-web-omni.socket" in x and "left stopped" in x for x in lines)
+    assert not any(x.startswith("  ") for x in lines)     # no port map
+
+
+def test_writer_failure_raises_and_allows_nothing(smd, monkeypatch, tmp_path):
+    h, before = _station(smd, monkeypatch, tmp_path, ["AI6VN"])
+    monkeypatch.setattr(smd, "_write_ka9q_web_units", lambda **k: False)
+    allowed = set()
+    h.targets = smd._ka9q_web_targets_for([_loc("omni")])
+    with pytest.raises(RuntimeError) as ei:
+        smd._ka9q_web_rewrite_for_rename(
+            "AI6VN", "omni", before=before,
+            was_active={"ka9q-web-AI6VN.socket": True},
+            old_status="AI6VN-status.local", allowed=allowed)
     assert allowed == set()
+    assert any("writer failed" in x for x in ei.value.lines)
 
 
-def test_rewrite_for_rename_plain_unit_env_untouched(smd, monkeypatch):
-    host = _Host(smd, monkeypatch, active={"ka9q-web.service", "ka9q-web@omni.service"})
-    lines, allowed = _rename(smd, monkeypatch, host, "omni", "se",
-                             ["AI6VN", "omni"], ["AI6VN", "se"],
-                             active={"ka9q-web.service", "ka9q-web@omni.service"})
-    assert ["systemctl", "stop", "ka9q-web@omni.service"] in host.calls
-    assert ["rm", "-f", "/etc/sigmond/ka9q-web/omni.env"] in host.calls
-    assert host.did("restart") == []
-    assert allowed == {"ka9q-web@se.service"}
+def test_hook_skips_a_host_without_ka9q_web(smd, monkeypatch, tmp_path):
+    before = smd._ka9q_web_targets_for([_loc("AI6VN")])
+    h = _WHost(smd, monkeypatch, tmp_path, before)
+    monkeypatch.setattr(smd, "_write_ka9q_web_units",
+                        lambda **k: pytest.fail("no ka9q-web here"))
+    lines = smd._ka9q_web_rewrite_for_rename(
+        "AI6VN", "omni", before=before, was_active={},
+        old_status="AI6VN-status.local", allowed=set())
+    assert lines == ["ka9q-web: no units installed here; nothing to regenerate"]
 
 
-def test_start_gate_passes_only_allowed_ka9q_web_starts(smd):
+def test_ka9q_web_present_in_either_shape(smd, monkeypatch, tmp_path):
+    h = _WHost(smd, monkeypatch, tmp_path, [])
+    assert not smd._ka9q_web_present()
+    (h.systemd / "ka9q-web@.service").write_text("legacy\n")
+    assert smd._ka9q_web_present()
+    (h.systemd / "ka9q-web@.service").unlink()
+    (h.systemd / "ka9q-web-a.socket").write_text("x\n")
+    assert smd._ka9q_web_present()
+    (h.systemd / "ka9q-web-a.socket").unlink()
+    h.env.mkdir(parents=True, exist_ok=True)
+    (h.env / "a.env").write_text("x\n")
+    assert smd._ka9q_web_present()
+
+
+def test_pages_up_reads_the_legacy_units_while_not_migrated(smd):
+    before = smd._ka9q_web_targets_for([_loc("AI6VN"), _loc("omni"), _loc("se")])
+    up = {"ka9q-web.service", "ka9q-web-se.socket"}
+    assert smd._ka9q_web_pages_up(before, lambda u: u in up) == {
+        "ka9q-web-AI6VN.socket": True,       # the resident 8081 unit
+        "ka9q-web-omni.socket": False,
+        "ka9q-web-se.socket": True}
+    assert smd._ka9q_web_pages_up(before, lambda u: u == "ka9q-web@omni.service") \
+        ["ka9q-web-omni.socket"] is True
+
+
+def test_start_gate_passes_only_ka9q_web_sockets(smd):
     seen = []
-    allowed = {"ka9q-web@se.service"}
+    allowed = {"ka9q-web-se.socket"}
     gated = smd._ka9q_web_start_gate(lambda *a: seen.append(a) or 0, allowed)
-    assert gated("start", "ka9q-web.service") == 0
-    gated("start", "ka9q-web@se.service")
+    for unit in ("ka9q-web.service", "ka9q-web@se.service",
+                 "ka9q-web-omni.socket", "ka9q-web-se@1.service"):
+        assert gated("start", unit) == 0
+    gated("start", "ka9q-web-se.socket")
     gated("start", "radiod@se.service")
-    gated("stop", "ka9q-web.service")
-    assert seen == [("start", "ka9q-web@se.service"), ("start", "radiod@se.service"),
-                    ("stop", "ka9q-web.service")]
+    gated("stop", "ka9q-web-omni.socket")
+    assert seen == [("start", "ka9q-web-se.socket"), ("start", "radiod@se.service"),
+                    ("stop", "ka9q-web-omni.socket")]
 
 
 def test_dispatch_dry_run_reaches_handler_with_hooks(smd, monkeypatch):
@@ -340,95 +428,14 @@ def test_dispatch_dry_run_reaches_handler_with_hooks(smd, monkeypatch):
     assert rr.systemctl.__name__ == "gated"
 
 
-def test_symlinked_plain_unit_is_restarted_by_the_hook(smd, monkeypatch):
-    # /etc/systemd/system/ka9q-web.service is a symlink: the planner skips
-    # it, so the handler neither stops nor starts it (web_units_for leaves
-    # it out).  The hook must restart it after the reload, or the page keeps
-    # the old -m and serves a dead status on 8081.
-    host = _Host(smd, monkeypatch, active={"ka9q-web.service", "ka9q-web@se.service"})
-    lines, allowed = _rename(smd, monkeypatch, host, "AI6VN", "omni",
-                             ["AI6VN", "se"], ["omni", "se"],
-                             active={"ka9q-web.service", "ka9q-web@se.service"},
-                             handler_web=["ka9q-web@AI6VN.service"])
-    reload_at = host.calls.index(["systemctl", "daemon-reload"])
-    restart = host.calls.index(["systemctl", "restart", "ka9q-web.service"])
-    assert reload_at < restart
-    assert "ka9q-web.service" not in allowed
-    assert "ka9q-web@se.service" not in host.did("restart")
 
-
-def test_handler_owned_unit_still_active_is_restarted_not_deferred(smd, monkeypatch):
-    # The handler's list names the plain unit, yet it is still running at
-    # hook time (the handler's stop did not take): restart it here.
-    host = _Host(smd, monkeypatch, active={"ka9q-web.service"})
-    before = smd._ka9q_web_targets_for([_loc("AI6VN")])
-    _with(monkeypatch, [_loc("omni")])
-    allowed = set()
-    smd._ka9q_web_rewrite_for_rename(
-        "AI6VN", "omni", before=before, was_active={"ka9q-web.service": True},
-        old_status="AI6VN-status.local", allowed=allowed,
-        handler_web=["ka9q-web.service", "ka9q-web@AI6VN.service"],
-        is_active=host.is_active)
-    assert host.did("restart") == ["ka9q-web.service"]
-    assert host.calls.index(["systemctl", "daemon-reload"]) < \
-        host.calls.index(["systemctl", "restart", "ka9q-web.service"])
-    assert allowed == set()
-
-
-def test_page_that_was_not_up_is_disabled_after_the_writer(smd, monkeypatch):
-    # The writer enables every target; a page that was down before stays
-    # down at the next boot too.
-    host = _Host(smd, monkeypatch, active={"ka9q-web.service"})
-    lines, allowed = _rename(smd, monkeypatch, host, "omni", "se",
-                             ["AI6VN", "omni"], ["AI6VN", "se"],
-                             active={"ka9q-web.service"})
-    writer = host.calls.index(["WRITER"])
-    disable = host.calls.index(["systemctl", "disable", "ka9q-web@se.service"])
-    assert writer < disable
-    assert "ka9q-web.service" not in host.did("disable")
-    assert any("ka9q-web@se.service" in x and "disabled" in x for x in lines)
-
-
-def test_hook_failure_carries_the_actions_taken(smd, monkeypatch):
-    host = _Host(smd, monkeypatch, active={"ka9q-web.service", "ka9q-web@omni.service"})
-    real = host.run
-
-    def run(cmd, **k):
-        if cmd[:2] == ["systemctl", "restart"]:
-            raise OSError("sudo went away")
-        return real(cmd, **k)
-    monkeypatch.setattr(smd, "_run", run)
-    with pytest.raises(Exception) as ei:
-        _rename(smd, monkeypatch, host, "AI6VN", "zz", ["AI6VN", "omni"], ["zz", "omni"],
-                active={"ka9q-web.service", "ka9q-web@omni.service"})
-    lines = ei.value.lines
-    assert "ka9q-web: stopped and disabled ka9q-web@omni.service" in lines
-    assert "ka9q-web: removed /etc/sigmond/ka9q-web/omni.env" in lines
-    assert not any(x.startswith("  ") for x in lines)     # no port map
-
-
-def test_hook_reload_failure_carries_the_writer(smd, monkeypatch):
-    host = _Host(smd, monkeypatch, active={"ka9q-web.service"})
-    real = host.run
-
-    class _Bad:
-        returncode = 1
-        stdout = stderr = ""
-
-    monkeypatch.setattr(smd, "_run", lambda cmd, **k: _Bad() if cmd == [
-        "systemctl", "daemon-reload"] else real(cmd, **k))
-    with pytest.raises(Exception) as ei:
-        _rename(smd, monkeypatch, host, "AI6VN", "omni", ["AI6VN"], ["omni"],
-                active={"ka9q-web.service"})
-    assert ei.value.lines == ["ka9q-web: units regenerated (writer ran)"]
-
-
-def test_dispatch_passes_the_handlers_web_units_to_the_hook(smd, monkeypatch):
+def test_dispatch_reads_page_state_before_the_handler(smd, monkeypatch):
+    # An unmigrated host: the 8081 page runs on the resident unit, so the
+    # page state the hook gets says up although ka9q-web-a.socket is not.
     from sigmond.commands import radiod_rename as rr
     seen = {}
 
     def fake(args):
-        rr.web_units_owned = ["ka9q-web@a.service"]
         seen["lines"] = rr.ka9q_web_rewrite("a", "b")
         return 0
 
@@ -440,8 +447,7 @@ def test_dispatch_passes_the_handlers_web_units_to_the_hook(smd, monkeypatch):
     monkeypatch.setattr(rr, "ka9q_web_rewrite", rr.ka9q_web_rewrite)
     monkeypatch.setattr(rr, "ka9q_web_port_map", rr.ka9q_web_port_map)
     monkeypatch.setattr(rr, "systemctl", rr.systemctl)
-    monkeypatch.setattr(rr, "is_active", lambda u: False)
-    monkeypatch.setattr(rr, "web_units_owned", None)
+    monkeypatch.setattr(rr, "is_active", lambda u: u == "ka9q-web.service")
     monkeypatch.setattr(smd, "_need_root", lambda name: False)
     monkeypatch.setattr(smd, "_ka9q_web_rewrite_for_rename", hook)
     monkeypatch.setattr(smd, "_radiod_conf_status", lambda i: f"{i}-status.local")
@@ -449,7 +455,8 @@ def test_dispatch_passes_the_handlers_web_units_to_the_hook(smd, monkeypatch):
     import sys as _sys
     monkeypatch.setattr(_sys, "argv", ["smd", "admin", "radiod", "rename", "a", "b", "--yes"])
     assert smd.main() == 0
-    assert seen["kw"]["handler_web"] == ["ka9q-web@a.service"]
+    assert seen["kw"]["was_active"] == {"ka9q-web-a.socket": True}
+    assert "handler_web" not in seen["kw"]
 
 
 # ------------------------------------------- lifecycle shim lookup (AC0G-B1)
@@ -472,10 +479,15 @@ def test_shim_lookup_prefers_the_running_checkout(tmp_path):
     assert fallback_shim_path("nothing", repo=repo, installed=installed) is None
 
 
-def test_repo_shim_declares_the_template():
+def test_repo_shim_declares_instance_sockets():
+    """2.91: one ka9q-web-<rid>.socket per env file; nginx is no lifecycle
+    unit of ka9q-web, so `smd stop ka9q-web` never stops it."""
     import tomllib
     from sigmond.component_state import fallback_shim_path
     path = fallback_shim_path("ka9q-web")
     assert path is not None and "etc/clients" in str(path)
     systemd = tomllib.loads(path.read_text())["systemd"]
-    assert "ka9q-web@.service" in systemd["templated_units"]
+    assert systemd["instance_units"] == ["ka9q-web-{instance}.socket"]
+    assert systemd["env_dir"] == "/etc/sigmond/ka9q-web"
+    assert systemd.get("units", []) == []
+    assert systemd.get("templated_units", []) == []

@@ -215,11 +215,11 @@ def test_track_main_conflict_refuses(tmp_path, monkeypatch, capsys):
 
 
 def test_native_disagreement_refuses(tmp_path, capsys):
-    path = _write_list(tmp_path, _rl(onion="f" * 40))
+    path = _write_list(tmp_path, _rl(wsjtx="f" * 40))
     rc, mocks = _full_suite(_args(release_list=path), smd._InstallTargets(), {})
     assert rc == 1
     _assert_nothing_changed(mocks)
-    assert "list and bin/smd disagree on onion" in capsys.readouterr().err
+    assert "list and bin/smd disagree on wsjtx" in capsys.readouterr().err
 
 
 def test_dirty_checkout_refuses_before_any_change(tmp_path):

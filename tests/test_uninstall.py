@@ -245,5 +245,155 @@ class TestSweepOrphanUnits(unittest.TestCase):
             shutil.rmtree(d)
 
 
+class TestKa9qWebFootprint(unittest.TestCase):
+    """ka9q-web 2.91: smd writes sockets, worker templates, env files and an
+    nginx site.  Uninstall removes them; nginx itself only if smd installed it."""
+
+    NAMES = ("SYSTEMD_SYSTEM", "GIT_BASE", "ETC_BASE", "VAR_LIB", "VAR_LOG",
+             "USR_LOCAL_BIN", "WEB_ENV_DIR", "NGINX_SITE", "NGINX_LINK",
+             "NGINX_LEGACY_LINK", "NGINX_MARKER")
+
+    def setUp(self):
+        import shutil
+        self.d = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.d, True)
+        d = self.d
+        self.sysd = d / "system"
+        self.sysd.mkdir()
+        for sub in ("git", "etc", "var-lib", "var-log", "bin"):
+            (d / sub).mkdir()
+        (d / "nginx" / "sites-available").mkdir(parents=True)
+        (d / "nginx" / "sites-enabled").mkdir()
+        self.env = d / "etc" / "sigmond" / "ka9q-web"
+        self.env.mkdir(parents=True)
+        self.site = d / "nginx" / "sites-available" / "sigmond-ka9q-web.conf"
+        self.link = d / "nginx" / "sites-enabled" / "sigmond-ka9q-web.conf"
+        self.legacy_link = d / "nginx" / "sites-enabled" / "ka9q-web-ws"
+        self.marker = d / "var-lib" / "nginx-installed-by-smd"
+        vals = dict(SYSTEMD_SYSTEM=self.sysd, GIT_BASE=d / "git",
+                    ETC_BASE=d / "etc", VAR_LIB=d / "var-lib",
+                    VAR_LOG=d / "var-log", USR_LOCAL_BIN=d / "bin",
+                    WEB_ENV_DIR=self.env, NGINX_SITE=self.site,
+                    NGINX_LINK=self.link, NGINX_LEGACY_LINK=self.legacy_link,
+                    NGINX_MARKER=self.marker)
+        self.saved = {n: getattr(uninstall, n, None) for n in self.NAMES}
+        for n, v in vals.items():
+            setattr(uninstall, n, v)
+        self.calls = []
+        self.saved_run = uninstall.subprocess.run
+        self.saved_geteuid = uninstall.os.geteuid
+
+        def fake_run(cmd, *a, **k):
+            self.calls.append(list(cmd))
+            if cmd[:2] == ["dpkg-query", "-W"]:
+                return subprocess.CompletedProcess(cmd, 0, "install ok installed", "")
+            return subprocess.CompletedProcess(cmd, 0, "", "")
+        uninstall.subprocess.run = fake_run
+        uninstall.os.geteuid = lambda: 0
+        self.addCleanup(self._restore)
+
+    def _restore(self):
+        for n, v in self.saved.items():
+            setattr(uninstall, n, v)
+        uninstall.subprocess.run = self.saved_run
+        uninstall.os.geteuid = self.saved_geteuid
+
+    def _lay_out(self, legacy=False):
+        s = self.sysd
+        for rid in ("kfs-a", "kfs-b"):
+            (s / f"ka9q-web-{rid}.socket").write_text("[Socket]\n")
+            (s / f"ka9q-web-{rid}@.service").write_text("[Service]\n")
+            dd = s / f"ka9q-web-{rid}@.service.d"
+            dd.mkdir()
+            (dd / "smd-cpu-affinity.conf").write_text("[Service]\n")
+            (self.env / f"{rid}.env").write_text("X=1\n")
+        (s / "other.service").write_text("[Service]\n")
+        self.site.write_text("server {}\n")
+        self.link.symlink_to(self.site)
+        if legacy:
+            for n in ("ka9q-web.service", "ka9q-web@.service",
+                      "ka9q-web-ws.socket", "ka9q-web-ws@.service"):
+                (s / n).write_text("[Unit]\n")
+            self.legacy_link.symlink_to(self.site)
+
+    def _plan(self):
+        return uninstall.plan_uninstall(
+            keep_config=False, wipe_data=False, revert_host=False,
+            remove_users=False, remove_source=False)
+
+    def _run(self):
+        rc = uninstall.execute_uninstall(self._plan())
+        self.assertEqual(rc, 0)
+
+    def test_uninstall_removes_generated_web_files(self):
+        self._lay_out()
+        self._run()
+        self.assertEqual(sorted(p.name for p in self.sysd.iterdir()),
+                         ["other.service"])
+        self.assertFalse(self.env.exists())
+        self.assertFalse(self.site.exists())
+        self.assertFalse(self.link.is_symlink())
+        self.assertIn(["systemctl", "disable", "--now", "ka9q-web-kfs-a.socket"],
+                      self.calls)
+        self.assertIn(["nginx", "-t"], self.calls)
+        self.assertIn(["systemctl", "reload", "nginx"], self.calls)
+        self.assertFalse(any(c[:2] == ["apt-get", "remove"] for c in self.calls))
+
+    def test_uninstall_keeps_preexisting_nginx(self):
+        self._lay_out()                     # no marker: nginx was not ours
+        self._run()
+        self.assertFalse(any(c[0] == "apt-get" for c in self.calls))
+        self.assertFalse(any(c[:2] == ["systemctl", "stop"] and "nginx" in c
+                             for c in self.calls))
+        self.assertFalse(any(c[:3] == ["systemctl", "disable", "nginx"]
+                             for c in self.calls))
+
+    def test_uninstall_removes_nginx_when_smd_installed_it(self):
+        self._lay_out()
+        self.marker.write_text("")
+        self._run()
+        apt = [c for c in self.calls if c[:2] == ["apt-get", "remove"]]
+        self.assertEqual(len(apt), 1)
+        self.assertIn("nginx", apt[0])
+        self.assertFalse(self.marker.exists())
+        self.assertNotIn(["systemctl", "reload", "nginx"], self.calls)
+
+    def test_uninstall_removes_legacy_leftovers(self):
+        self._lay_out(legacy=True)
+        self._run()
+        self.assertEqual(sorted(p.name for p in self.sysd.iterdir()),
+                         ["other.service"])
+        self.assertFalse(self.legacy_link.is_symlink())
+
+    def test_keep_config_keeps_the_web_env_dir(self):
+        # The env files hold each page's real port (final review C1): a
+        # reinstall after --keep-config must find them.
+        self._lay_out()
+        plan = uninstall.plan_uninstall(
+            keep_config=True, wipe_data=False, revert_host=False,
+            remove_users=False, remove_source=False)
+        body = "\n".join(render_plan(plan))
+        self.assertIn(f"KEEP {self.env}", body)
+        self.assertEqual(uninstall.execute_uninstall(plan), 0)
+        self.assertTrue((self.env / "kfs-a.env").exists())
+        self.assertFalse(self.site.exists())
+
+    def test_uninstall_dry_run_lists_web_files(self):
+        self._lay_out(legacy=True)
+        self.marker.write_text("")
+        plan = self._plan()
+        body = "\n".join(render_plan(plan))
+        for frag in ("ka9q-web-kfs-a.socket", "ka9q-web-kfs-b@.service",
+                     "ka9q-web-kfs-a@.service.d", str(self.env),
+                     "sigmond-ka9q-web.conf", "ka9q-web.service",
+                     "ka9q-web-ws"):
+            self.assertIn(frag, body)
+        self.assertIn("nginx package", body)
+        self.calls.clear()
+        self.assertEqual(uninstall.execute_uninstall(plan, dry_run=True), 0)
+        self.assertEqual(self.calls, [])
+        self.assertTrue(self.site.exists())
+
+
 if __name__ == "__main__":
     unittest.main()

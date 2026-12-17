@@ -10,6 +10,44 @@ what has run on real hardware.  A release that no station has yet installed says
 
 ---
 
+## sigmond v3.99 (draft)
+
+### What moves, and why
+
+- **ka9q-web 2.91** (nginx and socket activation, libonion dropped; source
+  `wa2n-code/ka9q-web`).  nginx serves the page and a systemd socket per radiod starts one
+  worker per browser.
+- **nginx is a new dependency.**  `smd install ka9q-web` installs it when it is missing.  The
+  default nginx site is removed only when smd installed nginx.  Uninstall removes the package
+  only in that case too.
+- **The pages stay on the same ports** (8081 first).  Each page keeps the port its env file
+  holds; only a new radiod's page gets a new one.  At most 5 browsers per page; a sixth sees
+  the page's "server not accepting new connections" popup.
+- **The upstream nginx blacklist include is not used.**  Its list is specific to the upstream
+  site; sigmond writes its own nginx site without it.
+- **A radiod-only host never gets nginx.**  It builds the ka9q-web binary, but installs no
+  nginx, no sockets and no page, unless it already serves one.
+- **`smd align` migrates existing stations** from the old resident ka9q-web, and retries on every
+  run until it succeeds.  Old unit files stay on disk, disabled, until uninstall.
+- **`smd stop ka9q-web` never stops nginx**; it acts on the sockets.
+- **A leftover onion checkout shows as a stray.**
+- **radiod counts the input blocks it overwrites before reading them** ("garbled" blocks).
+  Each one corrupts about 20 ms on every channel, and until now nothing reported it.
+  `smd status` shows the last 24 hours, and the hourly integrity check calls an hour with any
+  garbled block invalid.  A radiod without the counter reads "does not report" or "?", never 0.
+- **New hosts cap the decoders' memory traffic** on AMD CPUs that sigmond has no measured
+  entry for, so decoding cannot starve radiod.  `pm-align` adds the cap to existing Proxmox
+  hosts; create `/etc/sigmond-appliance/no-decoder-cap` to keep a host without one.
+- **Bare-OS installs now add CPU isolation to the kernel boot line** (reboot to take effect).
+  Set `write_kernel_isolation = false` under `[cpu_affinity]` to opt out.
+- **A Zen 3 laptop CPU with any radiod at 129.6 Msps runs at 3200/1400 MHz,** no longer
+  2000/1600.  At 2000 MHz, KJ6MKI's radiod fell behind once and never caught up.  A
+  station's own `[cpu_freq]` values still win.
+- **The spot database no longer locks its writers out during the 15-minute trim.**  The trim
+  finds its rows first, then deletes them 500 at a time.
+
+---
+
 ## sigmond v3.98 — blessed 2026-12-17
 
 ### What moves, and why

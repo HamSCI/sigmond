@@ -3,7 +3,10 @@
 * every unit a running component's deploy.toml declares must exist in the
   unit directory; a missing template (``x@.service``) is a fault only
   while an instance of it is enabled or active (a second radiod's
-  ka9q-web@<id>); a listed timer must be enabled, unless the component's
+  ka9q-web@<id>, old shape).  ka9q-web 2.91's ``instance_units`` expand to
+  one ka9q-web-<rid>.socket per env file, so a socket missing while its env
+  file exists faults; its per-connection worker template is not declared,
+  so no worker running is no item.  A listed timer must be enabled, unless the component's
   own service profile leaves it off (hf-timestd, ``profile_left_off``).
 * a component topology enables but whose main service is stopped (an
   operator stopped it on purpose, as KFS-OMNI does hf-timestd) raises no
@@ -123,6 +126,11 @@ def component_running(units, enabled: bool,
 # off, so neither align nor the drift report may treat them as wanted.
 HF_TIMESTD = "hf-timestd"
 
+# ka9q-web before 2.91 ran a resident ka9q-web.service; while that is still
+# enabled the station has not migrated (`smd install ka9q-web` does it).
+KA9Q_WEB = "ka9q-web"
+KA9Q_WEB_LEGACY = "ka9q-web.service"
+
 
 def profile_left_off(base: Path, name: str, *, run=None) -> tuple:
     """(the declared units the component's own service profile leaves off,
@@ -236,6 +244,14 @@ def unit_items(base: Path, enabled: Mapping[str, bool], *,
                                 f"smd start {name}"))
                 if not crashed:
                     continue
+            if (name == KA9Q_WEB and _exists(unit_dir, KA9Q_WEB_LEGACY)
+                    and is_enabled(KA9Q_WEB_LEGACY)):
+                # Old shape still resident: its env files are not sockets
+                # yet, so one pending action instead of a fault per socket.
+                out.append(Item("unit", "drift", KA9Q_WEB_LEGACY,
+                                "ka9q-web not migrated to 2.91: run smd "
+                                "install ka9q-web", "smd install ka9q-web"))
+                continue
             for u in units:
                 if not _exists(unit_dir, u):
                     if "@." in u and template_instances(u) <= 0:

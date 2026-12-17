@@ -75,6 +75,12 @@ OWNERSHIP_SKIP_DIRS = (
 )
 
 
+# Checkouts a release once shipped and no longer does.  A station upgraded
+# from an older release still has them under the base; nothing plans, pulls
+# or aligns them (the stray-checkout drift item reports them instead).
+RETIRED_CHECKOUTS = frozenset({"onion"})
+
+
 def component_checkouts(base) -> list:
     """Component checkouts under ``base``, skipping anything unreadable.
 
@@ -90,6 +96,8 @@ def component_checkouts(base) -> list:
     except OSError:
         return out
     for d in entries:
+        if d.name in RETIRED_CHECKOUTS:
+            continue
         try:
             if (d / '.git').exists():
                 out.append(d)

@@ -171,7 +171,21 @@ class InstalledPortTests(unittest.TestCase):
         self.assertEqual(viewers.installed_port(
             "ka9q-web@KFS-SW.service", 8083, self.root), 8084)
 
-    def test_plain_unit_reads_its_execstart(self):
+    def test_socket_unit_reads_its_env_file(self):
+        (self.root / "etc/sigmond/ka9q-web/KFS-SW.env").write_text(
+            "KA9Q_WEB_STATUS=KFS-SW-status.local\nKA9Q_WEB_PORT=8084\n")
+        self.assertEqual(viewers.installed_port(
+            "ka9q-web-KFS-SW.socket", 8083, self.root), 8084)
+
+    def test_socket_unit_without_env_keeps_the_computed_port(self):
+        self.assertEqual(viewers.installed_port(
+            "ka9q-web-KFS-SW.socket", 8083, self.root), 8083)
+        (self.root / "etc/sigmond/ka9q-web/KFS-SW.env").write_text(
+            "KA9Q_WEB_STATUS=x\n")
+        self.assertEqual(viewers.installed_port(
+            "ka9q-web-KFS-SW.socket", 8083, self.root), 8083)
+
+    def test_legacy_plain_unit_still_reads_execstart(self):
         (self.root / "etc/systemd/system/ka9q-web.service").write_text(
             "[Service]\nExecStart=/usr/local/sbin/ka9q-web "
             "-m a-status.local -p 8091\n")

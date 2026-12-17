@@ -159,6 +159,7 @@ try:
         HFTIMESTD_AFFINITY_UNITS as _HFTIMESTD_AFFINITY_UNITS,
         AFFINITY_UNITS as _AFFINITY_UNITS,
     )
+    from sigmond import cpu as _cpu_mod
     from sigmond.diag_drop_in import (
         run_checks  as _diag_drop_in_run_checks,
         render      as _diag_drop_in_render,
@@ -1323,21 +1324,17 @@ def _build_ka9q_radio(src_dir: Path, force: bool = False) -> bool:
     return True
 
 
-# ka9q-web and its onion dependency are native C builds (cmake/make).  A fresh
-# host may lack the toolchain, so ensure it up front rather than dying with a
-# cryptic FileNotFoundError on `cmake` mid-build.
-# libgnutls28-dev + libgcrypt20-dev are load-bearing beyond TLS: onion
-# computes the websocket Sec-WebSocket-Accept SHA1 via gnutls/gcrypt and
-# ABORTS the process at runtime when compiled without them (cmake's
-# ONION_USE_SSL=ON silently degrades if either dev package is absent at
-# configure time — GCRYPT_LIBRARY-NOTFOUND still "succeeds").
+# ka9q-web 2.91 and the WSJT-X decoders are native C builds (make/cmake).  A
+# fresh host may lack the toolchain, so ensure it up front rather than dying
+# with a cryptic FileNotFoundError on `cmake` mid-build.
 # libbsd-dev: ka9q-web includes <bsd/string.h>.  It is also in
 # _RADIOD_APT_DEPS, but install order is not guaranteed — ka9q-web can build
 # before ka9q-radio's dep pass has ever run (greenfield 2026-07-25), so the
 # web build must not borrow it from the radiod recipe.
+# libssl-dev stays: the wsjtx decoder build is not proven free of it.
+# ka9q-web 2.91 links only -lbsd -lm (no libonion, so no gnutls/gcrypt).
 _NATIVE_BUILD_DEPS = ['cmake', 'build-essential', 'libssl-dev',
-                      'libgnutls28-dev', 'libgcrypt20-dev', 'pkg-config',
-                      'libbsd-dev']
+                      'pkg-config', 'libbsd-dev']
 
 
 # How long an apt call will WAIT for the dpkg lock before giving up.
@@ -1351,7 +1348,7 @@ _NATIVE_BUILD_DEPS = ['cmake', 'build-essential', 'libssl-dev',
 #        It is held by process 2572 (unattended-upgr)
 #
 # On W3USR-019 (2026-09-18) that one collision cost the station its web UI.
-# `_install_radiod_deps` returned False, so `_build_ka9q_web_with_onion`
+# `_install_radiod_deps` returned False, so `_build_ka9q_web`
 # bailed, so `_write_ka9q_web_unit` never ran, so `smd start ka9q-web` ended
 # with "Unit ka9q-web.service not found" and the station's ka9q-web RAC link
 # was dead — while the SAME log shows the build succeeding minutes earlier,
@@ -1391,11 +1388,11 @@ def _apt(*args, **kwargs):
 
 def _ensure_native_build_deps(label: str = 'build') -> bool:
     """Ensure the apt toolchain for native C builds (cmake, a C compiler,
-    pkg-config, SSL/gnutls/gcrypt/libbsd headers) is present; install it
+    pkg-config, SSL/libbsd headers) is present; install it
     via apt-get if not.  Returns False only when it's missing AND can't be
     installed."""
     def _have_build_headers() -> bool:
-        for pc in ('gnutls', 'libgcrypt', 'libbsd'):
+        for pc in ('libbsd',):
             r = subprocess.run(['pkg-config', '--exists', pc],
                                capture_output=True)
             if r.returncode != 0:
@@ -1421,69 +1418,12 @@ def _ensure_native_build_deps(label: str = 'build') -> bool:
     return True
 
 
-def _build_onion(src_dir: Path, *, force: bool = False) -> bool:
-    lib = Path('/usr/local/lib/libonion.so')
-    if force:
-        # The source moved to a new pin: the installed library is stale
-        # whatever it links against.
-        _run(['rm', '-rf', str(src_dir / 'build')], sudo=True)
-    elif lib.exists():
-        # A libonion built without gnutls cannot do websocket handshakes —
-        # the first ws upgrade crashes the whole server ("Cant calculate
-        # SHA1 if gnutls is not compiled in! Aborting", observed on Shack2
-        # 2026-07-10).  Treat such a build as stale and rebuild now that
-        # _ensure_native_build_deps guarantees the gnutls headers.
-        r = _run(['ldd', str(lib)])
-        if 'gnutls' in (r.stdout or ''):
-            _ok('onion: already installed (gnutls-linked)')
-            return True
-        _warn('onion: installed libonion lacks gnutls — websocket upgrades '
-              'would crash ka9q-web; rebuilding')
-        _run(['rm', '-rf', str(src_dir / 'build')], sudo=True)
-    build_dir = src_dir / 'build'
-    build_dir.mkdir(exist_ok=True)
-    _info('Configuring onion ...')
-    r = _run(['cmake', '..', '-DCMAKE_INSTALL_PREFIX=/usr/local',
-              '-DHAVE_SQLITE3=OFF', '-DHAVE_REDIS=OFF', '-DHAVE_HIREDIS=OFF',
-              '-DHAVE_JPEG=OFF', '-DHAVE_PAM=OFF', '-DHAVE_SYSTEMD=OFF',
-              '-DHAVE_XML2=OFF', '-DONION_USE_SSL=ON'],
-             cwd=str(build_dir))
-    if r.returncode != 0:
-        _err(f'onion cmake failed: {r.stderr.strip()}')
-        return False
-    nproc = str(os.cpu_count() or 2)
-    _info(f'Building onion (make -j{nproc}) ...')
-    r = _run(['make', f'-j{nproc}'], cwd=str(build_dir))
-    if r.returncode != 0:
-        _err(f'onion build failed: {r.stderr[-400:]}')
-        return False
-    r = _run(['make', 'install'], cwd=str(build_dir), sudo=True)
-    if r.returncode != 0:
-        _err(f'onion install failed: {r.stderr.strip()}')
-        return False
-    _run(['ldconfig'], sudo=True)
-    _ok('onion: built and installed')
-    return True
-
-
-# onion (davidmoreno/onion) — ka9q-web's sole non-apt build dependency.  It is a
-# C library, NOT a Python package, so it cannot live in pyproject.toml; sigmond
-# owns the recipe in-tree rather than reading wsprdaemon-client/deps.conf.
-# Pinned to a known-good commit (never a bare branch/HEAD) per
-# docs/native-binaries.md — bump _ONION_COMMIT when a newer onion is validated.
-_ONION_REPO   = 'https://github.com/davidmoreno/onion.git'
-# 124c28c (2026-10-07): the onion the blessed v3.93 image built at master and
-# its ladder tested (moved from de8ea93, build-validated 2026-06-01, in v3.94:
-# every pin comes from the release, and align would otherwise rebuild the
-# v3.93 stations' ka9q-web back to the older onion).
-_ONION_COMMIT = '124c28c8f74fa73ffa2cc5a3b0273633563be366'   # master 2026-10-07, v3.93 image
-_ONION_SRC    = Path('/opt/git/sigmond/onion')      # sibling checkout (was /home/wsprdaemon/onion)
 # Where ka9q-web's own Makefile installs the binary.  Named because the build
 # reads it to decide whether a compile is needed at all.
 _KA9Q_WEB_BIN = Path('/usr/local/sbin/ka9q-web')
 
 # WSJT-X weak-signal DECODERS (jt9, wsprd) — wspr-recorder's from-source native
-# dependency, the onion analogue: sigmond builds them optimized for this host's
+# dependency: sigmond builds them optimized for this host's
 # CPU and installs to /usr/local/bin (shadowing the generic Debian `wsjtx`
 # package), NOT a catalog component.  WSJT-X is GPLv3; building on-host from the
 # retained, pinned source keeps the corresponding source present, retains the
@@ -1492,7 +1432,7 @@ _KA9Q_WEB_BIN = Path('/usr/local/sbin/ka9q-web')
 _WSJTX_REPO   = 'https://github.com/WSJTX/wsjtx.git'
 _WSJTX_TAG    = 'v3.0.2'
 _WSJTX_COMMIT = 'ccdfaf3c1c109010d15399674ce278167cfde848'   # v3.0.2 GA, 18 Jun 2026; B3-validated 2026-07-22
-_WSJTX_SRC    = Path('/opt/git/sigmond/wsjtx')      # sibling checkout, like /opt/git/sigmond/onion
+_WSJTX_SRC    = Path('/opt/git/sigmond/wsjtx')      # sibling checkout under /opt/git/sigmond
 # jt9_decode: psk-recorder's resident FT8/FT4 decoder driver (a triggered-mode
 # fork of madpsy/jt9-decode), vendored in the psk-recorder checkout.  Built as a
 # cheap add-on to the WSJT-X toolchain (needs jt9 at runtime, Qt5Core at build).
@@ -1558,7 +1498,7 @@ def _git_head(repo: Path) -> str:
 # Michael, 2026-11-20: "Any pinning or version specifications should reside
 # in the base repo and not vary per station."  The image, bare metal and
 # `smd align` are three pathways to one sigmond version, and each lands the
-# pins sigmond's own code names: the constants below for onion, wsjtx and
+# pins sigmond's own code names: the constants below for wsjtx and
 # ubersdr_wsprd, ka9q-python's compat commit for ka9q-radio
 # (_ka9q_radio_pin), and the release manifest for every checkout.
 #
@@ -1603,17 +1543,15 @@ def _remote_head(url: str) -> str:
 # Keyed by the component's NAME (the pin file's key), not by the checkout
 # directory, which tests and odd layouts may point elsewhere.
 def _native_repos() -> dict:
-    return {'onion': _ONION_REPO, 'wsjtx': _WSJTX_REPO,
-            'ubersdr_wsprd': _UBERSDR_REPO}
+    return {'wsjtx': _WSJTX_REPO, 'ubersdr_wsprd': _UBERSDR_REPO}
 
 
 def _native_constants() -> dict:
-    return {'onion': _ONION_COMMIT, 'wsjtx': _WSJTX_COMMIT,
-            'ubersdr_wsprd': _UBERSDR_COMMIT}
+    return {'wsjtx': _WSJTX_COMMIT, 'ubersdr_wsprd': _UBERSDR_COMMIT}
 
 
 def _native_pin(name: str) -> str:
-    """The commit a native source (onion, wsjtx, ubersdr_wsprd) is built
+    """The commit a native source (wsjtx, ubersdr_wsprd) is built
     from: sigmond's constant, or under SIGMOND_TRACK_MAIN=1 its remote
     default branch's newest commit.  Never a station file.  Reads the
     constants at call time, so patching one still moves the answer."""
@@ -1639,33 +1577,31 @@ def _native_build_pins() -> dict:
 
     One table, built from the constants above, so `smd update` and
     `smd doctor` cannot drift from what the builds do.  It reads the
-    constants at call time: bump `_ONION_COMMIT` and the table follows.
+    constants at call time: bump `_WSJTX_COMMIT` and the table follows.
 
-    Why it exists (2026-10-07 20:02Z): upstream onion gained its first
-    commit in four years.  Every station holds onion on branch master at the
-    pin, with no `.pin` file, so `smd update` counted that commit as
-    "behind" and planned a pull — and a service restart — for a library
-    sigmond pinned on purpose.  A pull moves the source off the commit the
-    installed libonion was built from.
+    Why it exists (2026-10-07 20:02Z): upstream gained a commit on a source
+    every station holds at the pin with no `.pin` file, so `smd update`
+    counted it as "behind" and planned a pull — and a service restart — for
+    a source sigmond pinned on purpose.  A pull moves the source off the
+    commit the installed build came from.
 
     Add a source here when a `_build_*` helper clones it under
     /opt/git/sigmond and checks a commit out.  jt9-decode does not belong:
     it lives vendored inside psk-recorder's checkout, which has its own state.
     """
-    return {_ONION_SRC.name: _native_pin('onion'),
-            _WSJTX_SRC.name: _native_pin('wsjtx'),
+    return {_WSJTX_SRC.name: _native_pin('wsjtx'),
             _UBERSDR_SRC.name: _native_pin('ubersdr_wsprd')}
 
 
 # The build that returns each pinned source to its pin, for the off-pin
 # warning.  Keyed like _native_build_pins(); a name missing here prints as is.
-_NATIVE_BUILD_OF = {'onion': 'ka9q-web', 'wsjtx': 'wsjtx-decoders',
+_NATIVE_BUILD_OF = {'wsjtx': 'wsjtx-decoders',
                     'ubersdr_wsprd': 'ubersdr-decoders'}
 
 
 # ── git inside a native source: as the tree's owner, never root ──────────
 #
-# ⛔ v3.85 shipped onion, wsjtx and ubersdr_wsprd ROOT-OWNED.  The image
+# ⛔ v3.85 shipped wsjtx and ubersdr_wsprd ROOT-OWNED.  The image
 # build runs `smd install`, which elevates itself (_need_root), so each
 # builder's `git clone` ran as root inside the sigmond-owned
 # /opt/git/sigmond.  `smd update` then refused to fetch them (sigmond#43:
@@ -1782,7 +1718,7 @@ def _native_built_from(name: str) -> str:
 
     The decoders' `.provenance` marker is what their builders trust for
     idempotency, so it comes first; the build manifest is the fallback, and
-    the only record onion has (ka9q-web's manifest)."""
+    the manifest of the builder a source rides."""
     marker = {
         _UBERSDR_SRC.name: _DECODER_DIR / 'ubersdr' / '.provenance',
         _WSJTX_SRC.name: _DECODER_DIR / 'wsjtx' / '.provenance',
@@ -2058,24 +1994,25 @@ def _native_build_failed_findings() -> list:
             data = {}
         what = ('install.sh\'s native-build run' if name == _NATIVE_FAILED_INSTALL
                 else f'the {name} build')
+        # ka9q-web is no builder of `smd admin native-build`: align builds
+        # and migrates it, and its success clears this marker.
+        retry = ('re-run `smd align --apply` (or `smd install ka9q-web`); '
+                 'a success clears this' if name == 'ka9q-web'
+                 else '`smd admin native-build --apply` retries it, and a '
+                      'success clears this')
         out.append(Finding(
             name, 'native-build-failed',
             f"{what} failed at {data.get('at', '?')}: "
-            f"{data.get('reason', '?')} — `smd admin native-build --apply` "
-            f"retries it, and a success clears this"))
+            f"{data.get('reason', '?')} — {retry}"))
     return out
 
 
 def _run_native_builder(builder: str, base: Path) -> bool:
-    """Run the build that returns a native source to its pin.  onion's is
-    ka9q-web's build, forced: its own freshness check compares only the
-    ka9q-web binary, so onion off its pin would pass it untouched."""
+    """Run the build that returns a native source to its pin."""
     if builder == 'ubersdr-decoders':
         return _build_ubersdr_decoders()
     if builder == 'wsjtx-decoders':
         return _build_wsjtx_decoders()
-    if builder == 'ka9q-web':
-        return _build_ka9q_web_with_onion(Path(base) / 'ka9q-web', force=True)
     if builder == _JT9_DECODE_BUILDER:
         return _build_jt9_decode()
     _err(f'native-build: no builder named {builder!r}')
@@ -2097,7 +2034,7 @@ def _record_native_build(builder: str, head: str, pin: str) -> None:
 
 def cmd_admin_native_build(args) -> int:
     """`smd admin native-build [--apply] [BUILDER ...]`: rebuild each native
-    source (onion, wsjtx, ubersdr_wsprd) that sits off sigmond's pin.
+    source (wsjtx, ubersdr_wsprd) that sits off sigmond's pin.
 
     Plan-first: without --apply it names each rebuild and builds nothing.
     `smd update` runs it as a step, as the smd on disk, so the pin that
@@ -2159,11 +2096,6 @@ def cmd_admin_native_build(args) -> int:
             _record_native_build(builder, head, pin)
             _clear_native_build_failed(builder)
             _ok(f'{builder}: rebuilt at {pin[:9]}')
-            if builder == 'ka9q-web':
-                # Not restarted here: install.sh and `smd update` both run
-                # this, and a viewer restart belongs with the restart step.
-                _info('restart ka9q-web to load the new libonion: '
-                      "systemctl restart 'ka9q-web@*' ka9q-web")
         else:
             _err(f'{builder}: rebuild FAILED — the source or the binary '
                  f'may still be off pin {pin[:9]}')
@@ -2365,7 +2297,6 @@ def _expected_build_pins() -> dict:
     drift-checked.  Extend as more upstream-built deps adopt the pin+manifest
     pattern (docs/native-binaries.md)."""
     return {
-        'ka9q-web': {'onion': _native_pin('onion')},
         'wsjtx-decoders': {'wsjtx': _native_pin('wsjtx')},
         'ubersdr-decoders': {'ubersdr_wsprd': _native_pin('ubersdr_wsprd')},
     }
@@ -2536,13 +2467,13 @@ def _diag_build_manifests() -> int:
     return warns
 
 
-def _build_ka9q_web_with_onion(src_dir: Path, *, force: bool = False) -> bool:
-    # `force` (smd admin native-build, onion off its pin): rebuild onion and
-    # ka9q-web even when the ka9q-web binary looks current, since that check
-    # never looks at onion.
+def _build_ka9q_web(src_dir: Path, *, force: bool = False) -> bool:
+    # `force` (smd align): rebuild even when the binary looks current.
     #
-    # ⛔ Decide whether anything needs COMPILING before touching apt, git or
-    # onion.  This used to install build deps first and ask afterwards, so a
+    # ka9q-web 2.91 needs no libonion and no ka9q-radio tree: its Makefile
+    # links -lbsd -lm and vendors the radiod files it uses.
+    #
+    # ⛔ Decide whether anything needs COMPILING before touching apt or git.  This used to install build deps first and ask afterwards, so a
     # box whose binary was already current still had to get through an apt
     # run to reach `_write_ka9q_web_unit` — and when that apt run lost a race
     # with unattended-upgrades (W3USR-019, 2026-09-18) the whole install
@@ -2559,41 +2490,9 @@ def _build_ka9q_web_with_onion(src_dir: Path, *, force: bool = False) -> bool:
             _ok('ka9q-web: already installed and current')
             rebuilt = False
 
-    onion_src = _ONION_SRC
-
     if rebuilt:
         if not _ensure_native_build_deps(label='ka9q-web'):
             return False
-        # ka9q-web compiles against the ka9q-radio source tree, so it needs
-        # radiod's full header set (libbsd, iniparser, opus, avahi, …), not
-        # just the generic toolchain.  Install order isn't guaranteed —
-        # ka9q-web can build before ka9q-radio's dep pass has ever run — so
-        # ensure the whole set here instead of chasing one missing header per
-        # greenfield run.
-        if not _install_radiod_deps():
-            return False
-        onion_url    = _ONION_REPO
-        onion_commit = _native_pin('onion')
-
-        if not onion_src.exists():
-            _info(f'Cloning onion → {onion_src} ...')
-            r = _native_clone(onion_url, onion_src)
-            if r.returncode != 0:
-                _err(f'git clone onion failed: {r.stderr.strip()}')
-                return False
-        if onion_commit and not _git_head(onion_src).startswith(onion_commit):
-            # Pin onion to the known-good commit (idempotent).  Fetch first in
-            # case an existing checkout predates the pin.  As the tree's
-            # owner, never root (_native_git).
-            _native_git(onion_src, 'fetch', '--quiet', '--tags', '--force', 'origin')
-            r = _native_git(onion_src, 'checkout', '--quiet', onion_commit)
-            if r.returncode != 0:
-                _err(f'onion: checkout {onion_commit[:12]} failed: {r.stderr.strip()}')
-                return False
-
-        if not _build_onion(onion_src, force=force):
-            return False
-
         # `make clean` first: the Makefile's config_paths.h depends only on
         # the Makefile, so a header that carries the commit never
         # regenerates on a plain `make`.
@@ -2619,9 +2518,47 @@ def _build_ka9q_web_with_onion(src_dir: Path, *, force: bool = False) -> bool:
             {'name': 'ka9q-web', 'ref': 'master', 'pin': '',
              'url': _git_remote_url(src_dir) or 'https://github.com/ka9q/ka9q-web',
              'sha': _git_head(src_dir)},
-            {'name': 'onion', 'url': _ONION_REPO, 'ref': 'master',
-             'pin': _native_pin('onion'), 'sha': _git_head(onion_src)},
-        ], builder='_build_ka9q_web_with_onion')
+        ], builder='_build_ka9q_web')
+    return True
+
+
+_NGINX_MARKER = Path('/var/lib/sigmond/nginx-installed-by-smd')
+_NGINX_DEFAULT_SITE = Path('/etc/nginx/sites-enabled/default')
+
+
+def _ensure_nginx() -> bool:
+    """nginx serves ka9q-web 2.91's page, so it must be installed.
+
+    Installs `nginx-light` when apt has a candidate for it, else `nginx`;
+    a failed install runs `apt-get update` and tries once more.  Only when THIS call installed it: write the marker (so a later removal
+    knows smd owns the package) and drop Debian's default site, which would
+    answer on port 80 ahead of sigmond's.  A pre-existing nginx is left as
+    the operator made it.  Returns False when the install fails."""
+    if shutil.which('nginx') or shutil.which('nginx', path='/usr/sbin:/sbin'):
+        return True
+    pkg = 'nginx'
+    r = _run(['apt-cache', 'policy', 'nginx-light'])
+    for line in (r.stdout or '').splitlines():
+        line = line.strip()
+        if line.startswith('Candidate:') and '(none)' not in line:
+            pkg = 'nginx-light'
+            break
+    _info(f'ka9q-web: installing {pkg} (serves the viewer page) ...')
+    r = _apt('install', '-y', '-q', pkg, sudo=True)
+    if r.returncode != 0:
+        # Stale package lists answer 404 or "no candidate" (every fleet
+        # station installs nginx during the v3.99 align): refresh, retry once.
+        _info(f'ka9q-web: {pkg} install failed; apt-get update and retry ...')
+        _apt('update', '-qq', sudo=True)
+        r = _apt('install', '-y', '-q', pkg, sudo=True)
+    if r.returncode != 0:
+        _err(f'ka9q-web: {pkg} install failed: {(r.stderr or "")[-300:]}')
+        return False
+    _run(['mkdir', '-p', str(_NGINX_MARKER.parent)], sudo=True)
+    _run(['touch', str(_NGINX_MARKER)], sudo=True)
+    _run(['rm', '-f', str(_NGINX_DEFAULT_SITE)], sudo=True)
+    _run(['systemctl', 'enable', 'nginx'], sudo=True)
+    _ok(f'ka9q-web: {pkg} installed')
     return True
 
 
@@ -2647,7 +2584,7 @@ def _build_wsjtx_decoders() -> bool:
     memory, and a fallback that has to be built before it can be used is not
     a fallback.
 
-    Treated like onion (a from-source native dependency, not a catalog
+    Treated like wsjtx (a from-source native dependency, not a catalog
     component): wspr-recorder runs `jt9` (FST4W) and `wsprd` (WSPR) by name off
     PATH, and /usr/local/bin leads /usr/bin, so this shadow takes effect with no
     binary-selection probe.  One build-only change vs upstream (noted in a dated
@@ -2685,7 +2622,7 @@ def _build_wsjtx_decoders() -> bool:
     if not _ensure_native_build_deps(label='wsjtx-decoders'):
         return False
     # WSJT-X cmake needs the full Qt5/boost/hamlib/fftw set beyond the base
-    # native toolchain (a superset of onion's deps).
+    # native toolchain.
     #
     # portaudio19-dev: FindPortaudio is a hard cmake requirement.  It used to
     # arrive only via _RADIOD_APT_DEPS, so every host that built radiod first
@@ -2905,7 +2842,7 @@ def _build_ubersdr_decoders(*, check: bool = True) -> bool:
         return False
 
     src = _UBERSDR_SRC
-    # ⛔ Clone UNPRIVILEGED, like onion, wsjtx and every catalog client.
+    # ⛔ Clone UNPRIVILEGED, like wsjtx and every catalog client.
     # /opt/git/sigmond is sigmond:sigmond with setgid (install.sh), and a
     # sudo clone lands a root-owned tree inside it.  The first draft here did
     # exactly that on a greenfield box: it created /opt/git/sigmond as
@@ -5662,7 +5599,7 @@ def _say_locally_managed(checkouts, local, say=None) -> list:
 # `.pin`, sigmond's native-build pins, ka9q-python's ka9q-radio commit.
 # `--latest` is the test-station verb that ignores all of them: each
 # checkout goes to the tip of its remote's default branch, the natively
-# built sources (ka9q-radio, onion, wsjtx, ubersdr_wsprd) rebuild there
+# built sources (ka9q-radio, wsjtx, ubersdr_wsprd) rebuild there
 # under SIGMOND_TRACK_MAIN=1, and services restart radiod-first.  Dry run
 # unless --apply.  It keeps no per-station pin state (v3.94): the next
 # `smd align --apply` returns the station to the release's pins.
@@ -5958,15 +5895,15 @@ def cmd_update(args) -> int:
         if st['error']:
             continue
         pin, at_pin, detached = st['pin'], st['at_pin'], st['detached']
-        # A source sigmond's own native build pins (onion, wsjtx).  The build
+        # A source sigmond's own native build pins (wsjtx, ubersdr_wsprd).  The build
         # checks the commit out and writes no `.pin`, so the pin checks below
         # cannot see it; the build table can.  At the pin, the planner holds
         # it and `--unpin` does not release it: a pull would move the source
-        # off the commit libonion was built from.  Off the pin, the plan runs
+        # off the commit its build came from.  Off the pin, the plan runs
         # the source's own build (`native_rebuild`), which checks the pin
         # out and rebuilds.  Neither case compares against upstream.
-        # Upstream onion gained a commit on 2026-10-07 20:02Z, and the old
-        # count turned it into `[pull] onion`.  Off the pin, the old planner
+        # Upstream gained a commit on 2026-10-07 20:02Z, and the old
+        # count turned it into a `[pull]`.  Off the pin, the old planner
         # only warned "the next build returns it", and no step of the update
         # ran that build: v3.85 → main left ubersdr_wsprd and its decoders
         # at 529ec5d after sigmond moved the pin to 8719788 (2026-11-09).
@@ -7124,6 +7061,8 @@ _PRELOAD_MODULES = {
                          # safe_write
                          'sigmond.client_identity', 'sigmond.safe_write'),
     'update': ('sigmond.radiod_confs', 'sigmond.cpu', 'sigmond.doctor', 'sigmond.wisdom', 'sigmond.update',
+               # cpu.affinity_units reads the ka9q-web env dir
+               'sigmond.ka9q_web_units',
                'sigmond.build_preflight',
                'sigmond.catalog', 'sigmond.discover', 'sigmond.provenance',
                'sigmond.installer_args', 'sigmond.sink_state',
@@ -7153,6 +7092,8 @@ _PRELOAD_MODULES = {
               # _align_units_started_at's systemd 249 fallback
               'sigmond.systemd_ts', 'sigmond.align_apply', 'sigmond.align_live',
               'sigmond.build_preflight',
+              # a ka9q-web rebuild migrates it (_ka9q_web_migrate)
+              'sigmond.ka9q_web_units',
               'sigmond.provenance', 'sigmond.catalog', 'sigmond.component_state', 'sigmond.discover',
               'sigmond.commands.uploader', 'sigmond.inprocess_senders',
               'sigmond.coordination', 'sigmond.installer_args',
@@ -7167,6 +7108,9 @@ _PRELOAD_MODULES = {
               'sigmond.catalog_prune',
               # [[systemd.moves]], run after the checkouts moved (_align_unit_moves)
               'sigmond.unit_moves',
+              # ka9q-web's migration reads each page's installed port
+              # (_ka9q_web_installed_ports -> viewers.installed_port)
+              'sigmond.viewers',
               'sigmond.topology', 'sigmond.instance',
               'sigmond.uploader_manifest', 'sigmond.environment',
               'sigmond.environment_kinds', 'sigmond.discovery',
@@ -8556,12 +8500,25 @@ def _align_restart_uploader(*, run=subprocess.run, say=print, units_out=None,
     return align_apply.Step('hs-uploader', 'restarted', '')
 
 
+# Components with no resident process to restart.  ka9q-web 2.91: nginx
+# serves the page and ka9q-web-<rid>.socket spawns one worker per browser,
+# which execs the installed binary afresh and joins radiod's status
+# multicast.  A rebuilt binary reaches the next worker, and workers
+# reconnect after a radiod restart, so no staleness or radiod-consumer rule
+# restarts it.  The catalog still says ka9q-web `requires` ka9q-radio (the
+# installer's ordering reads that); this is the exception, not that.
+_SOCKET_ACTIVATED = frozenset({'ka9q-web'})
+
+
 def _reads_radiod(component, catalog) -> bool:
     """True when ``component`` consumes radiod's RTP: the catalog's
     `requires` — the same declaration the installer orders after lan.target.
     Absent from the catalog: assume it does; one restart too many costs less
-    than a stale RTP anchor."""
+    than a stale RTP anchor.  A socket-activated component
+    (``_SOCKET_ACTIVATED``) never counts: its workers reconnect."""
     from sigmond import align_live
+    if component in _SOCKET_ACTIVATED:
+        return False
     entry = catalog.get(component) if catalog else None
     if entry is None:
         return True
@@ -8589,10 +8546,14 @@ def _align_staleness(base, services: dict, catalog=None, *, run=subprocess.run,
       names what THIS run rebuilt because its binary trailed the checkout
       (`align_apply.NATIVE_COMPONENTS`): those bytes differ, so radiod's
       binary mtime counts whether or not the checkout moved, and
-      ka9q-web's moved time is its installed binary's mtime.  A radiod an
+      ka9q-web restarts for none of it (see below).  A radiod an
       EARLIER align rebuilt and never restarted (the note
       `_align_note_radiod_rebuilt` leaves) is stale too, while that binary
       is still installed and radiod started before it was built.
+    * A socket-activated component (``_SOCKET_ACTIVATED``: ka9q-web 2.91)
+      is never ``running`` here, so it is never stale and never follows a
+      radiod restart: it has no resident process, and each worker runs the
+      installed binary afresh.
     * ``radiod_consumers``: the running services whose catalog entry
       ``requires`` ka9q-radio — the declaration the installer already uses
       to order radiod's consumers after lan.target.  A component absent
@@ -8619,7 +8580,11 @@ def _align_staleness(base, services: dict, catalog=None, *, run=subprocess.run,
             catalog = {}
     names = sorted(services)
     started_at = {c: _align_units_started_at(services[c], run=run) for c in names}
-    running = {c for c in names if started_at[c] is not None}
+    # A socket-activated component has nothing resident to restart, so it
+    # never counts as running: no staleness rule and no radiod restart
+    # restarts it (ka9q-web 2.91).
+    running = {c for c in names
+               if started_at[c] is not None and c not in _SOCKET_ACTIVATED}
     consumes = _align_consumes(base, [c for c in names if c != RADIOD])
     libs = set()
     for v in consumes.values():
@@ -8651,13 +8616,6 @@ def _align_staleness(base, services: dict, catalog=None, *, run=subprocess.run,
             moved_at[_JT9_DECODE_BUILDER] = jt9_at
             consumes['psk-recorder'] = sorted(
                 set(consumes.get('psk-recorder', ())) | {_JT9_DECODE_BUILDER})
-    if 'ka9q-web' in rebuilt and 'ka9q-web' in services:
-        try:
-            web_at = _KA9Q_WEB_BIN.stat().st_mtime
-        except OSError:
-            web_at = None
-        if web_at is not None:
-            moved_at['ka9q-web'] = max(moved_at.get('ka9q-web') or 0.0, web_at)
     # A checkout the site manages by hand (site-profile [components]
     # locally_managed) restarts nothing: whoever moves or rebuilds it
     # restarts what they choose.  Unknown, never stale (ruling 7's reading).
@@ -9359,20 +9317,189 @@ def _align_native_stale(name: str, repo: Path) -> 'str | None':
     return None
 
 
-def _align_native_build(name: str, repo: Path) -> int:
+_KA9Q_WEB_MIGRATION_NO_RESTART = ('ka9q-web: migration to 2.91 due (skipped: --no-restart) '
+                                  '- run smd align --apply without --no-restart to finish')
+_KA9Q_WEB_BUILD_HELD = ('ka9q-web: build + migration to 2.91 due (held: --no-restart) '
+                        '- run smd align --apply without --no-restart')
+# Every failure after a 2.91 build: the old units cannot serve the new
+# page (final review I2), so no message may say the old page still works.
+_KA9Q_WEB_DOWN = ('the ka9q-web page is DOWN until `smd align --apply` '
+                  '(or `smd install ka9q-web`) succeeds')
+
+
+def _align_native_build(name: str, repo: Path, *, migrate: bool = True) -> int:
     """`Ctx.native_build`: rebuild ka9q-radio or ka9q-web in place, forced.
     Never restarts anything: `_align_make_live` tells the restart stage
-    what was rebuilt, and it restarts radiod (first) or ka9q-web."""
+    what was rebuilt, and it restarts radiod (first).  ka9q-web 2.91 needs
+    no restart (socket-activated: the next worker runs the new binary);
+    a built ka9q-web is migrated instead, as `_ka9q_web_migrate` says.
+
+    A host that serves no ka9q-web page (radiod-only, or ka9q-web opted
+    out: `_ka9q_web_serves_here`) builds only: no nginx, no sockets, no
+    port, no RAC tunnel (final review I1).
+
+    ``migrate`` False (--no-restart): a migrated station builds, and the
+    next worker picks the binary up.  A station not yet migrated holds the
+    build too (final review I2): `make install` would put the 2.91 page on
+    disk under the old units, which cannot serve it.  Returns
+    align_apply.NATIVE_HELD then, with one line saying so."""
     if name == 'ka9q-radio':
         return _align_build(name, repo)
+    serves = _ka9q_web_serves_here()
+    if not migrate and serves and not _ka9q_web_migrated():
+        from sigmond.align_apply import NATIVE_HELD
+        print(f'  {_KA9Q_WEB_BUILD_HELD}')
+        return NATIVE_HELD
     print(f'  building {name} ...')
-    return 0 if _build_ka9q_web_with_onion(repo, force=True) else 1
+    if not _build_ka9q_web(repo, force=True):
+        return 1
+    if not serves:
+        print('  ka9q-web: built; this host serves no ka9q-web page '
+              '(not enabled), so no nginx or sockets')
+        return 0
+    if not migrate:
+        return 0
+    if not _ka9q_web_291_installed():
+        print(f'  {_KA9Q_WEB_WAITS_291}')
+        return 0
+    if _ka9q_web_migrate():
+        return 0
+    _err(f'ka9q-web: migration to 2.91 failed - {_ka9q_web_writer_note()}')
+    return 1
+
+
+_KA9Q_WEB_WAITS_291 = ('ka9q-web: migration to 2.91 waits for the 2.91 build '
+                       '(installed page is pre-2.91)')
+
+
+def _ka9q_web_291_installed() -> bool:
+    """ka9q-web 2.91's page is on disk: <HTML_ROOT>/version.json, which
+    2.90's make install never writes.  The migration runs only then: the
+    sockets and nginx would serve a pre-2.91 page that cannot talk to
+    them (KJ6MKI live test).  Waiting is neither a failure nor done, and
+    the marker is left alone."""
+    import sigmond.ka9q_web_units as kw
+    return (Path(kw.HTML_ROOT) / 'version.json').exists()
+
+
+def _ka9q_web_migrate() -> bool:
+    """After a ka9q-web build in align or update: nginx, then the sockets
+    and the site.  On a station still on the resident ka9q-web.service
+    this is the 2.91 migration (with nginx -t, a page check and rollback);
+    on a migrated one `_write_ka9q_web_units` changes nothing.  It replaces
+    any restart: without it a 2.91 binary would run under the legacy unit,
+    whose -p 8081 is a debug listener that serves no page.  False when
+    either step fails, which the caller reports as a failed build."""
+    _KA9Q_WEB_WRITER['down'] = None       # nginx failing: the writer never ran
+    if not _ensure_nginx():
+        return False
+    return _write_ka9q_web_units()    # True, False or KA9Q_WEB_NO_TARGETS
+
+
+def _station_enables_ka9q_web() -> bool:
+    """ka9q-web is an enabled component in this station's topology.  An
+    unreadable topology reads False: align migrates nothing on a guess."""
+    try:
+        return 'ka9q-web' in _enabled_components(_load_topology(TOPOLOGY_PATH))
+    except Exception:  # noqa: BLE001 -- no topology, no claim
+        return False
+
+
+def _ka9q_web_serves_here() -> bool:
+    """A ka9q-web build here migrates (nginx, sockets, site): ka9q-web is
+    enabled in the topology, or the station already serves a page in either
+    shape -- the resident unit enabled or active (KJ6MKI's socket
+    included), or a ka9q-web-*.socket unit file.  A radiod-only or opted-out
+    VM is none of these, and gets the binary only (final review I1)."""
+    if _station_enables_ka9q_web():
+        return True
+    from sigmond.component_state import ka9q_web_not_migrated
+    if ka9q_web_not_migrated():
+        return True
+    return any(_SYSTEMD_DIR.glob('ka9q-web-*.socket'))
+
+
+def _ka9q_web_migrated() -> bool:
+    """The station serves its pages from 2.91's sockets: a socket unit
+    this writer generated, no resident unit on, and no ka9q-web
+    native-build-failed marker (a failed or interrupted migration)."""
+    from sigmond.component_state import ka9q_web_not_migrated
+    if ka9q_web_not_migrated() or 'ka9q-web' in _native_failed_markers():
+        return False
+    return any(_ka9q_web_generated(p) for p in _SYSTEMD_DIR.glob('ka9q-web-*.socket'))
+
+
+def _ka9q_web_migration_due() -> 'str | None':
+    """Why ka9q-web still needs its 2.91 migration, or None.
+
+    Read independent of staleness: `_build_ka9q_web` writes its build
+    record BEFORE the migration runs, so after a failed migration the
+    binary reads current and no rebuild would ever retry it, and the
+    legacy unit's -p 8081 serves no page.  A station already at the 2.91
+    pin on the legacy unit (a hand install, a non-fatal writer failure in
+    `_install_ka9q_web_native`) is the same case.  Due when the binary is
+    installed, ka9q-web is enabled here, and either the resident
+    ka9q-web.service is still enabled or active, or ka9q-web's
+    native-build-failed marker stands."""
+    if not _KA9Q_WEB_BIN.exists() or not _station_enables_ka9q_web():
+        return None
+    from sigmond.component_state import ka9q_web_not_migrated
+    if ka9q_web_not_migrated():
+        return 'the resident ka9q-web unit is still enabled or active'
+    if 'ka9q-web' in _native_failed_markers():
+        return 'its native-build-failed marker stands'
+    return None
+
+
+def _align_ka9q_web_migration(steps, *, no_restart: bool = False) -> bool:
+    """--apply: migrate ka9q-web when `_ka9q_web_migration_due` says so,
+    unless this run's rebuild already tried (built, or build_failed: the
+    rebuild path migrates after every successful build, so it never runs
+    twice in one align) or held its build under --no-restart (build_held:
+    it printed the one "held" line itself).
+    Success clears the marker; failure sets it.  False when the migration
+    ran and failed.
+
+    Skipped, still "due", marker untouched and not a failure: under
+    --no-restart (the migration swaps live units), and when a step blocked
+    the alignment (_ALIGN_BLOCKING).  The next plain align migrates."""
+    if any(s.component == 'ka9q-web' and (getattr(s, 'built', False)
+                                          or getattr(s, 'build_failed', False)
+                                          or getattr(s, 'build_held', False))
+           for s in steps):
+        return True
+    why = _ka9q_web_migration_due()
+    if not why:
+        return True
+    if no_restart:
+        print(f'  {_KA9Q_WEB_MIGRATION_NO_RESTART}')
+        return True
+    if any(s.outcome in _ALIGN_BLOCKING for s in steps):
+        print('  ka9q-web: migration to 2.91 due (skipped: alignment blocked)')
+        return True
+    if not _ka9q_web_291_installed():
+        print(f'  {_KA9Q_WEB_WAITS_291}')
+        return True
+    print(f'  ka9q-web: migration to 2.91 due ({why}) ...')
+    got = _ka9q_web_migrate()
+    if got is KA9Q_WEB_NO_TARGETS:
+        # Not configured yet: neither failed nor done, marker untouched.
+        print('  ka9q-web: no radiod in coordination yet - pages not installed '
+              '(not a failure)')
+        return True
+    if got:
+        _clear_native_build_failed('ka9q-web')
+        print('  ka9q-web: migrated to 2.91 (nginx and sockets)')
+        return True
+    _err(f'ka9q-web: migration to 2.91 FAILED - {_ka9q_web_writer_note()}')
+    _mark_native_build_failed('ka9q-web', 'smd align --apply migration to 2.91 failed')
+    return False
 
 
 def _align_native_decoders(apply: bool, base, covered=(), ran_out=None,
                            failed_out=None) -> int:
     """The native rebuilds `_native_rebuilds_due` names (UberSDR decoders,
-    wsjtx decoders, onion): a checkout off sigmond's pin, or at it beside a
+    wsjtx decoders): a checkout off sigmond's pin, or at it beside a
     build from another commit.  v3.93 moved the ubersdr_wsprd checkout and
     built nothing; the decoders kept the old commit on every station.
 
@@ -9383,8 +9510,8 @@ def _align_native_decoders(apply: bool, base, covered=(), ran_out=None,
     the number due).
 
     `covered` names builders this run already rebuilt, or tried to, by
-    another route (onion rides the ka9q-web builder, which align builds
-    itself when ka9q-web moves or trails its build): skipped, so nothing
+    another route (a builder align already ran itself, for instance ka9q-web
+    when it moves or trails its build): skipped, so nothing
     builds or counts twice, and a failed ka9q-web build is not retried.
 
     ``ran_out`` collects the builders that rebuilt (dry run: that are
@@ -9447,14 +9574,10 @@ def _align_build_missing_native(name, base):
     path in _align_install_missing cannot install it.  The decoder sources
     build the way an install builds them, through _build_decoders, which
     clones each at its pin and falls back to the wsjtx build when UberSDR's
-    cannot build here.  onion builds only inside ka9q-web's install.
-
+    cannot build here.
     2026-10-28: AC0G-ND, installed before the UberSDR decoders existed, had
     no ubersdr_wsprd checkout.  align raised "not in the catalog" for it and
     stopped before wspr-recorder, restarting nothing."""
-    if name not in (_UBERSDR_SRC.name, _WSJTX_SRC.name):
-        raise RuntimeError(f'{name}: built by ka9q-web\'s install, not on its '
-                           f'own — run smd install ka9q-web')
     print(f'  {name}: building the decoders …')
     try:
         if not _build_decoders():
@@ -10681,7 +10804,9 @@ def _align_apply(args) -> int:
             say=print, prefetched=prefetched,
             chown=_align_chown, build=_align_build,
             deploy_build=lambda name, repo: _align_deploy_build(name, repo, base),
-            native_stale=_align_native_stale, native_build=_align_native_build)
+            native_stale=_align_native_stale,
+            native_build=lambda name, repo: _align_native_build(
+                name, repo, migrate=not getattr(args, 'no_restart', False)))
 
         passthrough = ['--base', str(base)]
         if getattr(args, 'allow_rollback', False):
@@ -10808,16 +10933,28 @@ def _align_apply(args) -> int:
         # file goes, and the operator catalog keeps only what differs.
         pins_failed = (_align_station_pins(True)
                        | _align_catalog_prune(True))
-        # A ka9q-web rebuild that failed blocks nothing (final review I3):
-        # the old binary keeps running, and smd doctor reads the marker.
+        # A ka9q-web rebuild that failed blocks nothing (final review I3);
+        # its page is down until a later run succeeds, and smd doctor and
+        # smd status read the marker.
         web_failed = [s for s in steps if getattr(s, 'build_failed', False)]
         for s in web_failed:
             _mark_native_build_failed(
-                s.component, 'smd align --apply rebuild failed; the old binary stays')
+                s.component, 'smd align --apply rebuild or migration failed; '
+                're-run smd align --apply (or smd install ka9q-web)')
+        no_restart = bool(getattr(args, 'no_restart', False))
         for s in steps:
             if (getattr(s, 'built', False)
-                    and s.component in align_apply.NATIVE_COMPONENTS):
+                    and s.component in align_apply.NATIVE_COMPONENTS
+                    # Under --no-restart, or while the installed page is
+                    # pre-2.91, a built ka9q-web was not migrated: its
+                    # marker stays until a migration succeeds.
+                    and not (s.component == 'ka9q-web'
+                             and (no_restart or not _ka9q_web_291_installed()))):
                 _clear_native_build_failed(s.component)
+        # A migration no rebuild in this run would reach (its build record
+        # is current), retried while it is due.
+        web_migration_failed = not _align_ka9q_web_migration(
+            steps, no_restart=no_restart)
         native_ran: list = []
         native_failed_names: list = []
         if old_code:
@@ -10841,6 +10978,8 @@ def _align_apply(args) -> int:
             native_rebuilt={b for b in native_ran
                             if b in align_apply.NATIVE_COMPONENTS})
         failures = [f'{s.component} rebuild failed' for s in web_failed]
+        if web_migration_failed:
+            failures.append('ka9q-web migration to 2.91 failed')
         if native_failed:
             failures.append(f'native rebuild failed: {", ".join(native_failed_names)}')
         if pins_failed:
@@ -11125,7 +11264,7 @@ def _align_make_live(args, rel, move_steps, *, base, catalog, now,
     lines are still written then: those checkouts did move.
 
     ``native_rebuilt``: the NATIVE_COMPONENTS the native-rebuild stage
-    rebuilt before this (onion rides ka9q-web's build): they restart as
+    rebuilt before this: they restart as
     the moves' own rebuilds do (final review M1).  A move step whose
     ka9q-web build failed (``build_failed``) restarts no ka9q-web for its
     own sake: its old binary runs on (final review I3).
@@ -11248,7 +11387,8 @@ def _align_make_live(args, rel, move_steps, *, base, catalog, now,
     routing_failed = routing_step.outcome in _ALIGN_BLOCKING
 
     # What this run rebuilt in place (a native binary that trailed its
-    # checkout): the restart stage below restarts what runs it.
+    # checkout): the restart stage below restarts what runs it (radiod;
+    # ka9q-web is socket-activated and _align_staleness never restarts it).
     rebuilt = {s.component for s in move_steps
                if getattr(s, 'built', False) and s.component in align_apply.NATIVE_COMPONENTS}
     rebuilt |= set(native_rebuilt)
@@ -11842,6 +11982,9 @@ def cmd_align(args) -> int:
         False, base, covered=rebuilds | {it.component for it in plan
                                          if it.status == 'move'},
         ran_out=native_builders)
+    web_migration_due = _ka9q_web_migration_due()
+    if web_migration_due:
+        print(f'  ka9q-web: migration to 2.91 due ({web_migration_due})')
     switched_off: list = []
     _align_follow_devices(False, start=not getattr(args, 'no_restart', False),
                           off_out=switched_off)
@@ -11922,7 +12065,8 @@ def cmd_align(args) -> int:
         sink['report'], sink['plan'] = report, plan
     else:
         _align_print_drift(report)
-    pending = (counts['move'] or rebuilds or native_due or counts['refuse'] or counts['missing'] or stale
+    pending = (counts['move'] or rebuilds or native_due or web_migration_due
+               or counts['refuse'] or counts['missing'] or stale
                or unverified or stale_now or pins_due or moves_due or rmem_due)
     return 1 if pending else 0
 
@@ -15408,20 +15552,20 @@ def _install_single_client_run(args) -> int:
             _info(f"{entry.name} is built natively by sigmond (apt deps + make install); "
                   f"use: smd install --components ka9q-radio --yes")
             return 1
-        # ka9q-web is built natively (onion + make install) — no install.sh.
+        # ka9q-web is built natively (make install) — no install.sh.
         if entry.name == 'ka9q-web':
             if dry_run:
                 _heading('install ka9q-web')
                 _info(f'repo:   {entry.repo}')
-                _info('native: onion + make install (no install.sh)')
-                _info('(dry-run) would clone ka9q-web + onion and make install')
+                _info('native: make install (no install.sh)')
+                _info('(dry-run) would clone ka9q-web and make install')
                 return 0
             if _need_root('install'):
                 return 1
             if not _release_begin():
                 return 1
             _netdiag_auto_refresh('install')
-            _heading('ka9q-web (onion + make install)')
+            _heading('ka9q-web (make install)')
             if not _install_ka9q_web_native(catalog, force=getattr(args, 'force', False),
                                             pull=pull, ref=entry.pin if rl else None):
                 return 1
@@ -15492,7 +15636,7 @@ def _install_single_client_run(args) -> int:
 
     # wspr-recorder runs jt9 (FST4W) + wsprd (WSPR) by name off PATH; build them
     # from pinned WSJT-X source, optimized for this host, BEFORE install.sh —
-    # the onion analogue (a from-source native dependency, not a catalog
+    # (a from-source native dependency, not a catalog
     # component).  Idempotent, so a no-op on reinstalls once the pin is built.
     # psk-recorder is included so its jt9 decoder option (and the jt9_decode
     # wrapper) is available regardless of install order.  NOTE (mjh): this makes
@@ -16069,7 +16213,7 @@ def _install_full_suite(args) -> int:
     if radiod_needed:
         _info('native:       radiod  (apt deps + make install)')
     if ka9q_web_needed:
-        _info('native:       ka9q-web  (onion + make install)')
+        _info('native:       ka9q-web  (make install)')
     if gmag_webui_needed:
         _info('native:       gmag-webui  (pinned Deno + static dashboard)')
     for entry in catalog_queue:
@@ -16144,7 +16288,7 @@ def _install_full_suite(args) -> int:
 
     # --- 2b. ka9q-web (C build, sigmond-native) ---
     if ka9q_web_needed:
-        _heading('ka9q-web (onion + make install)')
+        _heading('ka9q-web (make install)')
         if not _install_ka9q_web_native(
                 catalog, force=getattr(args, 'force', False), pull=pull,
                 ref=rl.components['ka9q-web'] if rl is not None else None):
@@ -16162,7 +16306,7 @@ def _install_full_suite(args) -> int:
             errors += 1
 
     # --- 2c. decoders (jt9/wsprd + jt9_decode, sigmond-native) — the
-    # from-source decoder dependency, built before install.sh (onion analogue).
+    # from-source decoder dependency, built before install.sh.
     # wspr-recorder needs jt9/wsprd; psk-recorder's jt9 option needs jt9 +
     # jt9_decode.  Both implementations are built and one is selected; see
     # tasks/decoder-ubersdr-migration.md.  (mjh: consider gating the psk-recorder trigger on
@@ -16668,9 +16812,8 @@ def _install_ka9q_web_native(catalog, *, force: bool = False,
     """Install ka9q-web natively under /opt/git/sigmond/ka9q-web.
 
     ka9q-web is a C project (no install_script): clone it via the catalog,
-    then build its onion dependency + the binary via
-    _build_ka9q_web_with_onion (recipe and onion params owned in-tree — see
-    _ONION_REPO).  `force` is accepted for signature parity with
+    then build the binary via _build_ka9q_web (the recipe is owned
+    in-tree; 2.91 needs no libonion).  `force` is accepted for signature parity with
     _install_radiod_native; the build self-checks freshness via sha256 and
     rebuilds as needed.  `pull=False` (`smd install --no-pull`) builds the
     checkout on disk as it stands.  `ref` (`smd install --release-list`)
@@ -16685,31 +16828,23 @@ def _install_ka9q_web_native(catalog, *, force: bool = False,
     except RuntimeError as exc:
         _err(f'ka9q-web clone failed: {exc}')
         return False
-    if not _build_ka9q_web_with_onion(src_dir):
+    if not _build_ka9q_web(src_dir):
         return False
-    _write_ka9q_web_unit()   # non-fatal: binary is useful even unit-less
+    if not _ka9q_web_291_installed():
+        _info(_KA9Q_WEB_WAITS_291)
+        return True
+    if not _ensure_nginx():
+        _err('ka9q-web: nginx is required to serve the viewer page')
+        return False
+    got = _write_ka9q_web_units()
+    if got is KA9Q_WEB_NO_TARGETS:
+        return True             # not configured yet: the writer warned
+    if not got:
+        # The page is the product now (retest c): the install fails.
+        _err(f'ka9q-web: binary installed but its pages are not (see above); '
+             f'{_ka9q_web_writer_note()}')
+        return False
     return True
-
-
-_KA9Q_WEB_UNIT = Path('/etc/systemd/system/ka9q-web.service')
-_KA9Q_WEB_TEMPLATE = Path('/etc/systemd/system/ka9q-web@.service')
-
-
-def _ka9q_web_port(index: int, reserved: frozenset) -> int:
-    """Port for the index-th local radiod's ka9q-web.
-
-    Index 0 is always 8081 (the RAC web proxy's localPort), whatever
-    ``reserved`` holds.  Each further radiod takes the next port counting up
-    from 8082 that no other viewer owns.
-    """
-    if index <= 0:
-        return 8081
-    port = 8081
-    for _ in range(index):
-        port += 1
-        while port in reserved:
-            port += 1
-    return port
 
 
 def _ka9q_web_local_radiods() -> list:
@@ -16726,45 +16861,98 @@ def _ka9q_web_local_radiods() -> list:
         return []
 
 
-def _ka9q_web_targets_for(radiods: list) -> list:
+def _ka9q_web_order(radiods: list) -> list:
+    """The radiods that get a page, in page order: local ones first, each
+    group by id, so the first LOCAL radiod is first however many remote ones
+    are declared.  A radiod with no status DNS gets no page."""
+    return [r for r in sorted(radiods, key=lambda r: (not getattr(r, 'is_local', True),
+                                                     r.id))
+            if r.effective_status_dns]
+
+
+def _ka9q_web_installed_ports(radiods: list, *, carry=None) -> dict:
+    """{radiod id: the port its page is installed on} for these radiods.
+
+    A page keeps its port (final review C1): KFS-OMNI-SW serves
+    ka9q-web@KFS-SW on 8084 from its env file, where the numbering gives
+    8083, the port of Phil's web-monitor.  Each radiod's port is
+    KA9Q_WEB_PORT in its env file, which the 2.91 sockets and the old
+    ka9q-web@<id>.service instances both read (viewers.installed_port).  On
+    a station not yet migrated, the first radiod with no env file takes the
+    `-p` of the old plain ka9q-web.service, unless another page holds it.
+
+    ``carry`` ({new id: old id}) is a rename: the renamed radiod reads the
+    old id's env file, so its page stays on its port.  Reads files only."""
+    from sigmond import viewers
+    from sigmond.ka9q_web_units import socket_unit
+    carry = carry or {}
+    out = {}
+    ordered = _ka9q_web_order(radiods)
+    for r in ordered:
+        port = viewers.installed_port(socket_unit(carry.get(r.id, r.id)), None)
+        if port is not None:
+            out[r.id] = port
+    if ordered and ordered[0].id not in out:
+        port = viewers.installed_port('ka9q-web.service', None,
+                                      unit_dir=_SYSTEMD_DIR)
+        if port is not None and port not in out.values():
+            out[ordered[0].id] = port
+    return out
+
+
+def _ka9q_web_targets_for(radiods: list, installed=None) -> list:
     """[(unit_name, status_dns, port)] for these radiods, local or remote; pure.
 
-    Anything with ``.id`` and ``.effective_status_dns`` will do.  Sorted by
-    id: the first gets the plain ``ka9q-web.service`` on 8081, each further
-    one ``ka9q-web@<id>.service`` on the next free port (see
-    _ka9q_web_targets).  `smd admin radiod rename` calls it on the radiod
-    list as it will be after the rename to show the port map in its plan.
+    Anything with ``.id`` and ``.effective_status_dns`` will do; ``installed``
+    is {radiod id: port} (_ka9q_web_installed_ports).  In page order
+    (_ka9q_web_order) every radiod gets its ``ka9q-web-<id>.socket``.  A
+    radiod with an installed port keeps it.  Only the others are numbered:
+    the first radiod takes 8081 (the RAC web proxy's localPort) when no page
+    holds it, any other the next port up from 8082 that no installed page
+    and no other viewer (gmag-webui's 8082, station-web's 8000) owns.  The
+    one source of every page's port: the writer, the port maps, the rename
+    hook and `smd admin viewers` all read it.
     """
+    from sigmond.ka9q_web_units import socket_unit
     try:
         from sigmond import gmag_webui as _gw
         reserved = frozenset({_gw.PORT, 8000})
     except Exception:
         reserved = frozenset({8082, 8000})
-    # Local radiods first, each group by id: the first LOCAL radiod keeps
-    # 8081 (the RAC proxy's port) however many remote ones are declared.
-    local = sorted(radiods, key=lambda r: (not getattr(r, 'is_local', True), r.id))
+    installed = installed or {}
+    ordered = _ka9q_web_order(radiods)
+    taken = {installed[r.id] for r in ordered if r.id in installed}
     out = []
-    for i, r in enumerate(x for x in local if x.effective_status_dns):
-        unit = 'ka9q-web.service' if i == 0 else f'ka9q-web@{r.id}.service'
-        out.append((unit, r.effective_status_dns,
-                    _ka9q_web_port(i, reserved)))
+    for i, r in enumerate(ordered):
+        port = installed.get(r.id)
+        if port is None:
+            if i == 0 and 8081 not in taken:
+                port = 8081
+            else:
+                port = 8082
+                while port in taken or port in reserved:
+                    port += 1
+            taken.add(port)
+        out.append((socket_unit(r.id), r.effective_status_dns, port))
     return out
 
 
-def _ka9q_web_targets() -> list:
+def _ka9q_web_targets(*, carry=None) -> list:
     """[(unit_name, status_dns, port)] — one ka9q-web per radiod in coordination.
 
-    The first local radiod (by id) keeps the plain ``ka9q-web.service`` on
-    port 8081, the RAC web proxy's localPort, so a single-radiod station is
-    unchanged.  Each further local radiod gets ``ka9q-web@<id>.service`` on
-    the next free port counting up from 8082, skipping ports other viewers
-    own (gmag-webui's 8082, station-web's 8000), so the second is 8083.
-    AC0G-B1 (2026-09-30) runs two radiods, one per RX888;
-    SIGMOND_RADIOD_STATUS is deliberately unset there (CLIENT-CONTRACT §14.2),
-    so the old single-unit writer installed nothing at all.  With no local
-    radiod declared, fall back to SIGMOND_RADIOD_STATUS as before.
+    Every radiod gets its own ``ka9q-web-<id>.socket`` on the port it is
+    installed on; a new one is numbered (_ka9q_web_targets_for): the first
+    local radiod (by id) on 8081, the RAC web proxy's localPort, each
+    further one on the next free port up from 8082.  AC0G-B1 (2026-09-30)
+    runs two radiods, one per RX888; SIGMOND_RADIOD_STATUS is deliberately
+    unset there (CLIENT-CONTRACT §14.2), so the old single-unit writer
+    installed nothing at all.  With no radiod declared, fall back to
+    SIGMOND_RADIOD_STATUS as before.  ``carry``: see
+    _ka9q_web_installed_ports.
     """
-    out = _ka9q_web_targets_for(_ka9q_web_local_radiods())
+    radiods = _ka9q_web_local_radiods()
+    out = _ka9q_web_targets_for(radiods,
+                                _ka9q_web_installed_ports(radiods, carry=carry))
     if out:
         return out
     try:
@@ -16772,57 +16960,14 @@ def _ka9q_web_targets() -> list:
             if line.startswith('SIGMOND_RADIOD_STATUS='):
                 status = line.partition('=')[2].strip().strip('"\'')
                 if status:
-                    return [('ka9q-web.service', status, 8081)]
+                    import types as _t
+                    one = [_t.SimpleNamespace(id='primary', is_local=True,
+                                              effective_status_dns=status)]
+                    return _ka9q_web_targets_for(
+                        one, _ka9q_web_installed_ports(one))
     except OSError:
         pass
     return []
-
-
-def _ka9q_web_unit_text(status: str, port: int, templated: bool) -> str:
-    """The unit body.  The template reads its -m/-p from an env file, so one
-    template serves every extra radiod and AFFINITY_UNITS can fence it.
-
-    DynamicUser: ka9q-web reads its HTML and the status multicast and writes
-    nothing, links no FFTW and opens no device.  The unit once ran as `radio`
-    with radiod's ReadWritePaths (/etc/fftw, /var/lib/ka9q-radio), copied
-    from radiod's unit; on a client host with no radiod (AC0G-B2,
-    2026-11-11) neither the user nor the paths exist, and both pages looped
-    in "activating".  A page for a remote radiod must not need radiod's
-    runtime on the host serving it."""
-    if templated:
-        desc = 'ka9q-web radiod status web UI for radiod %i'
-        env = 'EnvironmentFile=/etc/sigmond/ka9q-web/%i.env\n'
-        cmd = '/usr/local/sbin/ka9q-web -m ${KA9Q_WEB_STATUS} -p ${KA9Q_WEB_PORT}'
-        head = ('# ka9q-web@.service — generated by `smd install ka9q-web`; do not hand-edit.\n'
-                '# One instance per additional LOCAL radiod; -m/-p come from\n'
-                '# /etc/sigmond/ka9q-web/<radiod-id>.env.  The first radiod uses\n'
-                '# ka9q-web.service on port 8081 (the RAC web proxy port).\n')
-    else:
-        desc = f'ka9q-web radiod status web UI (port {port})'
-        env = ''
-        cmd = f'/usr/local/sbin/ka9q-web -m {status} -p {port}'
-        head = ('# ka9q-web.service — generated by `smd install ka9q-web`; do not hand-edit\n'
-                '# (re-run the install to regenerate).  -m targets this host\'s radiod status\n'
-                '# stream from /etc/sigmond/coordination.env; port 8081 is the RAC web\n'
-                '# proxy\'s localPort.\n')
-    return (f"""{head}
-[Unit]
-Description={desc}
-After=network-online.target
-Wants=network-online.target
-
-[Service]
-Type=simple
-DynamicUser=yes
-AmbientCapabilities=CAP_SYS_NICE
-{env}ExecStart={cmd}
-Restart=always
-RestartSec=5
-TimeoutStopSec=5
-
-[Install]
-WantedBy=multi-user.target
-""")
 
 
 def _install_if_changed(path: Path, content: str, mode: str = '644') -> Optional[bool]:
@@ -16847,47 +16992,565 @@ def _install_if_changed(path: Path, content: str, mode: str = '644') -> Optional
     return True
 
 
-def _write_ka9q_web_unit() -> bool:
-    """Render + install one ka9q-web unit per local radiod.
+_SYSTEMD_DIR = Path('/etc/systemd/system')
+# What served the page before 2.91, stopped and disabled when the sockets
+# take over: sigmond's resident unit, KJ6MKI's hand-installed socket, plus
+# every ka9q-web@<id>.service instance the writer finds
+# (_ka9q_web_legacy_units) and KJ6MKI's nginx site link below.
+_KA9Q_WEB_LEGACY_UNITS = ('ka9q-web.service', 'ka9q-web-ws.socket')
+_KJ6MKI_SITE_LINK = Path('/etc/nginx/sites-enabled/ka9q-web-ws')
+_KA9Q_WEB_MARK = 'generated by smd install ka9q-web'
 
-    Nothing else installs a unit for ka9q-web: the upstream repo's example
-    unit hardcodes KA9Q's own station (``-m hf-kfs-omni-status.local``), so
-    on a greenfield host `smd start ka9q-web` had no unit to start and the
-    component sat "inactive" forever (observed on Shack2 2026-07-10).
-    Idempotent: rewrites + daemon-reloads only on content change; enables
-    each unit (install implies enable) but never (re)starts it.  See
-    _ka9q_web_targets for which radiod gets which unit and port.
+
+def _page_ok(port: int, *, tries: int = 3) -> bool:
+    """True when http://127.0.0.1:<port>/ and /version.json both answer 200
+    (5 s timeout each, never through a proxy) and a WebSocket to /ws holds
+    (_ka9q_web_ws_ok).  nginx may need a moment after a reload, so up to
+    ``tries`` rounds one second apart."""
+    import time
+    import urllib.request
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    for attempt in range(tries):
+        if attempt:
+            time.sleep(1)
+        ok = True
+        for path in ('/', '/version.json'):
+            try:
+                with opener.open(f'http://127.0.0.1:{port}{path}', timeout=5) as r:
+                    ok = r.status == 200
+            except (OSError, ValueError):     # URLError/HTTPError are OSErrors
+                ok = False
+            if not ok:
+                break
+        if not ok:
+            _page_ok.failed = '/ and /version.json'
+        elif _ka9q_web_ws_ok(port):
+            _page_ok.failed = None
+            return True
+        else:
+            _page_ok.failed = '/ws (WebSocket)'
+    return False
+
+
+# The probe the last failed _page_ok call failed, for the rollback's text.
+_page_ok.failed = None
+
+
+def _ka9q_web_rid_for_port(port: int):
+    """The radiod whose page is on ``port``, by the env files' KA9Q_WEB_PORT."""
+    import sigmond.ka9q_web_units as kw
+    from sigmond import viewers
+    for env in sorted(Path(kw.ENV_DIR).glob('*.env')):
+        if viewers.installed_port(kw.socket_unit(env.stem), None) == port:
+            return env.stem
+    return None
+
+
+def _ka9q_web_sessions(rid: str):
+    """`systemctl show -p NConnections` of ka9q-web-<rid>.socket (no sudo),
+    or None when unreadable."""
+    try:
+        r = _run(['systemctl', 'show', '-p', 'NConnections', '--value',
+                  f'ka9q-web-{rid}.socket'])
+        return int((r.stdout or '').strip())
+    except (OSError, ValueError):
+        return None
+
+
+def _ka9q_web_ws_ok(port: int) -> bool:
+    """The page's WebSocket holds (_ka9q_web_ws_probe), or it answered
+    something other than 101 because every session is taken: with
+    MaxConnections reached nginx answers 502, and a busy page is a healthy
+    one (KJ6MKI retest: 5 open sessions rolled a working page back).  The
+    caller already checked / and /version.json."""
+    import sigmond.ka9q_web_units as kw
+    got = _ka9q_web_ws_probe(port)
+    if got == 'ok':
+        return True
+    if got != 'status':
+        return False
+    rid = _ka9q_web_rid_for_port(port)
+    n = _ka9q_web_sessions(rid) if rid else None
+    if n is not None and n >= kw.MAX_CONNECTIONS:
+        _info(f'ka9q-web {rid}: page busy ({n}/{kw.MAX_CONNECTIONS} sessions), '
+              f'WebSocket check skipped')
+        return True
+    return False
+
+
+def _ka9q_web_ws_probe(port: int) -> str:
+    """'ok', or why not: 'status' (the answer was not 101), 'closed',
+    'bytes' (not a WebSocket frame) or 'error'.
+
+    An RFC 6455 upgrade to ws://127.0.0.1:<port>/ws holds: the status
+    line is 101, the server keeps the connection open for 2 s, and any
+    bytes in those 2 s start a text or binary frame (0x81 or 0x82).
+
+    KJ6MKI's live test (systemd 249): the page and /version.json answered
+    while the worker wrote its log lines ("audio: asking radiod...") into
+    the WebSocket after the 101, and every browser dropped.  No frame is
+    required: a 2.91 worker sends frames only once radiod's status arrives,
+    and a radiod briefly down must not roll the page back.  Connect 5 s,
+    each read 2 s; stdlib only; closed cleanly with a masked close frame."""
+    import base64
+    import socket
+    import time
+    key = base64.b64encode(os.urandom(16)).decode()
+    req = (f'GET /ws HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n'
+           f'Upgrade: websocket\r\nConnection: Upgrade\r\n'
+           f'Sec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\n\r\n')
+    try:
+        s = socket.create_connection(('127.0.0.1', port), timeout=5)
+    except OSError:
+        return 'error'
+    try:
+        s.settimeout(2)
+        s.sendall(req.encode())
+        buf = b''
+        while b'\r\n\r\n' not in buf:
+            chunk = s.recv(4096)
+            if not chunk or len(buf) > 16384:
+                return 'error'
+            buf += chunk
+        head, _, data = buf.partition(b'\r\n\r\n')
+        status = head.split(b'\r\n', 1)[0].split()
+        if len(status) < 2 or status[1] != b'101':
+            return 'status'
+        end = time.monotonic() + 2
+        while True:
+            if data and data[0] not in (0x81, 0x82):
+                return 'bytes'
+            left = end - time.monotonic()
+            if left <= 0:
+                return 'ok'
+            s.settimeout(left)
+            try:
+                chunk = s.recv(4096)
+            except socket.timeout:
+                return 'ok'
+            if not chunk:
+                return 'closed'              # closed within 2 s
+            if not data:
+                data = chunk
+    except OSError:
+        return 'error'
+    finally:
+        try:
+            mask = os.urandom(4)
+            payload = bytes(b ^ mask[i % 4] for i, b in enumerate(b'\x03\xe8'))
+            s.settimeout(1)
+            s.sendall(b'\x88\x82' + mask + payload)
+            s.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass
+        s.close()
+
+
+def _ka9q_web_unit_on(unit: str) -> tuple:
+    """(enabled, active) as systemctl reports ``unit``."""
+    en = (_run(['systemctl', 'is-enabled', unit]).stdout or '').strip()
+    ac = (_run(['systemctl', 'is-active', unit]).stdout or '').strip()
+    return en == 'enabled', ac == 'active'
+
+
+def _ka9q_web_legacy_units() -> list:
+    """_KA9Q_WEB_LEGACY_UNITS plus every ka9q-web@<id>.service instance
+    systemd knows (loaded, or present as a unit file); not the template."""
+    found = list(_KA9Q_WEB_LEGACY_UNITS)
+    for argv in (['systemctl', 'list-units', '--all', '--plain', '--no-legend',
+                  'ka9q-web@*.service'],
+                 ['systemctl', 'list-unit-files', '--plain', '--no-legend',
+                  'ka9q-web@*']):
+        for line in (_run(argv).stdout or '').splitlines():
+            unit = (line.split() or [''])[0]
+            if (unit.startswith('ka9q-web@') and unit.endswith('.service')
+                    and unit != 'ka9q-web@.service' and unit not in found):
+                found.append(unit)
+    return found
+
+
+def _ka9q_web_generated(path: Path) -> bool:
+    try:
+        return _KA9Q_WEB_MARK in path.read_text()
+    except OSError:
+        return False
+
+
+def _ka9q_web_installed_ids(env_dir: Path) -> set:
+    """Radiod ids with an env file, or with a socket or worker unit this
+    writer generated.  KJ6MKI's hand-made ka9q-web-ws.socket carries no
+    mark, so it is never taken for radiod "ws"."""
+    ids = {p.stem for p in env_dir.glob('*.env')}
+    pre = 'ka9q-web-'
+    for p in _SYSTEMD_DIR.glob(pre + '*'):
+        n = p.name
+        if n.endswith('@.service'):
+            rid = n[len(pre):-len('@.service')]
+        elif n.endswith('.socket'):
+            rid = n[len(pre):-len('.socket')]
+        else:
+            continue
+        if rid and _ka9q_web_generated(p):
+            ids.add(rid)
+    return ids
+
+
+def _ka9q_web_read(path: Path) -> Optional[str]:
+    try:
+        return path.read_text()
+    except OSError:
+        return None
+
+
+class _Ka9qWebChange:
+    """What one _write_ka9q_web_units run changed on disk, kept so a failed
+    run can put every file and link back as it found them."""
+
+    def __init__(self):
+        self.files = {}   # Path -> text before, None when it did not exist
+        self.links = {}   # Path -> symlink target before, None when no link
+        self.stale = {}   # retired socket unit -> (enabled, active) before
+
+    @property
+    def changed(self) -> bool:
+        return bool(self.files or self.links or self.stale)
+
+    def write(self, path: Path, text: str) -> Optional[bool]:
+        before = _ka9q_web_read(path)
+        w = _install_if_changed(path, text)
+        if w:
+            self.files.setdefault(path, before)
+        return w
+
+    def link(self, path: Path, target: Path) -> bool:
+        if path.is_symlink() and os.readlink(path) == str(target):
+            return True
+        if path.is_symlink():
+            self.links.setdefault(path, os.readlink(path))
+        else:
+            self.links.setdefault(path, None)
+            if path.exists():
+                self.files.setdefault(path, _ka9q_web_read(path))
+        _run(['mkdir', '-p', str(path.parent)], sudo=True)
+        return _run(['ln', '-sfn', str(target), str(path)],
+                    sudo=True).returncode == 0
+
+    def remove(self, path: Path) -> None:
+        if not os.path.lexists(path):
+            return
+        if path.is_symlink():
+            self.links.setdefault(path, os.readlink(path))
+        else:
+            self.files.setdefault(path, _ka9q_web_read(path))
+        _run(['rm', '-f', str(path)], sudo=True)
+
+    def undo(self, *, daemon_reload: bool = False) -> None:
+        """Links, then files, back as they were; retired sockets back on."""
+        for path, target in self.links.items():
+            if target is None:
+                _run(['rm', '-f', str(path)], sudo=True)
+            else:
+                _run(['ln', '-sfn', target, str(path)], sudo=True)
+        for path, text in self.files.items():
+            if text is None:
+                _run(['rm', '-f', str(path)], sudo=True)
+            else:
+                _install_if_changed(path, text)
+        if daemon_reload or self.stale:
+            _run(['systemctl', 'daemon-reload'], sudo=True)
+        for unit, (en, ac) in self.stale.items():
+            if en:
+                _run(['systemctl', 'enable', '--now', unit], sudo=True)
+            elif ac:
+                _run(['systemctl', 'start', unit], sudo=True)
+
+
+def _ka9q_web_retire(rid: str, env_dir: Path, ch: _Ka9qWebChange) -> None:
+    """Stop and remove the page of a radiod that is no longer a target."""
+    from sigmond.ka9q_web_units import socket_unit, worker_template
+    sock = socket_unit(rid)
+    sock_path = _SYSTEMD_DIR / sock
+    worker_path = _SYSTEMD_DIR / worker_template(rid)
+    if _ka9q_web_generated(sock_path):
+        ch.stale[sock] = _ka9q_web_unit_on(sock)
+        _run(['systemctl', 'disable', '--now', sock], sudo=True)
+        # Accept=yes: a worker per browser outlives its socket's stop.
+        _run(['systemctl', 'stop', f'ka9q-web-{rid}@*.service'], sudo=True)
+    ch.remove(env_dir / f'{rid}.env')
+    for p in (sock_path, worker_path):
+        if _ka9q_web_generated(p):
+            ch.remove(p)
+    _ok(f'ka9q-web: retired the page of radiod {rid} (no longer in coordination)')
+
+
+# What the last failed _write_ka9q_web_units left serving, for its callers'
+# one message (_ka9q_web_writer_note): 'down' = no page serves (the resident
+# units, which cannot serve the 2.91 page, are back); 'back' = the previous
+# 2.91 pages are back and work; 'fresh' = no page was installed before;
+# None = not known (it failed before touching anything live, or a step
+# before the writer failed).
+_KA9Q_WEB_WRITER = {'down': None}
+
+
+class _Ka9qWebNoTargets:
+    """The writer's third outcome: no radiod in coordination yet, so no
+    page to write.  Not configured is no failure: truthy, so `smd install
+    ka9q-web` before `configure radiod` (bring-up's Stage 1) succeeds with
+    the writer's warning, and nothing marks a failed build.  Callers that
+    would claim a migration check for it by identity."""
+
+    def __bool__(self):
+        return True
+
+    def __repr__(self):
+        return 'KA9Q_WEB_NO_TARGETS'
+
+
+KA9Q_WEB_NO_TARGETS = _Ka9qWebNoTargets()
+
+
+def _ka9q_web_writer_note() -> str:
+    """The one line install, align, update and the rename hook print after
+    a failed writer: DOWN only when no previous page serves."""
+    down = _KA9Q_WEB_WRITER.get('down')
+    if down == 'down':
+        return _KA9Q_WEB_DOWN
+    if down == 'back':
+        return 'the previous pages are back'
+    if down == 'fresh':
+        return ('no page was installed before; fix the cause and re-run '
+                'smd install ka9q-web')
+    return 're-run `smd align --apply` (or `smd install ka9q-web`)'
+
+
+def _write_ka9q_web_units(*, http_get=None, carry=None) -> bool:
+    """Write and start ka9q-web 2.91's pages: per radiod an env file, a
+    ``ka9q-web-<id>.socket`` and its ``ka9q-web-<id>@.service`` worker
+    template, plus one nginx site with a server per radiod on its port (see
+    _ka9q_web_targets).  Moves a host off the resident ka9q-web units.
+
+    Order: write every file (only what differs) and link the site; take
+    KJ6MKI's hand-installed site link out; retire ids no longer in the
+    targets.  Nothing changed, every socket active and no legacy unit
+    running: done, nothing reloaded.  Else `nginx -t` (failing, every file
+    goes back as it was and the old units are never touched), daemon-reload,
+    stop and disable the legacy units, `enable --now` each socket,
+    `reload-or-restart nginx`, and check each page with ``http_get(port)``.
+    A failure from daemon-reload on rolls back: the sockets that were not up
+    are stopped, every file and link goes back, nginx is reloaded (after a
+    passing `nginx -t`), and the legacy units that were enabled (or
+    running) come back -- which frees the ports but serves no page, since
+    they run the 2.91 binary now.  Restarts nothing but nginx and ka9q-web
+    units.  From `nginx -t` on, SIGHUP and SIGTERM roll back like Ctrl-C,
+    and ka9q-web's native-build-failed marker stands until the commit
+    succeeds, so a killed run is retried by `smd align --apply`.
+    ``carry``: a rename's {new id: old id} (_ka9q_web_installed_ports).
     """
-    targets = _ka9q_web_targets()
+    import sigmond.ka9q_web_units as kw
+    http_get = http_get or _page_ok
+    _KA9Q_WEB_WRITER['down'] = None
+    targets = _ka9q_web_targets(carry=carry)
     if not targets:
-        _warn('ka9q-web: no local radiod status stream in coordination — unit '
+        _warn('ka9q-web: no radiod status stream in coordination — pages '
               'not installed.  Configure radiod, then re-run: '
               'smd install ka9q-web')
-        return False
-    changed = False
-    enable = []
+        return KA9Q_WEB_NO_TARGETS
+    env_dir, site = Path(kw.ENV_DIR), Path(kw.SITE_PATH)
+    site_link = Path(kw.SITE_LINK)
+    pages, sockets, files = [], [], {}
     for unit, status, port in targets:
-        if unit == 'ka9q-web.service':
-            w = _install_if_changed(_KA9Q_WEB_UNIT,
-                                    _ka9q_web_unit_text(status, port, False))
-        else:
-            inst = unit[len('ka9q-web@'):-len('.service')]
-            w1 = _install_if_changed(_KA9Q_WEB_TEMPLATE,
-                                     _ka9q_web_unit_text('', 0, True))
-            w2 = _install_if_changed(
-                Path('/etc/sigmond/ka9q-web') / f'{inst}.env',
-                f'# written by `smd install ka9q-web` for radiod {inst}\n'
-                f'KA9Q_WEB_STATUS={status}\nKA9Q_WEB_PORT={port}\n')
-            w = None if None in (w1, w2) else bool(w1 or w2)
-        if w is None:
+        rid = kw.radiod_id_of(unit)
+        if not rid:
+            _err(f'ka9q-web: {unit} is not a ka9q-web socket name')
             return False
-        changed = changed or w
-        _ok(f'ka9q-web: {unit}  -m {status} -p {port}'
-            + ('' if w else '  (already current)'))
-        enable.append(unit)
-    if changed:
-        _run(['systemctl', 'daemon-reload'], sudo=True)
-    _run(['systemctl', 'enable', *enable], sudo=True)
+        pages.append((rid, port))
+        sockets.append(unit)
+        files[env_dir / f'{rid}.env'] = kw.env_text(rid, status, port)
+        files[_SYSTEMD_DIR / unit] = kw.socket_text(rid)
+        files[_SYSTEMD_DIR / kw.worker_template(rid)] = kw.worker_text(rid, status)
+    files[site] = kw.site_text(pages)
+
+    ch = _Ka9qWebChange()
+    for path, text in files.items():
+        if ch.write(path, text) is None:
+            ch.undo()
+            return False
+    if not ch.link(site_link, site):
+        _err(f'ka9q-web: could not link {site_link}')
+        ch.undo()
+        return False
+    # KJ6MKI's hand-installed site serves 8081 too: out before `nginx -t`,
+    # so the test checks the config the reload will load.
+    if os.path.lexists(_KJ6MKI_SITE_LINK):
+        ch.remove(_KJ6MKI_SITE_LINK)
+    keep = {rid for rid, _port in pages}
+    for rid in sorted(_ka9q_web_installed_ids(env_dir) - keep):
+        _ka9q_web_retire(rid, env_dir, ch)
+
+    legacy = {u: _ka9q_web_unit_on(u) for u in _ka9q_web_legacy_units()}
+    live = [u for u, (en, ac) in legacy.items() if en or ac]
+    was_up = {s: _ka9q_web_unit_on(s)[1] for s in sockets}
+    # A no-op needs the pages answering too, else repair: a run that died
+    # between `enable --now` and the nginx reload left sockets up and no page.
+    if (not ch.changed and not live and all(was_up.values())
+            and all(http_get(port) for _u, _s, port in targets)):
+        for unit, status, port in targets:
+            _ok(f'ka9q-web: {unit}  {status}  :{port}  (already current)')
+        # Every page verified: a marker a failed run left goes (retest bug 2).
+        if 'ka9q-web' in _native_failed_markers():
+            _clear_native_build_failed('ka9q-web')
+        return True
+
+    try:
+        r = _run(['nginx', '-t'], sudo=True)
+        rc, why = r.returncode, ((r.stderr or '') + (r.stdout or '')).strip()
+    except OSError as exc:              # as root no sudo: missing nginx raises
+        rc, why = 1, f'nginx not runnable: {exc}'
+    # The resident units run the 2.91 binary by now, which cannot serve the
+    # page through them (final review I2): a failure with them back leaves
+    # no page.  On a station already on sockets the previous pages come back
+    # and work.  The callers say which (_ka9q_web_writer_note).
+    if live:
+        down = 'down'
+    elif any(was_up.values()):
+        down = 'back'
+    else:
+        down = 'fresh'          # no resident unit, no socket up before
+    if rc != 0:
+        _KA9Q_WEB_WRITER['down'] = down
+        _err('ka9q-web: nginx -t failed; the new site is withdrawn:\n' + why)
+        ch.undo()
+        return False
+
+    rolled = []
+
+    def rollback(why: str) -> bool:
+        if rolled:
+            return False
+        rolled.append(why)
+        _KA9Q_WEB_WRITER['down'] = down
+        try:            # a dropped ssh: the tty is gone, the rollback is not
+            _err(f'ka9q-web: {why}; rolling back (the new pages free their '
+                 f'ports)')
+        except OSError:
+            pass
+        for s in sockets:
+            if not was_up[s]:
+                _run(['systemctl', 'disable', '--now', s], sudo=True)
+        ch.undo(daemon_reload=True)
+        _ka9q_web_reload_if_valid()
+        for u, (en, ac) in legacy.items():
+            if en:
+                _run(['systemctl', 'enable', '--now', u], sudo=True)
+            elif ac:
+                _run(['systemctl', 'start', u], sudo=True)
+        return False
+
+    # A dropped ssh (SIGHUP) or a kill (SIGTERM) raises like Ctrl-C, so the
+    # rollback below runs (final review I3).  The marker stands for the
+    # whole commit stage and goes only on success: a SIGKILL leaves it,
+    # and align's retry (_ka9q_web_migration_due) finishes the job.
+    trapped = _ka9q_web_trap_signals()
+    try:
+        _mark_native_build_failed(
+            'ka9q-web', 'ka9q-web page change in progress or interrupted; '
+            'run smd align --apply')
+        ok = _ka9q_web_commit(targets, sockets, live, http_get, rollback)
+        if ok:
+            _clear_native_build_failed('ka9q-web')
+        return ok
+    except BaseException:
+        # Ctrl-C, a dropped ssh, an OSError: never leave the old units
+        # stopped with nginx not serving the new site.
+        _ka9q_web_ignore_signals(trapped)
+        rollback('interrupted')
+        raise
+    finally:
+        _ka9q_web_restore_signals(trapped)
+
+
+def _ka9q_web_trap_signals() -> dict:
+    """SIGHUP and SIGTERM raise SystemExit(128 + signo) until
+    _ka9q_web_restore_signals: {signal: the handler it replaced}.  Only the
+    main thread may set handlers; elsewhere nothing is trapped."""
+    import signal as _sig
+
+    def _raise(signum, _frame):
+        raise SystemExit(128 + signum)
+    prev = {}
+    for sig in (_sig.SIGHUP, _sig.SIGTERM):
+        try:
+            prev[sig] = _sig.signal(sig, _raise)
+        except (ValueError, OSError):
+            pass
+    return prev
+
+
+def _ka9q_web_ignore_signals(trapped: dict) -> None:
+    """While the rollback runs, a second SIGHUP or SIGTERM must not cut it
+    short."""
+    import signal as _sig
+    for sig in trapped:
+        try:
+            _sig.signal(sig, _sig.SIG_IGN)
+        except (ValueError, OSError):
+            pass
+
+
+def _ka9q_web_restore_signals(trapped: dict) -> None:
+    import signal as _sig
+    for sig, handler in trapped.items():
+        try:
+            _sig.signal(sig, _sig.SIG_DFL if handler is None else handler)
+        except (ValueError, OSError, TypeError):
+            pass
+
+
+def _ka9q_web_reload_if_valid() -> None:
+    """The rollback's nginx reload, only after `nginx -t` passes: a config
+    that fails (the operator's own site, say) is reported and nginx keeps
+    what it runs (final review M4)."""
+    try:
+        r = _run(['nginx', '-t'], sudo=True)
+        rc, why = r.returncode, ((r.stderr or '') + (r.stdout or '')).strip()
+    except OSError as exc:
+        rc, why = 1, f'nginx not runnable: {exc}'
+    if rc != 0:
+        try:
+            _warn('ka9q-web: nginx -t fails after the rollback; nginx not '
+                  'reloaded:\n' + why)
+        except OSError:
+            pass
+        return
+    _run(['systemctl', 'reload', 'nginx'], sudo=True)
+
+
+def _ka9q_web_commit(targets, sockets, live, http_get, rollback) -> bool:
+    """Steps after `nginx -t` of _write_ka9q_web_units; any failure
+    returns rollback(why)."""
+    if _run(['systemctl', 'daemon-reload'], sudo=True).returncode != 0:
+        return rollback('systemctl daemon-reload failed')
+    for u in live:
+        if _run(['systemctl', 'disable', '--now', u], sudo=True).returncode != 0:
+            return rollback(f'could not stop {u}')
+        if u == 'ka9q-web-ws.socket':      # KJ6MKI's per-browser workers
+            _run(['systemctl', 'stop', 'ka9q-web-ws@*.service'], sudo=True)
+        _ok(f'ka9q-web: stopped and disabled {u} (replaced by socket activation)')
+    for s in sockets:
+        if _run(['systemctl', 'enable', '--now', s], sudo=True).returncode != 0:
+            return rollback(f'could not start {s}')
+    # A disabled nginx would drop every page at the next boot (M3).
+    _run(['systemctl', 'enable', 'nginx'], sudo=True)
+    if _run(['systemctl', 'reload-or-restart', 'nginx'],
+            sudo=True).returncode != 0:
+        return rollback('nginx did not (re)start; is a page port taken?')
+    for unit, status, port in targets:
+        if not http_get(port):
+            what = getattr(http_get, 'failed', None) or '/ and /version.json'
+            return rollback(f'the page on :{port} ({unit}) failed its '
+                            f'{what} check')
+    for unit, status, port in targets:
+        _ok(f'ka9q-web: {unit}  {status}  :{port}')
     return True
 
 
@@ -16930,158 +17593,170 @@ def _radiods_renamed(radiods: list, old: str, new: str) -> list:
     return out
 
 
-def _ka9q_web_holder(radiods: list):
-    """The id of the radiod the plain unit (port 8081) serves, or None."""
-    local = sorted((r for r in radiods if r.effective_status_dns),
-                   key=lambda r: r.id)
-    return local[0].id if local else None
+def _ka9q_web_holder(targets: list):
+    """The id of the radiod whose page is on port 8081 in these targets, or None."""
+    from sigmond.ka9q_web_units import radiod_id_of
+    for unit, _status, port in targets:
+        if port == 8081:
+            return radiod_id_of(unit)
+    return None
+
+
+def _ka9q_web_rename_carry(old: str, new: str, old_status: str) -> dict:
+    """{new id: old id} for a rename, keyed as _radiods_renamed renames: by
+    id, or by status DNS where bring-up keyed the radiod that way."""
+    from sigmond.radiod_rename import default_status
+    return {new: old, default_status(new): old_status}
 
 
 def _ka9q_web_port_map_for_rename(old: str, new: str):
     """(before lines, after lines) of the ka9q-web port map for a rename,
-    computed in memory; the after map marks a changed 8081 holder (spec
-    §10.2: shown in the plan, not discovered)."""
+    computed in memory from the installed ports, as the rename hook's
+    writer will read them (spec §10.2: shown in the plan, not discovered).
+    Each page keeps its port, the renamed radiod's included; the after map
+    marks a changed 8081 holder."""
     from sigmond.radiod_rename import default_status
     local = _ka9q_web_local_radiods()
-    before = _ka9q_web_targets_for(local)
+    before = _ka9q_web_targets_for(local, _ka9q_web_installed_ports(local))
     if not before:
         return None
+    old_status = _radiod_conf_status(old)
     renamed = _radiods_renamed(local, old, new)
-    after = _ka9q_web_targets_for(renamed)
-    was = _ka9q_web_holder(local)
-    rename = {old: new, _radiod_conf_status(old): default_status(new)}
-    changed = rename.get(was, was) != _ka9q_web_holder(renamed)
+    after = _ka9q_web_targets_for(renamed, _ka9q_web_installed_ports(
+        renamed, carry=_ka9q_web_rename_carry(old, new, old_status)))
+    was = _ka9q_web_holder(before)
+    rename = {old: new, old_status: default_status(new)}
+    changed = rename.get(was, was) != _ka9q_web_holder(after)
     return (_ka9q_web_port_map(before),
             _ka9q_web_port_map(after, holder_changed=changed))
 
 
+def _ka9q_web_present() -> bool:
+    """ka9q-web is installed here in either shape: 2.91's (an env file or a
+    ``ka9q-web-*.socket`` unit file) or the resident one's (the plain or
+    the template unit file)."""
+    import sigmond.ka9q_web_units as kw
+    if any(Path(kw.ENV_DIR).glob('*.env')):
+        return True
+    if any(_SYSTEMD_DIR.glob('ka9q-web-*.socket')):
+        return True
+    return any((_SYSTEMD_DIR / n).exists()
+               for n in ('ka9q-web.service', 'ka9q-web@.service'))
+
+
+def _ka9q_web_pages_up(targets, is_active) -> dict:
+    """{socket unit: its radiod's page is up} for these targets.  Up when
+    the socket is active, or, on a station not yet migrated, the resident
+    unit that served the same page is: ka9q-web.service (or KJ6MKI's
+    ka9q-web-ws.socket) on 8081, ka9q-web@<id>.service elsewhere."""
+    from sigmond.ka9q_web_units import radiod_id_of
+    out = {}
+    for unit, _status, port in targets:
+        names = [unit]
+        if port == 8081:
+            names += ['ka9q-web.service', 'ka9q-web-ws.socket']
+        else:
+            names.append(f'ka9q-web@{radiod_id_of(unit)}.service')
+        out[unit] = any(is_active(n) for n in names)
+    return out
+
+
+def _ka9q_web_8081_status(targets):
+    for _unit, status, port in targets:
+        if port == 8081:
+            return status
+    return None
+
+
 def _ka9q_web_rewrite_for_rename(old: str, new: str, *, before: list,
                                  was_active: dict, old_status: str,
-                                 allowed: set, handler_web=None,
-                                 is_active=None) -> list:
-    """After a rename's writes: regenerate the ka9q-web units and leave each
+                                 allowed: set) -> list:
+    """After a rename's writes: rewrite the ka9q-web pages and leave each
     radiod's page up exactly when it was up before.  Returns lines to print.
 
     The dispatch takes, before the handler touches anything, ``before``
-    (_ka9q_web_targets()), ``was_active`` (unit -> is-active for each of
-    them) and ``old_status`` (radiod@<old>'s status).  A page belongs to a
-    radiod, not to a unit name: when the rename changes the sort order the
-    plain unit (8081) passes to another radiod, so each target after is
-    matched to the unit that served the same radiod before.
+    (_ka9q_web_targets()), ``was_active`` (_ka9q_web_pages_up of them:
+    socket -> its page was up) and ``old_status`` (radiod@<old>'s status).
+    A page belongs to a radiod, keyed by its status.  Each page keeps the
+    port it is installed on; the renamed radiod's page keeps its own, since
+    the writer reads the old id's env file for the new id (``carry``).
 
-    The handler has already rewritten the plain unit file and runs its own
-    daemon-reload only after this hook, so the writer may see nothing to
-    change; reload here before any restart or a unit comes back with its
-    old ``-m``.  ``handler_web`` is the handler's own list of the
-    ka9q-web units it stops and starts again (radiod_rename.web_units_for,
-    published as ``web_units_owned``); the starts of those that were up are
-    deferred to the handler so they follow radiod@<new>, unless the unit is
-    still active here (the handler did not stop it), when it is restarted
-    now.  ``allowed`` is filled with the ka9q-web units the handler may
-    start; the dispatch gates the handler's other ka9q-web starts on it
-    (_ka9q_web_start_gate).  A page that was not up before is disabled
-    again after the writer (which enables every target).
+    _write_ka9q_web_units is the whole change: it retires
+    ka9q-web-<old>.*, writes ka9q-web-<new>.*, daemon-reloads, enables
+    every socket, reloads nginx once and checks each page (rolling back on
+    a failure); on a station still on the resident units it migrates it
+    too.  Nothing is restarted: a worker is spawned per connection and an
+    old one ends with its browser session.  The writer enables every
+    target, so a page that was not up before is disabled and stopped
+    again here.  ``allowed`` is filled with the sockets whose page was up:
+    the only ka9q-web units the handler may start (_ka9q_web_start_gate).
 
-    On a failure after the writer ran, the exception raised carries
-    ``lines``: the actions already taken, for the handler's exit-4 report.
+    A failure raises with ``lines``: the ka9q-web actions already taken,
+    for the handler's exit-4 report.
     """
     from sigmond.radiod_rename import default_status
-    if is_active is None:
-        from sigmond.commands.radiod_rename import is_active
     new_status = default_status(new)
-    if not (_KA9Q_WEB_UNIT.exists() or _KA9Q_WEB_TEMPLATE.exists()):
+    if not _ka9q_web_present():
         return ['ka9q-web: no units installed here; nothing to regenerate']
-    after = _ka9q_web_targets()
+    carry = _ka9q_web_rename_carry(old, new, old_status)
+    after = _ka9q_web_targets(carry=carry)
     if not after:
         return ['ka9q-web: no local radiod in coordination; units left as '
                 'they are']
+
+    def renamed(status):
+        return new_status if status == old_status else status
+
+    page_up = {}
+    for unit, status, _port in before:
+        key = renamed(status)
+        page_up[key] = page_up.get(key, False) or bool(was_active.get(unit))
+    holder_was = _ka9q_web_8081_status(before)
+    changed = (holder_was is not None
+               and renamed(holder_was) != _ka9q_web_8081_status(after))
     lines = ['ka9q-web port map before:',
              *(f'  {x}' for x in _ka9q_web_port_map(before)),
              'ka9q-web port map after:',
-             *(f'  {x}' for x in _ka9q_web_port_map(after))]
-    if not _write_ka9q_web_unit():
-        raise RuntimeError('ka9q-web unit writer failed')
-    taken = ['ka9q-web: units regenerated (writer ran)']
+             *(f'  {x}' for x in _ka9q_web_port_map(after,
+                                                    holder_changed=changed))]
+    if not _write_ka9q_web_units(carry=carry):
+        e = RuntimeError('ka9q-web unit writer failed')
+        e.lines = ['ka9q-web: the unit writer failed (see above); '
+                   + _ka9q_web_writer_note()]
+        raise e
+    taken = [f'ka9q-web: pages rewritten (writer ran: ka9q-web-{old}.* '
+             f'retired, ka9q-web-{new}.* written, nginx reloaded)']
     try:
-        _ka9q_web_settle_after_rename(
-            old, new, before=before, after=after, was_active=was_active,
-            old_status=old_status, new_status=new_status, allowed=allowed,
-            handler_web=handler_web, is_active=is_active, taken=taken)
+        for unit, status, port in after:
+            # A radiod the before map did not have: the writer's state.
+            if page_up.get(status, True):
+                allowed.add(unit)
+                continue
+            r = _run(['systemctl', 'disable', '--now', unit], sudo=True)
+            taken.append(f'ka9q-web: {unit} serves {status}, whose page was '
+                         f'not running: left stopped and disabled'
+                         + ('' if r.returncode == 0 else '  (FAILED)'))
     except Exception as e:
         try:
             e.lines = list(taken)
         except AttributeError:
             raise RuntimeError(str(e)) from e
         raise
-    return lines + taken[1:]
-
-
-def _ka9q_web_settle_after_rename(old, new, *, before, after, was_active,
-                                  old_status, new_status, allowed,
-                                  handler_web, is_active, taken) -> None:
-    """The body of _ka9q_web_rewrite_for_rename after the writer: append
-    each action to ``taken`` as it is done."""
-    r = _run(['systemctl', 'daemon-reload'], sudo=True)
-    if r.returncode != 0:
-        raise RuntimeError('systemctl daemon-reload failed after the '
-                           'ka9q-web units were written')
-
-    # The page each radiod (keyed by its status after the rename) had.
-    page_was_up = {}
-    for unit, status, _port in before:
-        key = new_status if status == old_status else status
-        page_was_up[key] = page_was_up.get(key, False) or bool(was_active.get(unit))
-    # What the handler will start after radiod@<new>: its own list
-    # (radiod_rename.web_units_for), each under its new name, if it was up.
-    if handler_web is None:
-        handler_web = [f'ka9q-web@{old}.service']
-    handler_starts = set()
-    for w in handler_web:
-        if was_active.get(w):
-            handler_starts.add(f'ka9q-web@{new}.service'
-                               if w == f'ka9q-web@{old}.service' else w)
-
-    then = {unit: (status, port) for unit, status, port in before}
-    now = {unit: (status, port) for unit, status, port in after}
-    for unit, status, port in before:
-        if unit not in now:
-            _run(['systemctl', 'stop', unit], sudo=True)
-            _run(['systemctl', 'disable', unit], sudo=True)
-            taken.append(f'ka9q-web: stopped and disabled {unit}')
-            if unit.startswith('ka9q-web@'):
-                inst = unit[len('ka9q-web@'):-len('.service')]
-                env = f'/etc/sigmond/ka9q-web/{inst}.env'
-                _run(['rm', '-f', env], sudo=True)
-                taken.append(f'ka9q-web: removed {env}')
-    for unit, status, port in after:
-        if page_was_up.get(status, False):
-            if unit in handler_starts and not is_active(unit):
-                allowed.add(unit)
-                continue
-            if (unit not in handler_starts and then.get(unit) == (status, port)
-                    and is_active(unit)):
-                continue
-            r = _run(['systemctl', 'restart', unit], sudo=True)
-            taken.append(f'ka9q-web: restarted {unit} ({status} :{port})'
-                         + ('' if r.returncode == 0 else '  (FAILED)'))
-        else:
-            if is_active(unit):
-                _run(['systemctl', 'stop', unit], sudo=True)
-            # The writer enables every target; this page was not up.
-            _run(['systemctl', 'disable', unit], sudo=True)
-            taken.append(f'ka9q-web: {unit} serves {status}, whose page was '
-                         f'not running: left stopped and disabled')
+    return lines + taken
 
 
 def _ka9q_web_start_gate(systemctl, allowed: set):
     """Wrap the rename handler's systemctl so its `start` of a ka9q-web unit
-    goes through only for units in ``allowed`` (filled by
+    goes through only for the sockets in ``allowed`` (filled by
     _ka9q_web_rewrite_for_rename): a page that was parked stays parked, and
-    no start is sent to a unit the writer did not generate."""
+    no start reaches a resident unit the writer has migrated away from or
+    a worker."""
+    from sigmond.ka9q_web_units import radiod_id_of
+
     def gated(*args):
         if (len(args) == 2 and args[0] == 'start'
                 and args[1].startswith('ka9q-web')
-                and args[1] not in allowed):
+                and not (args[1] in allowed and radiod_id_of(args[1]))):
             return 0
         return systemctl(*args)
     return gated
@@ -18854,7 +19529,7 @@ def _ensure_other_affinity_drop_ins(topology_cpu_affinity=None) -> bool:
     """
     try:
         from sigmond.cpu import (compute_affinity_plan as _cplan,
-                                  AFFINITY_UNITS as _AU,
+                                  affinity_units as _affinity_units,
                                   cpu_list_str as _cls)
     except ImportError:
         return False
@@ -18872,7 +19547,9 @@ def _ensure_other_affinity_drop_ins(topology_cpu_affinity=None) -> bool:
     if removed:
         wrote_any = True
 
-    # Write template-level smd drop-ins for all AFFINITY_UNITS
+    # Write template-level smd drop-ins for all AFFINITY_UNITS, plus this
+    # host's per-radiod ka9q-web worker templates (cpu.affinity_units).
+    _AU = _affinity_units()
     for unit in _AU:
         if _write_affinity_drop_in(unit, other_cpus, label) == 'wrote':
             wrote_any = True
@@ -19294,9 +19971,10 @@ def _pin_service_units(units, *, topology_cpu_affinity=None) -> tuple:
     """
     from sigmond.cpu import _template_name as _tmpl, _cpus_to_range_str
     keys = []
+    fenced = _cpu_mod.affinity_units()
     for unit in units:
-        key = unit if unit in _AFFINITY_UNITS else _tmpl(unit)
-        if key not in _AFFINITY_UNITS:
+        key = unit if unit in fenced else _tmpl(unit)
+        if key not in fenced:
             return 'error', (f'{unit} is not in AFFINITY_UNITS '
                              '(lib/sigmond/cpu.py); nothing pins it')
         if key not in keys:
@@ -19672,7 +20350,7 @@ def cmd_diag_cpu_affinity(args) -> int:
             _run(['rm', '-f', str(stale)], sudo=True)
             _info('removed stale radiod@.service template drop-in')
 
-        for unit in _AFFINITY_UNITS:
+        for unit in _cpu_mod.affinity_units():
             label = f'other → CPUs {_cpu_list_str(other_cpus)}'
             res = _write_affinity_drop_in(unit, other_cpus, label)
             if res == 'wrote':
@@ -19740,7 +20418,7 @@ def cmd_diag_cpu_affinity(args) -> int:
             else:
                 _info(f'{unit}: not running or set-property unsupported')
 
-        for unit in _AFFINITY_UNITS:
+        for unit in _cpu_mod.affinity_units():
             glob_pat = unit.replace('@.service', '@*.service')
             r2 = _run(['systemctl', 'list-units', '--no-legend', '--no-pager',
                        '--state=running', '--output=json', glob_pat])
@@ -22035,6 +22713,25 @@ def _component_lifecycle(name, entry, topo, compute_state) -> tuple:
             lifecycle_color = '\033[32m'
         else:
             lifecycle_label = 'binary, missing'
+    elif entry.name == 'ka9q-web':
+        # 2.91: one ka9q-web-<rid>.socket per radiod behind nginx, workers
+        # only per connection.  Running = every socket and nginx active;
+        # before align a station still reads its resident ka9q-web.service.
+        from sigmond.component_state import ka9q_web_activity
+        kw = ka9q_web_activity()
+        if kw.failed:
+            # The marker stands: the page is down whatever the units say.
+            lifecycle_label = f'failed ({kw.hint})'
+            lifecycle_color = '\033[31m'
+        elif kw.active:
+            lifecycle_label = 'enabled, running' if kw.enabled else 'running'
+            lifecycle_color = '\033[32m'
+        elif kw.enabled:
+            lifecycle_label = 'enabled, stopped'
+            lifecycle_color = '\033[33m'
+        else:
+            lifecycle_label = 'configured'
+            lifecycle_color = '\033[33m'
     elif kind in ('server', 'infra') and not getattr(entry, 'topology_alias', None):
         # A server- or infra-kind component with NO topology_alias (e.g.
         # ka9q-web, gpsdo-monitor, igmp-querier) runs as a single
@@ -22633,8 +23330,22 @@ def _rebuild_component(name: str, entry, repo_dir, catalog):
             _heading('rebuild ka9q-radio (make install — current HEAD, no repin)')
             return _build_ka9q_radio(Path(repo_dir))
         if name == 'ka9q-web':
-            _heading('rebuild ka9q-web (onion + make install)')
-            return _build_ka9q_web_with_onion(Path(repo_dir))
+            _heading('rebuild ka9q-web (make install)')
+            # Socket-activated: no restart; migrate instead (_ka9q_web_migrate),
+            # only where a page is served (final review I1).
+            if not _build_ka9q_web(Path(repo_dir)):
+                return False
+            if not _ka9q_web_serves_here():
+                _info('ka9q-web: built; this host serves no ka9q-web page '
+                      '(not enabled), so no nginx or sockets')
+                return True
+            if not _ka9q_web_291_installed():
+                _info(_KA9Q_WEB_WAITS_291)
+                return True
+            if _ka9q_web_migrate():
+                return True
+            _err(f'ka9q-web: migration to 2.91 failed - {_ka9q_web_writer_note()}')
+            return False
         # kind=library with no install_script is source-only (editable) — its
         # consumers read the updated source live; nothing to build.
         if not entry.install_script and getattr(entry, 'kind', '') == 'library':
@@ -22812,10 +23523,13 @@ def _apply_updates(args, rows: list[dict]) -> int:
         # New code only runs after the unit restarts (compiled daemons AND
         # editable Python both load their code at process start).  Don't
         # auto-bounce the decode chain here — surface it so the operator picks
-        # the moment (radiod/psk/wspr restarts cost a re-anchor).
+        # the moment (radiod/psk/wspr restarts cost a re-anchor).  A
+        # socket-activated component needs none: its next worker runs it.
         _info(f'rebuilt + reinstalled: {", ".join(rebuilt)}')
-        _info(f'restart to run the new code:  smd restart --components '
-              f'{",".join(rebuilt)}')
+        to_restart = [n for n in rebuilt if n not in _SOCKET_ACTIVATED]
+        if to_restart:
+            _info(f'restart to run the new code:  smd restart --components '
+                  f'{",".join(to_restart)}')
 
     if pulled > 0:
         args.dry_run = False
@@ -23144,7 +23858,7 @@ def cmd_diag(args) -> int:
         else:
             _warn(f'network: {host} unreachable')
 
-    # Build manifests vs pins (upstream-built native deps — onion, etc.)
+    # Build manifests vs pins (upstream-built native deps)
     _diag_build_manifests()
 
     # SDR USB link speed (catch an RX888-class SDR on a USB-2 bus before radiod
@@ -31853,8 +32567,7 @@ def cmd_admin_viewers(args) -> int:
         gmag_installed = compute_state('gmag-webui').installed
     except Exception:
         gmag_installed = False
-    targets = [(u, s, viewers.installed_port(u, p))
-               for u, s, p in _ka9q_web_targets()]
+    targets = _ka9q_web_targets()       # each page on its installed port
     try:
         from sigmond.coordination import load_coordination
         reporters = viewers.reporter_labels(load_coordination())
@@ -34826,7 +35539,7 @@ def _build_parser() -> argparse.ArgumentParser:
                    help='move EVERY component, held ones included (.pin, '
                         'sigmond\'s native-build pins, ka9q-radio\'s '
                         'ka9q-python commit), to the tip of its default '
-                        'branch; rebuild ka9q-radio, onion, wsjtx and '
+                        'branch; rebuild ka9q-radio, wsjtx and '
                         'ubersdr_wsprd there; and restart radiod first. '
                         'Keeps no pins on the station: the next smd align '
                         '--apply returns it to the release. For test '
@@ -35800,7 +36513,7 @@ def _build_parser() -> argparse.ArgumentParser:
 
     p_native = admin_sub.add_parser(
         'native-build',
-        help="rebuild each native source (onion, wsjtx, ubersdr_wsprd) that "
+        help="rebuild each native source (wsjtx, ubersdr_wsprd) that "
              "sits off sigmond's pin; plan-first")
     p_native.add_argument('builders', nargs='*', metavar='BUILDER',
                           help='only these builds (ka9q-web, wsjtx-decoders, '
@@ -37869,17 +38582,14 @@ def main() -> int:
             # Taken before the handler stops or writes anything.
             web_before = _ka9q_web_targets()
             web_active = ({} if args.dry_run else
-                          {u: _rr.is_active(u) for u, _s, _p in web_before})
+                          _ka9q_web_pages_up(web_before, _rr.is_active))
             web_old_status = _radiod_conf_status(args.old)
             web_allowed: set = set()
 
             def _rewrite(old, new):
-                # web_units_owned: the handler's own ownership rule, set
-                # from its plan before it calls this hook.
                 return _ka9q_web_rewrite_for_rename(
                     old, new, before=web_before, was_active=web_active,
-                    old_status=web_old_status, allowed=web_allowed,
-                    handler_web=_rr.web_units_owned)
+                    old_status=web_old_status, allowed=web_allowed)
 
             _rr.ka9q_web_rewrite = _rewrite
             _rr.systemctl = _ka9q_web_start_gate(_rr.systemctl, web_allowed)

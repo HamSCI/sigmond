@@ -94,3 +94,37 @@ class NoActionableStepsTest(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class RetiredOnionCheckoutTest(unittest.TestCase):
+    """onion left the release with ka9q-web 2.91; a v3.98 station still has
+    /opt/git/sigmond/onion.  Nothing may plan, pull or list it."""
+
+    def test_component_checkouts_skips_retired_names(self):
+        import tempfile
+        from sigmond.doctor import component_checkouts, RETIRED_CHECKOUTS
+        self.assertIn("onion", RETIRED_CHECKOUTS)
+        with tempfile.TemporaryDirectory() as t:
+            for n in ("onion", "psk-recorder"):
+                (Path(t) / n / ".git").mkdir(parents=True)
+            self.assertEqual([d.name for d in component_checkouts(t)],
+                             ["psk-recorder"])
+
+    def test_update_ignores_retired_onion_checkout(self):
+        import contextlib, io, types
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        from test_update_executor import _Rig
+
+        class Rig(_Rig):
+            COMP = "onion"
+            def runTest(self):
+                pass
+        rig = Rig()
+        rig.setUp()
+        self.addCleanup(rig.doCleanups)
+        args = types.SimpleNamespace(base=rig.base, apply=False, no_fetch=False)
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+            smd.cmd_update(args)
+        self.assertNotIn("[pull]", out.getvalue())
+        self.assertNotIn("onion", out.getvalue())

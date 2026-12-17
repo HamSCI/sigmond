@@ -612,28 +612,86 @@ def rule_kernel_rcvbuf_adequate(view: SystemView) -> RuleResult:
     )
 
 
-# ka9q-web's systemd unit.  ka9q-web is an upstream component whose
-# ``make install`` writes this unit with a hardcoded ``-m <status-dns>``
-# argument; sigmond never regenerates it, so a radiod rename (or a
-# reinstall that keeps /etc/systemd) leaves ka9q-web serving an empty UI
-# against a radiod that no longer exists.  Module-level so tests can
-# redirect it to a tmp file.
+# ka9q-web 2.91 writes one env file per radiod (smd install ka9q-web):
+# KA9Q_WEB_STATUS / KA9Q_WEB_PORT.  That is where each page's status
+# target lives.  Module-level so tests can redirect it.
+KA9Q_WEB_ENV_DIR = Path("/etc/sigmond/ka9q-web")
+
+# Pre-2.91 layout: upstream's ``make install`` wrote ka9q-web.service with a
+# hardcoded ``-m <status-dns>``.  Still read, as a fallback, until a station
+# has been migrated.  Module-level so tests can redirect it.
 KA9Q_WEB_UNIT_PATH = Path("/etc/systemd/system/ka9q-web.service")
+
+_KA9Q_WEB_REMEDIATION = "smd install ka9q-web"
+
+
+def _ka9q_web_coord_status(coord, rid: str) -> Optional[str]:
+    """The status DNS coordination gives radiod ``rid``; None if unknown."""
+    r = coord.radiods.get(rid)
+    if r is None:
+        r = next((x for x in coord.radiods.values() if x.id == rid), None)
+    if r is None:
+        return None
+    return r.effective_status_dns or None
 
 
 def rule_ka9q_web_target(view: SystemView) -> RuleResult:
-    """Check ka9q-web's ``-m`` target names a coordinated local radiod.
+    """Check each ka9q-web page's status target names its coordinated radiod.
 
-    Observed on B4 (2026-07-23): the greenfield flush+reinstall renamed
-    the radiod instance, but the surviving ka9q-web.service still carried
-    the pre-flush ``-m`` name, so the web UI came up empty with no error
-    anywhere sigmond looks.
+    Observed on B4 (2026-07-23): the greenfield flush+reinstall renamed the
+    radiod instance, but the surviving ka9q-web unit still carried the
+    pre-flush name, so the web UI came up empty with no error anywhere
+    sigmond looks.  Under 2.91 the target is KA9Q_WEB_STATUS in
+    ``<ENV_DIR>/<radiod-id>.env``; ``smd install ka9q-web`` rewrites it.
     """
+    coord = view.coordination
+    checked = 0
+    env_files = (sorted(KA9Q_WEB_ENV_DIR.glob("*.env"))
+                 if KA9Q_WEB_ENV_DIR.is_dir() else [])
+    for env in env_files:
+        rid = env.stem
+        want = _ka9q_web_coord_status(coord, rid)
+        if rid not in coord.radiods and not any(
+                x.id == rid for x in coord.radiods.values()):
+            return RuleResult(
+                "ka9q_web_target", "fail",
+                f"{env} names radiod {rid}, which coordination no longer "
+                f"declares: rerun `{_KA9Q_WEB_REMEDIATION}` to retire it",
+                [f"ka9q-web-{rid}"],
+            )
+        try:
+            text = env.read_text()
+        except OSError:
+            continue
+        m = re.search(r'^KA9Q_WEB_STATUS=(\S+)\s*$', text, re.MULTILINE)
+        if not m or want is None:
+            continue
+        checked += 1
+        if m.group(1) != want:
+            return RuleResult(
+                "ka9q_web_target", "fail",
+                f"ka9q-web page for radiod {rid} targets '{m.group(1)}' but "
+                f"coordination says -m {want} — the web UI will serve an "
+                f"empty page.  Remediate: {_KA9Q_WEB_REMEDIATION}",
+                [f"ka9q-web-{rid}"],
+            )
+    if checked:
+        return RuleResult("ka9q_web_target", "pass",
+                          f"{checked} ka9q-web page(s) match coordination",
+                          [])
+
+    # No env file names a status: un-migrated station, read the old unit.
     try:
         unit_text = KA9Q_WEB_UNIT_PATH.read_text()
     except OSError:
+        if env_files:
+            return RuleResult(
+                "ka9q_web_target", "pass",
+                "skipped: ka9q-web env files present but none carries "
+                "KA9Q_WEB_STATUS for a coordinated radiod", [])
         return RuleResult("ka9q_web_target", "pass",
-                          "skipped: ka9q-web.service not installed", [])
+                          "skipped: no ka9q-web env files or unit installed",
+                          [])
 
     m = re.search(r'^ExecStart=.*\s-m\s+(\S+)', unit_text, re.MULTILINE)
     if not m:
@@ -642,7 +700,7 @@ def rule_ka9q_web_target(view: SystemView) -> RuleResult:
     target = m.group(1)
 
     local_dns = sorted({r.effective_status_dns
-                        for r in view.coordination.radiods.values()
+                        for r in coord.radiods.values()
                         if r.is_local and r.effective_status_dns})
     if not local_dns:
         return RuleResult("ka9q_web_target", "pass",
@@ -652,16 +710,13 @@ def rule_ka9q_web_target(view: SystemView) -> RuleResult:
         return RuleResult("ka9q_web_target", "pass",
                           f"ka9q-web -m {target} matches a local radiod", [])
 
-    remediation = (
-        f"sudo sed -i 's|-m {target}|-m {local_dns[0]}|' "
-        f"{KA9Q_WEB_UNIT_PATH} && sudo systemctl daemon-reload "
-        f"&& sudo systemctl restart ka9q-web"
-    )
     return RuleResult(
         "ka9q_web_target", "fail",
         f"ka9q-web ExecStart targets '{target}' which is not a local "
-        f"coordinated radiod ({', '.join(local_dns)}) — the web UI will "
-        f"serve an empty page.  Remediate: {remediation}",
+        f"coordinated radiod (-m {local_dns[0]}"
+        + (f"; also {', '.join(local_dns[1:])}" if len(local_dns) > 1 else "")
+        + f") — the web UI will serve an empty page.  "
+        f"Remediate: {_KA9Q_WEB_REMEDIATION}",
         ["ka9q-web"],
     )
 

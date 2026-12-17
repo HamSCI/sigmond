@@ -708,7 +708,9 @@ def _quiet_live_stages():
         # Links into /usr/local/sbin and writes radiod's drop-ins in /etc;
         # tests/test_rx888_wait_delivery.py drives it on a tmp tree.
         _align_radiod_dropins=lambda *a, **k: [],
-        _native_rebuilds_due=_native_due_off_host)
+        _native_rebuilds_due=_native_due_off_host,
+        # ka9q-web's 2.91 migration check reads topology and systemctl.
+        _station_enables_ka9q_web=lambda: False)
 
 
 def _no_real_record_live():
@@ -1324,7 +1326,7 @@ class AlignInstallMissingTests(unittest.TestCase):
 
 class AlignInstallMissingNativeSourceTests(unittest.TestCase):
     """A release pins smd's from-source native dependencies (ubersdr_wsprd,
-    wsjtx, onion) beside the catalog clients, but none of them is a catalog
+    wsjtx) beside the catalog clients, but none of them is a catalog
     component.  On 2026-10-28 AC0G-ND, installed before the UberSDR decoders
     existed, had no ubersdr_wsprd checkout; align sent it to the catalog
     installer, which raised "not in the catalog", and the run stopped before
@@ -1363,14 +1365,6 @@ class AlignInstallMissingNativeSourceTests(unittest.TestCase):
         note, err, m_clone, m_build, _ = self._install("ubersdr_wsprd", built=False)
         self.assertIsNotNone(err)
         self.assertIn("decoder build failed", str(err))
-        m_clone.assert_not_called()
-
-    def test_a_missing_onion_source_names_its_installer(self):
-        note, err, m_clone, m_build, _ = self._install("onion")
-        self.assertIsNotNone(err)
-        self.assertIn("smd install ka9q-web", str(err))
-        self.assertNotIn("not in the catalog", str(err))
-        m_build.assert_not_called()
         m_clone.assert_not_called()
 
 
@@ -3431,8 +3425,11 @@ class AlignStalenessTests(unittest.TestCase):
         started = {n: 100.0 for n in services}
         started["stopped-recorder"] = None
         st, _ = self._read(services, cat, moved={}, started=started)
+        # ka9q-web requires radiod, but 2.91 is socket-activated: its
+        # workers reconnect after a radiod restart, so it is no consumer
+        # to restart (smd _SOCKET_ACTIVATED).
         self.assertEqual(st["radiod_consumers"],
-                         {"psk-recorder", "ka9q-web", "mystery-recorder"})
+                         {"psk-recorder", "mystery-recorder"})
 
     def test_empty_reflog_reads_as_not_stale(self):
         st, _ = self._read({"hf-timestd": ["hf"]}, {}, moved={"hf-timestd": None},

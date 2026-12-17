@@ -171,6 +171,10 @@ def _resolve_component_units(component: str) -> list[UnitRef]:
                                     instances_from=instances_from)
         units.extend(expanded)
 
+    units.extend(expand_instance_units(
+        component, systemd_config.get('instance_units', []), source,
+        env_dir=env_dir))
+
     # Host-local singletons: only where enabled on this host.
     units.extend(_resolve_optional_units(
         component, systemd_config.get('optional_units', []), source))
@@ -238,6 +242,68 @@ def _reporter_keyed_tomls(etc_dir: Path, component: str) -> set:
         return set()
 
 
+def env_file_instances(component: str, env_dir: str = "") -> set:
+    """Instance names from ``<instance>.env`` files in /etc/<component>/env
+    and, when given, ``env_dir`` -- the env-file half of `_expand_template`'s
+    instance discovery, also used for ``instance_units``.
+
+    /etc/<component>/ for service-user-owned components (e.g. hf-tec)
+    is mode 0750; an unprivileged operator running `smd tui` can't even
+    stat its children.  Python 3.12+ (and Debian's backport in 3.11.2)
+    re-raises PermissionError from Path.exists() instead of swallowing
+    it, which used to crash the Lifecycle screen for any component with
+    a locked-down config dir.  Treat PermissionError the same as
+    "directory not present".
+    Every stem passes through unescape_systemd_instance: a shadow file
+    spelled the way systemd spells the unit (env/AC0G\\x3dB4.env, literal
+    backslash) names the SAME instance as env/AC0G=B4.env.  Taken raw, it
+    became a second instance, escaped again to AC0G\\x5cx3dB4, and smd
+    start launched a second daemon for the same reporter.
+    """
+    from .instance import unescape_systemd_instance
+
+    configured = set()
+    # A caller holding only a deploy dict (no component name) reads env_dir alone.
+    env_dirs = [Path(f"/etc/{component}/env")] if component else []
+    if env_dir:
+        env_dirs.append(Path(env_dir))
+    for env_path in env_dirs:
+        try:
+            env_exists = env_path.exists()
+        except PermissionError:
+            env_exists = False
+        if env_exists:
+            try:
+                for env_file in env_path.glob("*.env"):
+                    instance_name = unescape_systemd_instance(env_file.stem)
+                    configured.add(instance_name)
+            except PermissionError:
+                pass
+    return configured
+
+
+def expand_instance_units(component: str, patterns, source: str,
+                          env_dir: str = "") -> list[UnitRef]:
+    """``instance_units`` (e.g. ``"ka9q-web-{instance}.socket"``): one
+    concrete unit per instance `env_file_instances` finds.  Each name is
+    its own unit, not a template instance, so the refs carry
+    template=None and the instance they came from (ka9q-web 2.91: one
+    ka9q-web-<rid>.socket per /etc/sigmond/ka9q-web/<rid>.env)."""
+    from .instance import systemd_escape
+    patterns = [p for p in (patterns or []) if isinstance(p, str) and p]
+    if not patterns:
+        return []
+    instances = sorted(env_file_instances(component, env_dir))
+    refs: list[UnitRef] = []
+    for pattern in patterns:
+        for instance in instances:
+            unit = pattern.replace("{instance}", systemd_escape(instance))
+            refs.append(UnitRef(component=component, unit=unit, template=None,
+                                instance=instance, kind=_unit_kind(unit),
+                                source=source))
+    return refs
+
+
 def _expand_template(
     component: str,
     template: str,
@@ -265,38 +331,13 @@ def _expand_template(
     """
     units: list[UnitRef] = []
 
-    # Discover configured instances from env files.
-    # /etc/<component>/ for service-user-owned components (e.g. hf-tec)
-    # is mode 0750; an unprivileged operator running `smd tui` can't even
-    # stat its children.  Python 3.12+ (and Debian's backport in 3.11.2)
-    # re-raises PermissionError from Path.exists() instead of swallowing
-    # it, which used to crash the Lifecycle screen for any component with
-    # a locked-down config dir.  Treat PermissionError the same as
-    # "directory not present" — instance discovery falls back to the
-    # systemctl-based query below, which works without /etc read.
-    # Every stem passes through unescape_systemd_instance: a shadow file
-    # spelled the way systemd spells the unit (env/AC0G\x3dB4.env, literal
-    # backslash) names the SAME instance as env/AC0G=B4.env.  Taken raw, it
-    # became a second instance, escaped again to AC0G\x5cx3dB4, and smd
-    # start launched a second daemon for the same reporter.
+    # Discover configured instances from env files (env_file_instances).
+    # A locked-down /etc/<component> reads as absent there; discovery then
+    # falls back to the systemctl-based query below, which works without
+    # /etc read.
     from .instance import systemd_escape, unescape_systemd_instance
 
-    configured = set()
-    env_dirs = [Path(f"/etc/{component}/env")]
-    if env_dir:
-        env_dirs.append(Path(env_dir))
-    for env_path in env_dirs:
-        try:
-            env_exists = env_path.exists()
-        except PermissionError:
-            env_exists = False
-        if env_exists:
-            try:
-                for env_file in env_path.glob("*.env"):
-                    instance_name = unescape_systemd_instance(env_file.stem)
-                    configured.add(instance_name)
-            except PermissionError:
-                pass
+    configured = env_file_instances(component, env_dir)
 
     # Discover configured instances from a conf_dir (e.g. /etc/radio for radiod@):
     # "radiod@<instance>.conf" files and Phil's split "radiod@<instance>.conf.d/"
@@ -512,6 +553,10 @@ def _load_fallback_shim(component: str) -> list[UnitRef]:
                                     conf_dir=conf_dir, env_dir=env_dir)
         units.extend(expanded)
 
+    units.extend(expand_instance_units(
+        component, systemd_config.get('instance_units', []), source,
+        env_dir=env_dir))
+
     # Host-local singletons: only where enabled on this host.
     units.extend(_resolve_optional_units(
         component, systemd_config.get('optional_units', []), source))
@@ -527,6 +572,8 @@ def _unit_kind(unit_name: str) -> str:
         return 'timer'
     elif '.target' in unit_name:
         return 'target'
+    elif unit_name.endswith('.socket'):
+        return 'socket'
     else:
         return 'unknown'
 

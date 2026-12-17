@@ -31,6 +31,7 @@ from pathlib import Path
 
 from sigmond import radiod_rename as planner
 from sigmond.coordination import load_coordination, render_env
+from sigmond.ka9q_web_units import socket_unit
 from sigmond.lifecycle import lifecycle_lock, order_units, resolve_units
 from sigmond.ui import err, heading, warn
 
@@ -71,12 +72,6 @@ def ka9q_web_rewrite(old: str, new: str) -> list[str]:
     raises may carry ``lines``: the ka9q-web actions it had already taken,
     printed with the exit-4 report."""
     return []
-
-
-#: The ka9q-web units this rename's handler stops and starts again
-#: (web_units_for of its plan), set before ka9q_web_rewrite runs so the
-#: bin/smd hook applies the same ownership rule.
-web_units_owned: list[str] | None = None
 
 
 def ka9q_web_port_map(old: str, new: str):
@@ -191,23 +186,21 @@ def _load_hold():
 
 
 def web_units_for(p) -> list[str]:
-    """The ka9q-web unit(s) the rename handler owns: it stops each one that
-    was running and starts it again (under its new name) afterwards.  The
-    plain unit is owned only when the planner edited its file (a symlinked
-    unit file is skipped, so the bin/smd hook restarts it instead)."""
-    units = []
-    plain = ROOT / 'etc/systemd/system/ka9q-web.service'
-    if any(e.path == plain for e in p.edits):
-        units.append('ka9q-web.service')
-    units.append(f'ka9q-web@{p.old}.service')
-    return units
+    """The ka9q-web unit the rename handler owns: radiod@<old>'s page
+    socket, ka9q-web-<old>.socket.  The handler stops it if it was running
+    and starts ka9q-web-<new>.socket after radiod@<new>.  The bin/smd hook
+    (ka9q_web_rewrite) does everything else: its writer retires the old
+    socket and its workers, writes the new one, and migrates a station
+    still on the resident ka9q-web units.  Nothing is restarted: workers
+    are spawned per connection and old ones end with their browser."""
+    return [socket_unit(p.old)]
 
 
 _web_units = web_units_for
 
 
 def _web_after(unit: str, old: str, new: str) -> str:
-    return f'ka9q-web@{new}.service' if unit == f'ka9q-web@{old}.service' else unit
+    return socket_unit(new) if unit == socket_unit(old) else unit
 
 
 def show_plan(p, port_map=None, *, clients=None) -> None:
@@ -318,10 +311,8 @@ def cmd_radiod_rename(args) -> int:
         print('declined; nothing written.')
         return 2
 
-    global web_units_owned
     old_unit = f'radiod@{old}.service'
     web = web_units_for(p)
-    web_units_owned = list(web)
     with lock(f'admin radiod rename {old} {new}'):
         watched = [old_unit, *web, *clients]
         was_active = {u: is_active(u) for u in watched}

@@ -131,7 +131,7 @@ the complete list.
 | **host UI** | the Proxmox web GUI (port 8006 on the host) | 55800 + your RAC number |
 
 A decoder that runs **more than one radiod** serves a ka9q-web page per radiod
-(`ka9q-web@<radiod>`, see `smd install ka9q-web`), and the tunnel adds a
+(its own `ka9q-web-<radiod>.socket` behind nginx, see `smd install ka9q-web`), and the tunnel adds a
 channel for each extra page — two at most, on the bands the wsprdaemon gateway
 keeps for a site's second and third ka9q-web. Every web channel names its
 radiod, and the RAC page shows the pages side by side, labelled by radiod.

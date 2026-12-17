@@ -392,6 +392,10 @@ BUILT_COMPONENTS = {RADIOD}
 # built 2026-10-25, ka9q-radio checkout at a 2026-11-12 commit).  apply_plan
 # asks Ctx.native_stale about each one, and Ctx.native_build rebuilds it.
 NATIVE_COMPONENTS = (RADIOD, "ka9q-web")
+# Ctx.native_build's exit when it held the build on purpose (ka9q-web under
+# --no-restart on a station not yet migrated, final review I2): neither
+# built nor failed.  EX_TEMPFAIL.
+NATIVE_HELD = 75
 
 
 def ensure_pin_excluded(repo) -> bool:
@@ -518,6 +522,8 @@ class Step:
     # A native rebuild of this component ran in this run and failed, and
     # the failure does not block the run (ka9q-web: final review I3).
     build_failed: bool = False
+    # A native rebuild was due and the builder held it (NATIVE_HELD).
+    build_held: bool = False
 
 
 _BUILT_NOTE = "deploy.toml [build] rebuilt its venv"
@@ -749,14 +755,21 @@ def _native_rebuild(step: Step, ctx: Ctx) -> Step:
     """Rebuild a NATIVE_COMPONENT whose binary trails its checkout.
 
     The step keeps its outcome and gains ``built``, which tells the restart
-    stage to restart what runs the binary.  A failed radiod build fails the
+    stage to restart what runs the binary: radiod.  ka9q-web stays in
+    NATIVE_COMPONENTS so a stale binary is still rebuilt, but nothing
+    restarts it: 2.91 is socket-activated, and the next worker runs the new
+    binary (the CLI's builder migrates the station; see bin/smd
+    `_ka9q_web_migrate`).  A failed radiod build fails the
     step: the apply exits nonzero and nothing restarts, so the running
     binary stays.  A failed ka9q-web build keeps the step's outcome and
     sets ``build_failed`` instead (final review I3): the CLI exits 1 and
     leaves a failure marker, restarts no ka9q-web, and runs the rest of
-    the alignment, since a web UI on its old binary blocks nothing.  The
-    checkout stays where it is; the build record still names the old
-    commit, so the next run tries again."""
+    the alignment, since a web UI blocks nothing; its detail says the page
+    is down until a later align or install succeeds.  A ka9q-web build the
+    builder held (NATIVE_HELD: --no-restart on a station not yet migrated)
+    sets ``build_held``: neither built nor failed.  The checkout stays
+    where it is; the build record still names the old commit, so the next
+    run tries again."""
     name = step.component
     if name not in NATIVE_COMPONENTS or ctx.native_stale is None or ctx.native_build is None:
         return step
@@ -776,10 +789,18 @@ def _native_rebuild(step: Step, ctx: Ctx) -> Step:
     else:
         err = f"build exit {rc}" if rc else ""
     head = f"{step.detail}; " if step.detail else ""
+    if rc == NATIVE_HELD and name != RADIOD:
+        return Step(name, step.outcome, f"{head}{why}; build held (--no-restart)",
+                    step.bytes, build_held=True)
     if err:
-        detail = f"{head}{why}; rebuild failed ({err}) -- the installed binary stays"
         if name != RADIOD:
+            # Whether its page still serves is the CLI's line above (the
+            # writer knows: DOWN only when no previous page came back).
+            detail = (f"{head}{why}; rebuild failed ({err}) -- the ka9q-web "
+                      f"line above says whether its page serves; re-run "
+                      f"`smd align --apply`")
             return Step(name, step.outcome, detail, step.bytes, build_failed=True)
+        detail = f"{head}{why}; rebuild failed ({err}) -- the installed binary stays"
         return Step(name, "failed", detail, step.bytes)
     return Step(name, step.outcome, f"{head}{why}; rebuilt", step.bytes, built=True)
 

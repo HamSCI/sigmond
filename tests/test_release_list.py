@@ -96,9 +96,17 @@ def _const(name):
 def test_native_constants_reads_bin_smd():
     text = (REPO / "bin" / "smd").read_text()
     assert native_constants(text) == {
-        "onion": _const("_ONION_COMMIT"),
         "wsjtx": _const("_WSJTX_COMMIT"),
         "ubersdr_wsprd": _const("_UBERSDR_COMMIT")}
+
+
+def test_old_release_list_with_onion_row_is_accepted(capsys):
+    """A v3.98-era list still has an onion row.  onion is retired: the row
+    is dropped with an info line, never an error."""
+    text = text_for(rows(onion=sha(99)))
+    rl = parse_list(text)
+    assert "onion" not in rl.components
+    assert "onion" in capsys.readouterr().err
 
 
 def test_native_constants_missing_refuses():

@@ -206,7 +206,7 @@ smd admin viewers
 
 ```
 ━━━ viewers ━━━
-  ka9q-web        8081  active    ka9q-web.service  Spectrum and waterfall (AC0G-B4-status.local)
+  ka9q-web        8081  active    ka9q-web-AC0G-B4.socket  Spectrum and waterfall (AC0G-B4-status.local)
   gmag-webui      8082  active    gmag-webui.service  Magnetometer
 ```
 

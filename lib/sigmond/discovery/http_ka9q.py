@@ -1,5 +1,6 @@
-"""ka9q-web HTTP probe — GETs /status.json against each declared ka9q-web
-instance.  stdlib urllib; 3s timeout."""
+"""ka9q-web HTTP probe — against each declared ka9q-web instance, GETs
+/version.json (2.91), then /, then the pre-2.91 /status.json and /status.
+stdlib urllib; 3s timeout."""
 
 from __future__ import annotations
 
@@ -35,19 +36,34 @@ def _probe_one(declared, urlopen, timeout, now) -> Observation:
     base = f"http://{declared.host}:{declared.port}"
     endpoint = f"{declared.host}:{declared.port}"
 
-    # Try /status.json first (preferred), fall back to /status
-    status = _fetch(urlopen, f"{base}/status.json", timeout)
-    if isinstance(status, Exception):
-        # Fall back to /status
-        status = _fetch(urlopen, f"{base}/status", timeout)
+    # ka9q-web 2.91 serves a static /version.json and the page at /; it has
+    # no /status.  Older servers answer /status.json or /status.
+    fields = None
+    body = _fetch(urlopen, f"{base}/version.json", timeout)
+    if not isinstance(body, Exception):
+        try:
+            data = json.loads(body)
+        except ValueError:
+            data = None
+        if isinstance(data, dict):
+            fields = {}
+            if data.get("version"):
+                fields["version"] = str(data["version"])
+    if fields is None:
+        page = _fetch(urlopen, f"{base}/", timeout)
+        if not isinstance(page, Exception):
+            fields = {}
+    if fields is None:
+        status = _fetch(urlopen, f"{base}/status.json", timeout)
         if isinstance(status, Exception):
-            return Observation(
-                source="http_ka9q", kind="ka9q_web", id=declared.id,
-                endpoint=endpoint, fields={}, observed_at=now,
-                ok=False, error=f"HTTP probe failed: {status}",
-            )
-
-    fields: dict = _parse_ka9q_status(status)
+            status = _fetch(urlopen, f"{base}/status", timeout)
+            if isinstance(status, Exception):
+                return Observation(
+                    source="http_ka9q", kind="ka9q_web", id=declared.id,
+                    endpoint=endpoint, fields={}, observed_at=now,
+                    ok=False, error=f"HTTP probe failed: {status}",
+                )
+        fields = _parse_ka9q_status(status)
 
     return Observation(
         source="http_ka9q", kind="ka9q_web", id=declared.id,

@@ -40,7 +40,7 @@
 #      holds exactly one "## sigmond <version>" heading, not marked (draft),
 #      with text under it
 #   9. the image's native sources come from the release's pins: the
-#      manifest's onion, wsjtx and ubersdr_wsprd checkouts, the commits the
+#      manifest's wsjtx and ubersdr_wsprd checkouts, the commits the
 #      image's builds record (native_built_* lines) and the decoders'
 #      .provenance commits (native_provenance_* lines) equal the constants
 #      in bin/smd at the manifest's sigmond commit
@@ -823,7 +823,7 @@ fi
 # Michael, 2026-11-20: "Any pinning or version specifications should reside
 # in the base repo and not vary per station."  The image, a bare-metal
 # install and `smd align` must all land one set of pins, and the base repo
-# holds it: bin/smd's _ONION_COMMIT, _WSJTX_COMMIT and _UBERSDR_COMMIT at
+# holds it: bin/smd's _WSJTX_COMMIT and _UBERSDR_COMMIT at
 # the sigmond commit the image carries.  Until v3.94 an image built under
 # SIGMOND_TRACK_MAIN=1 at newest main and shipped those commits in
 # /etc/sigmond/component-pins.toml, a per-station file that won over the
@@ -836,17 +836,19 @@ fi
 # WHAT the gate reads: the manifest (gate 4).  Its "sigmond" row names the
 # sigmond commit; `git show <it>:bin/smd` in $SIGMOND_REPO gives the
 # constants.  Each must match:
-#   - the onion, wsjtx and ubersdr_wsprd checkout rows (all three present);
+#   - the wsjtx and ubersdr_wsprd checkout rows (both present);
 #   - native_built_<name>: preamble lines, the commits the image's builds
 #     recorded in /var/lib/sigmond/build-manifest/*.toml;
 #   - native_provenance_<wsjtx|ubersdr_wsprd>: the commit each decoder's
 #     .provenance file names.
 # build-golden-vm.sh captures those lines and writes native_built_capture:
-# ok when it found all five, failed otherwise; build-usb-v3.sh writes failed
+# ok when it found them all, failed otherwise; build-usb-v3.sh writes failed
 # when the template carries no capture at all.  failed FAILs.  ok demands
-# all five lines.  No marker means a manifest from before v3.94: the gate
-# checks the checkouts and any lines present, FAILs on one or two of the
-# three native_built_ lines, and WARNs when there are none.
+# every line.  No marker means a manifest from before v3.94: the gate
+# checks the checkouts and any lines present, FAILs on one of the
+# two native_built_ lines, and WARNs when there are none.
+# onion left the release with ka9q-web 2.91 (no libonion): a native_built_onion
+# line or an onion row in an older manifest is not checked.
 # ka9q-radio is not checked here: its pin belongs to ka9q-python, and
 # build-golden-vm.sh already refuses a template whose ka9q-radio sits off
 # ka9q-python's compat commit.
@@ -881,7 +883,7 @@ else
                 *) G9_BAD+=("unknown native_built_capture value '$_g9_mark'") ;;
             esac
             _g9_nbuilt=0; _g9_nprov=0
-            for _pair in onion:_ONION_COMMIT wsjtx:_WSJTX_COMMIT ubersdr_wsprd:_UBERSDR_COMMIT; do
+            for _pair in wsjtx:_WSJTX_COMMIT ubersdr_wsprd:_UBERSDR_COMMIT; do
                 _n="${_pair%%:*}"; _c="${_pair#*:}"
                 _want="$(printf '%s\n' "$_g9_smd" \
                     | sed -nE "s/^${_c} *= *['\"]([0-9a-f]{40})['\"].*/\1/p" | head -1)"
@@ -902,8 +904,6 @@ else
                 elif [ "$_g9_mark" = ok ]; then
                     G9_BAD+=("no native_built_$_n line")
                 fi
-                # onion is a library: no decoder .provenance of its own.
-                [ "$_n" = onion ] && continue
                 _prov="$(_g9_pre "$MANIFEST" "native_provenance_$_n")"
                 if [ -n "$_prov" ]; then
                     _g9_nprov=$((_g9_nprov+1))
@@ -913,8 +913,8 @@ else
                     G9_BAD+=("no native_provenance_$_n line")
                 fi
             done
-            if [ "$_g9_mark" != ok ] && [ "$_g9_nbuilt" -gt 0 ] && [ "$_g9_nbuilt" -lt 3 ]; then
-                G9_BAD+=("only $_g9_nbuilt of 3 native_built_ lines")
+            if [ "$_g9_mark" != ok ] && [ "$_g9_nbuilt" -gt 0 ] && [ "$_g9_nbuilt" -lt 2 ]; then
+                G9_BAD+=("only $_g9_nbuilt of 2 native_built_ lines")
             fi
             if [ "${#G9_BAD[@]}" -gt 0 ]; then
                 _g9_join=""
@@ -926,7 +926,7 @@ else
                     "checkouts match sigmond $_g9_sig's pins, but $(basename "$MANIFEST") predates native_built_ lines -- the built binaries are NOT verified"
             else
                 gate_pass "$G9_NAME" \
-                    "onion, wsjtx, ubersdr_wsprd checkouts, $_g9_nbuilt build record(s) and $_g9_nprov decoder provenance(s) match sigmond $_g9_sig's pins"
+                    "wsjtx, ubersdr_wsprd checkouts, $_g9_nbuilt build record(s) and $_g9_nprov decoder provenance(s) match sigmond $_g9_sig's pins"
             fi
         fi
     fi

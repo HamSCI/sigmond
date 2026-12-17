@@ -410,7 +410,7 @@ def test_a_skewed_venv_that_cannot_be_repaired_refuses_rather_than_pretending():
 # 2026-10-08: a source sigmond's own native build pins is held, not pulled
 # ---------------------------------------------------------------------------
 #
-# onion and wsjtx are not catalog components and not editable libraries.
+# wsjtx and ubersdr_wsprd are not catalog components and not editable libraries.
 # sigmond clones them under /opt/git/sigmond and checks out the commit its
 # build was validated against.  cmd_update marks such a checkout with
 # `pin_source: 'native-build'`; the planner holds it with its own message,
@@ -422,17 +422,17 @@ _NATIVE = {'behind': 0, 'dirty': [], 'owner': 'sigmond', 'installer': False,
 
 
 def test_a_native_build_pin_is_held_with_its_own_message():
-    plan = plan_update(_state(repos={'onion': dict(_NATIVE)}))
+    plan = plan_update(_state(repos={'wsjtx': dict(_NATIVE)}))
 
     assert plan == [Refusal(
-        'onion',
+        'wsjtx',
         "pinned by sigmond's native build to de8ea938 "
         "(docs/native-binaries.md)",
         kind='pin')]
 
 
 def test_a_native_build_pin_plans_no_pull_and_no_restart():
-    plan = plan_update(_state(repos={'onion': dict(_NATIVE, behind=1)}))
+    plan = plan_update(_state(repos={'wsjtx': dict(_NATIVE, behind=1)}))
 
     assert not [a for a in plan if isinstance(a, Action)]
 
@@ -445,7 +445,7 @@ def test_an_align_pin_keeps_its_unpin_hint():
 
     assert '--unpin` releases it' in plan[0].reason
     assert '--unpin' not in plan_update(
-        _state(repos={'onion': dict(_NATIVE)}))[0].reason
+        _state(repos={'wsjtx': dict(_NATIVE)}))[0].reason
 
 
 # ---------------------------------------------------------------------------
@@ -486,7 +486,7 @@ def test_a_native_source_off_its_pin_is_neither_pulled_nor_held():
 
 
 def test_two_sources_of_one_build_plan_it_once():
-    """onion is ka9q-web's; were a second source to share a builder, one
+    """wsjtx is wsjtx-decoders'; were a second source to share a builder, one
     build returns both."""
     other = dict(_OFF_PIN, native_rebuild=dict(_OFF_PIN['native_rebuild']))
     plan = plan_update(_state(repos={'ubersdr_wsprd': dict(_OFF_PIN),
@@ -511,3 +511,21 @@ def test_a_locally_managed_native_source_is_not_rebuilt():
                               locally_managed=['ubersdr_wsprd']))
 
     assert not [a for a in plan if a.kind == 'native-build']
+
+
+# ---------------------------------------------------------------------------
+# ka9q-web 2.91: a socket-activated page needs no restart
+# ---------------------------------------------------------------------------
+#
+# 2.91 runs no resident process: each browser gets a worker that execs the
+# installed binary afresh, so a rebuilt binary is picked up by the next
+# worker.  (The old reason for this restart, a new libonion reaching a
+# resident ka9q-web, went away with libonion.)
+
+def test_update_of_ka9q_web_needs_no_restart():
+    web = dict(_OFF_PIN, native_rebuild=dict(_OFF_PIN['native_rebuild'],
+                                             builder='ka9q-web'))
+    plan = plan_update(_state(repos={'ka9q-web': web}))
+
+    assert [a.target for a in plan if a.kind == 'native-build'] == ['ka9q-web']
+    assert not [a for a in plan if a.kind == 'restart']

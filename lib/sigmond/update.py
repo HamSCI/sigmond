@@ -43,11 +43,12 @@ The traps, and how each is encoded:
   point: a fresh station runs the exact combination the nested test has
   seen.  The plan REFUSES a component that is still at its pin, and
   `smd update --unpin` is the only way off it.
-* **a natively pinned source stays pinned** — onion and wsjtx carry no
-  `.pin`: sigmond's own build checks their commit out.  The caller marks
-  them `pin_source: 'native-build'`, the plan holds them like any pin, and
-  `--unpin` does not release them.  A pull would move the source off the
-  commit the installed library was built from (onion, 2026-10-07).
+* **a natively pinned source stays pinned** — wsjtx and ubersdr_wsprd
+  carry no `.pin`: sigmond's own build checks their commit out.  The caller
+  marks them `pin_source: 'native-build'`, the plan holds them like any pin,
+  and `--unpin` does not release them.  A pull would move the source off
+  the commit the installed binary was built from (first seen with onion,
+  2026-10-07, before ka9q-web 2.91 dropped libonion).
 * **a natively pinned source off its pin gets its build** — when sigmond
   moves a pin (ubersdr_wsprd 529ec5d → 8719788, 2026-11-09), the checkout
   still sits at the old commit and the installed binary was built from it.
@@ -199,7 +200,8 @@ def plan_update(state: dict) -> list:
             # behind by moving HEAD by hand; that case falls through to
             # a normal pull below.
             if info.get('pin_source') == 'native-build':
-                # sigmond's own build pinned this source (onion, wsjtx):
+                # sigmond's own build pinned this source (wsjtx,
+                # ubersdr_wsprd):
                 # `--unpin` does not release it, so the hint stays out.
                 reason = (f"pinned by sigmond's native build to "
                           f"{pinned[:8]} (docs/native-binaries.md)")
@@ -274,9 +276,9 @@ def plan_update(state: dict) -> list:
             verify=(f'`smd update` holds the source at its pin, and '
                     f'/var/lib/sigmond/build-manifest/{builder}.toml '
                     f'records it')))
-        if builder == 'ka9q-web':
-            # A new libonion reaches the running ka9q-web only on restart.
-            needs_restart = True
+        # A ka9q-web build asks for no restart: 2.91 is socket-activated,
+        # so its next worker runs the rebuilt binary.  (The old restart was
+        # for a new libonion reaching a resident ka9q-web; 2.91 has none.)
 
     # A locally managed ka9q-radio is rebuilt by whoever manages it, and
     # neither its rebuild nor a refusal to guess about one belongs here.

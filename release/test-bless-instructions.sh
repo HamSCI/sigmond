@@ -264,10 +264,10 @@ mkscene() {
     (   cd "$S/sig-seed" || exit 1
         ln -s "$REAL_LIB" lib
         mkdir -p bin release docs
-        printf "_ONION_COMMIT = '%s'\n_WSJTX_COMMIT = '%s'\n_UBERSDR_COMMIT = '%s'\n" "$_a40" "$_b40" "$_c40" > bin/smd
+        printf "_WSJTX_COMMIT = '%s'\n_UBERSDR_COMMIT = '%s'\n" "$_b40" "$_c40" > bin/smd
         {   printf 'version = "%s"\n\n[components]\n' "$v"
             local p
-            for p in onion:$_a40 wsjtx:$_b40 ubersdr_wsprd:$_c40 sigmond-proxmox:$px $OTHER_ROWS; do
+            for p in wsjtx:$_b40 ubersdr_wsprd:$_c40 sigmond-proxmox:$px $OTHER_ROWS; do
                 printf '%s = "%s"\n' "${p%%:*}" "${p#*:}"
             done
         } > release/components.toml
@@ -309,7 +309,7 @@ mkscene() {
         # constants; gate 4 reads every row against its release list.
         {   printf 'image_version: %s\nappliance_commit: %s\nappliance_tag: %s\nfirstboot_sha256: %s\n%b\n' "$v" "$px" "$v" "$fb" "$SIGFIX_BUILT"
             echo "components (live):"
-            printf '    %-16s %s\n' onion "${_a40:0:7}" sigmond "${sig:0:9}" ubersdr_wsprd "${_c40:0:7}" wsjtx "${_b40:0:9}"
+            printf '    %-16s %s\n' sigmond "${sig:0:9}" ubersdr_wsprd "${_c40:0:7}" wsjtx "${_b40:0:9}"
             local p r
             for p in $OTHER_ROWS; do r="${p#*:}"; printf '    %-16s %s\n' "${p%%:*}" "${r:0:9}"; done
         } > "$S/rig/$stem.manifest.txt"
@@ -341,7 +341,7 @@ EOF
     done
 }
 
-SIGFIX_BUILT="native_built_capture: ok\nnative_built_onion: $_a40\nnative_built_wsjtx: $_b40\nnative_built_ubersdr_wsprd: $_c40\nnative_provenance_wsjtx: $_b40\nnative_provenance_ubersdr_wsprd: $_c40"
+SIGFIX_BUILT="native_built_capture: ok\nnative_built_wsjtx: $_b40\nnative_built_ubersdr_wsprd: $_c40\nnative_provenance_wsjtx: $_b40\nnative_provenance_ubersdr_wsprd: $_c40"
 
 # run_bless <scene> <apply 0|1> [phrase] — sets OUT (CR-stripped) and RC.
 # --apply runs under script(1) because the confirmation reads /dev/tty and

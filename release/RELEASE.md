@@ -27,7 +27,7 @@ Run the steps in this order.  Each step on B4 or the rig goes on the claude-bus 
    ```
 
    The command reads the head of each component's main and copies the native pins from their
-   owners: `_ONION_COMMIT`, `_WSJTX_COMMIT` and `_UBERSDR_COMMIT` from `bin/smd`, ka9q-radio from
+   owners: `_WSJTX_COMMIT` and `_UBERSDR_COMMIT` from `bin/smd`, ka9q-radio from
    ka9q-python's `ka9q_radio_compat`, ft8_lib from psk-recorder's `FT8LIB_PIN`.  It writes
    `release/components.toml` and commits nothing.
 
@@ -133,8 +133,8 @@ branch `release/vN.M`, past the vN.M tag, and changes `release/components.toml` 
    git add release/components.toml && git commit
    ```
 
-   A point release may not move `sigmond-proxmox` (the image), the native rows (`onion`,
-   `wsjtx`, `ubersdr_wsprd`), `ka9q-radio` or `ft8_lib`; those move with their owners in a full
+   A point release may not move `sigmond-proxmox` (the image), the native rows (`wsjtx`,
+   `ubersdr_wsprd`), `ka9q-radio` or `ft8_lib`; those move with their owners in a full
    release.  On main, write the `## sigmond vN.M.P` section of `CHANGELOG.md` and move the same
    pins in main's list.  Post on the bus, then push both branches.
 
@@ -204,7 +204,7 @@ holds the reasoning behind each gate; this list says what each one asks.
 | 6b | `--mirror` or `--no-mirror` given |
 | 7 | the image repo's `INSTALL.md` (Status `current`, Verified against `sigmond vN`) and install page (the image's file name), and sigmond's `docs/install-bare-metal.md` (Verified against `sigmond vN`, checks out `vN`), all at `origin/main` |
 | 8 | sigmond's `CHANGELOG.md` at `origin/main` holds one `## sigmond vN` heading, not `(draft)`, with text under it |
-| 9 | the image's onion, wsjtx and ubersdr_wsprd checkouts, build records and decoder provenance equal `bin/smd`'s constants at the sigmond commit |
+| 9 | the image's wsjtx and ubersdr_wsprd checkouts, build records and decoder provenance equal `bin/smd`'s constants at the sigmond commit |
 | 10 | the newest bare-metal record for `vN` at the sigmond commit reads `result: PASS`, and the doc's commands have not changed since it ran |
 
 Gates 7, 8 and 10 read `origin/main` through `git show`.  The release lines land after the tests,
