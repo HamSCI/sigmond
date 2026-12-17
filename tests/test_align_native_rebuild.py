@@ -148,7 +148,7 @@ class _Rig(unittest.TestCase):
 
     # --- drivers ----------------------------------------------------------
 
-    def _apply(self, rel=None, stale=None, **extra):
+    def _apply(self, rel=None, stale=None, no_restart=False, **extra):
         """``stale``: what the staleness read reports (component -> why;
         each one running).  ``extra``: further smd attributes to patch.
         ``self.restarts`` collects the components each restart call got."""
@@ -177,7 +177,7 @@ class _Rig(unittest.TestCase):
             st.enter_context(mock.patch.object(smd, "_align_staleness", staleness))
             st.enter_context(mock.patch.object(smd, "_align_restart", restart))
             st.enter_context(contextlib.redirect_stdout(out))
-            rc = smd.cmd_align(_apply_args(self.base))
+            rc = smd.cmd_align(_apply_args(self.base, no_restart=no_restart))
         self.staleness_calls = staleness_calls
         return rc, out.getvalue(), m_record
 
@@ -696,10 +696,11 @@ class Ka9qWebMigrationRetryTests(_Rig):
             _clear_native_build_failed=lambda b: self.cleared.append(b),
             _mark_native_build_failed=lambda b, why: self.marked.append((b, why)))
 
-    def _run(self, **kw):
+    def _run(self, no_restart=False, extra=None, **kw):
         with mock.patch("sigmond.component_state.ka9q_web_not_migrated",
                         side_effect=lambda *a, **k: self.legacy):
-            return self._apply(**self._station(**kw))
+            return self._apply(no_restart=no_restart,
+                               **{**self._station(**kw), **(extra or {})})
 
     def test_align_retries_migration_when_build_is_current(self):
         self.markers = ["ka9q-web"]
@@ -762,6 +763,47 @@ class Ka9qWebMigrationRetryTests(_Rig):
         rc, out, _ = self._run()
         self.assertEqual(self.order, ["_build_ka9q_web", "_ensure_nginx"], out)
         self.assertEqual(rc, 1, out)
+
+
+    # --- fix round 2: --no-restart and a blocked run skip it, still "due" --
+
+    NO_RESTART_LINE = ("ka9q-web: migration to 2.91 due (skipped: --no-restart) "
+                       "- run smd align --apply without --no-restart to finish")
+
+    def test_no_restart_skips_migration_and_says_due(self):
+        # The standalone retry: build current, legacy unit, a marker.
+        self.markers = ["ka9q-web"]
+        rc, out, _ = self._run(no_restart=True)
+        self.assertEqual(self.order, [], out)
+        self.assertEqual(out.count(self.NO_RESTART_LINE), 1, out)
+        self.assertEqual(self.marked, [])
+        self.assertNotIn("ka9q-web", self.cleared)
+        self.assertNotIn("migration to 2.91 failed", out)
+        self.assertEqual(rc, 0, out)
+        # The rebuild path: the build still happens, the migration does not.
+        self.order.clear()
+        self._record("ka9q-web", self.old["ka9q-web"])
+        _git("checkout", "-q", "--detach", self.old["ka9q-web"], cwd=self.base / "ka9q-web")
+        rc, out, m_record = self._run(no_restart=True)
+        self.assertEqual(self.order, ["_build_ka9q_web"], out)
+        self.assertEqual(out.count(self.NO_RESTART_LINE), 1, out)
+        step = next(s for s in m_record.call_args[0][1] if s.component == "ka9q-web")
+        self.assertTrue(step.built)
+        self.assertFalse(step.build_failed)
+        self.assertEqual(self.marked, [])
+        self.assertNotIn("ka9q-web", self.cleared)
+        self.assertEqual(rc, 0, out)
+
+    def test_blocked_run_skips_migration(self):
+        self.markers = ["ka9q-web"]
+        rc, out, _ = self._run(extra=dict(_align_own_units=lambda *a, **k: [
+            align_apply.Step("sigmond units", "failed", "copy failed")]))
+        self.assertEqual(self.order, [], out)
+        self.assertIn("ka9q-web: migration to 2.91 due (skipped: alignment blocked)", out)
+        self.assertEqual(self.marked, [])
+        self.assertNotIn("ka9q-web", self.cleared)
+        self.assertNotIn("migration to 2.91 failed", out)
+        self.assertNotEqual(rc, 0, out)                 # blocked by the failed step
 
 
 class Ka9qWebMarkerDoctorTests(unittest.TestCase):

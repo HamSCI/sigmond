@@ -9293,16 +9293,31 @@ def _align_native_stale(name: str, repo: Path) -> 'str | None':
     return None
 
 
-def _align_native_build(name: str, repo: Path) -> int:
+_KA9Q_WEB_MIGRATION_NO_RESTART = ('ka9q-web: migration to 2.91 due (skipped: --no-restart) '
+                                  '- run smd align --apply without --no-restart to finish')
+
+
+def _align_native_build(name: str, repo: Path, *, migrate: bool = True) -> int:
     """`Ctx.native_build`: rebuild ka9q-radio or ka9q-web in place, forced.
     Never restarts anything: `_align_make_live` tells the restart stage
     what was rebuilt, and it restarts radiod (first).  ka9q-web 2.91 needs
     no restart (socket-activated: the next worker runs the new binary);
-    a built ka9q-web is migrated instead, as `_ka9q_web_migrate` says."""
+    a built ka9q-web is migrated instead, as `_ka9q_web_migrate` says.
+
+    ``migrate`` False (--no-restart): build only.  The migration swaps live
+    units, which --no-restart promises not to do; a station not yet
+    migrated then runs the 2.91 binary under the legacy unit, with no
+    page, until a plain align -- the line printed here says so."""
     if name == 'ka9q-radio':
         return _align_build(name, repo)
     print(f'  building {name} ...')
-    return 0 if (_build_ka9q_web(repo, force=True) and _ka9q_web_migrate()) else 1
+    if not _build_ka9q_web(repo, force=True):
+        return 1
+    if not migrate:
+        if _ka9q_web_migration_due():
+            print(f'  {_KA9Q_WEB_MIGRATION_NO_RESTART}')
+        return 0
+    return 0 if _ka9q_web_migrate() else 1
 
 
 def _ka9q_web_migrate() -> bool:
@@ -9347,18 +9362,29 @@ def _ka9q_web_migration_due() -> 'str | None':
     return None
 
 
-def _align_ka9q_web_migration(steps) -> bool:
+def _align_ka9q_web_migration(steps, *, no_restart: bool = False) -> bool:
     """--apply: migrate ka9q-web when `_ka9q_web_migration_due` says so,
     unless this run's rebuild already tried (built, or build_failed: the
     rebuild path migrates after every successful build, so it never runs
-    twice in one align).  Success clears the marker; failure leaves it.
-    False when the migration ran and failed."""
+    twice in one align; under --no-restart it said "due" itself).
+    Success clears the marker; failure sets it.  False when the migration
+    ran and failed.
+
+    Skipped, still "due", marker untouched and not a failure: under
+    --no-restart (the migration swaps live units), and when a step blocked
+    the alignment (_ALIGN_BLOCKING).  The next plain align migrates."""
     if any(s.component == 'ka9q-web' and (getattr(s, 'built', False)
                                           or getattr(s, 'build_failed', False))
            for s in steps):
         return True
     why = _ka9q_web_migration_due()
     if not why:
+        return True
+    if no_restart:
+        print(f'  {_KA9Q_WEB_MIGRATION_NO_RESTART}')
+        return True
+    if any(s.outcome in _ALIGN_BLOCKING for s in steps):
+        print('  ka9q-web: migration to 2.91 due (skipped: alignment blocked)')
         return True
     print(f'  ka9q-web: migration to 2.91 due ({why}) ...')
     if _ka9q_web_migrate():
@@ -10666,7 +10692,9 @@ def _align_apply(args) -> int:
             say=print, prefetched=prefetched,
             chown=_align_chown, build=_align_build,
             deploy_build=lambda name, repo: _align_deploy_build(name, repo, base),
-            native_stale=_align_native_stale, native_build=_align_native_build)
+            native_stale=_align_native_stale,
+            native_build=lambda name, repo: _align_native_build(
+                name, repo, migrate=not getattr(args, 'no_restart', False)))
 
         passthrough = ['--base', str(base)]
         if getattr(args, 'allow_rollback', False):
@@ -10799,13 +10827,18 @@ def _align_apply(args) -> int:
         for s in web_failed:
             _mark_native_build_failed(
                 s.component, 'smd align --apply rebuild failed; the old binary stays')
+        no_restart = bool(getattr(args, 'no_restart', False))
         for s in steps:
             if (getattr(s, 'built', False)
-                    and s.component in align_apply.NATIVE_COMPONENTS):
+                    and s.component in align_apply.NATIVE_COMPONENTS
+                    # Under --no-restart a built ka9q-web was not migrated:
+                    # its marker stays until a migration succeeds.
+                    and not (no_restart and s.component == 'ka9q-web')):
                 _clear_native_build_failed(s.component)
         # A migration no rebuild in this run would reach (its build record
         # is current), retried while it is due.
-        web_migration_failed = not _align_ka9q_web_migration(steps)
+        web_migration_failed = not _align_ka9q_web_migration(
+            steps, no_restart=no_restart)
         native_ran: list = []
         native_failed_names: list = []
         if old_code:
