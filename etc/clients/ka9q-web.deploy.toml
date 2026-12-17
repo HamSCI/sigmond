@@ -1,19 +1,25 @@
 # Fallback lifecycle shim for ka9q-web.
 #
-# ka9q-web (https://github.com/fventuri/ka9q-web) is an upstream component
+# ka9q-web (https://github.com/wa2n-code/ka9q-webant) is an upstream component
 # that does not carry a sigmond CONTRACT-conformant deploy.toml.  Sigmond
 # ships this shim so the lifecycle helpers (resolve_units, smd
-# start/stop/restart/status) can find its single concrete service —
-# without which `smd stop` silently skips ka9q-web and leaves it running.
+# start/stop/restart/status) can find its units — without which `smd stop`
+# silently skips ka9q-web and leaves it running.
 #
 # Installed by sigmond's install.sh into /etc/sigmond/clients/.
 
 [systemd]
-units = ["ka9q-web.service"]
-# A station with more than one local radiod gets one ka9q-web@<id>.service
-# per further radiod (bin/smd _ka9q_web_targets); the writer keeps each
-# instance's env at /etc/sigmond/ka9q-web/<id>.env, so instance discovery
-# must look there.  Without this, `smd start ka9q-web` and `smd status` never
-# saw the second page (AI6VN-PM, 2026-10-31).
-templated_units = ["ka9q-web@.service"]
+# ka9q-web 2.91 (2026-12-16): one ka9q-web-<rid>.socket per radiod.  The
+# writer (bin/smd _write_ka9q_web_units) keeps <rid>.env in env_dir for every
+# radiod, and lifecycle expands instance_units once per env file.  systemd
+# starts a ka9q-web-<rid>@.service worker per connection, so no worker is
+# listed here and none running is the normal idle state.
+#
+# nginx serves the pages but is NOT a lifecycle unit: a pre-installed nginx
+# may serve other sites, so `smd stop ka9q-web` must never stop it.  The
+# component reads running only while nginx is active too
+# (component_state.ka9q_web_activity).
+units = []
+templated_units = []
+instance_units = ["ka9q-web-{instance}.socket"]
 env_dir = "/etc/sigmond/ka9q-web"

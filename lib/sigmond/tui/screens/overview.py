@@ -48,7 +48,7 @@ _UNIT_PATTERNS: dict = {
     'ka9q-radio':    'radiod@*.service',
     'igmp-querier':  'igmp-querier.service',
     'ka9q-python':   None,
-    'ka9q-web':      'ka9q-web.service',
+    'ka9q-web':      'ka9q-web-*.socket',
     'gpsdo-monitor': 'gpsdo-monitor.service',
 }
 

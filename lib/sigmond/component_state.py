@@ -198,6 +198,14 @@ def _systemd_unit_names(deploy: dict) -> list[str]:
     for u in sd.get("templated_units") or []:
         if isinstance(u, str):
             out.append(u)
+    # instance_units ("ka9q-web-{instance}.socket"): concrete names, one per
+    # env file lifecycle finds, so callers that stop, check or drift-test
+    # names never see the "{instance}" placeholder.
+    if sd.get("instance_units"):
+        from sigmond.lifecycle import expand_instance_units
+        out.extend(r.unit for r in expand_instance_units(
+            "", sd.get("instance_units"), "",
+            env_dir=str(sd.get("env_dir") or "")))
     return out
 
 
@@ -312,6 +320,58 @@ def _active_via_lifecycle(*candidate_names: str) -> tuple[bool, int, int]:
     return (False, 0, 0)
 
 
+@dataclass
+class Ka9qWebActivity:
+    """What ka9q_web_activity read: the units it checked and their state."""
+    active: bool
+    enabled: bool
+    active_n: int
+    total_n: int
+    units: list
+
+
+KA9Q_WEB_LEGACY_UNIT = "ka9q-web.service"
+NGINX_UNIT = "nginx.service"
+
+
+def ka9q_web_activity(run=None) -> Ka9qWebActivity:
+    """ka9q-web's running state, for compute_state and `smd component list`.
+
+    ka9q-web 2.91 serves each radiod's page through ka9q-web-<rid>.socket
+    (the shim's instance_units, one per env file) behind nginx.  It reads
+    running while every socket AND nginx.service are active; a worker
+    (ka9q-web-<rid>@<conn>.service) exists only during a connection, so
+    none is asked about.  nginx counts in the totals but is never a
+    lifecycle unit: `smd stop ka9q-web` leaves it alone.  ``enabled``: every
+    socket is enabled.
+
+    An upgraded station that has not aligned yet has no env files: report
+    on the resident ka9q-web.service it still runs instead of reading
+    "not installed"."""
+    run = run or subprocess.run
+
+    def _ok(verb, unit):
+        return run(["systemctl", verb, "--quiet", unit],
+                   capture_output=True).returncode == 0
+
+    sockets = [u for u in _systemd_unit_names(_read_shim_deploy("ka9q-web") or {})
+               if u.endswith(".socket")]
+    if not sockets:
+        unit = KA9Q_WEB_LEGACY_UNIT
+        active = _ok("is-active", unit)
+        enabled = _ok("is-enabled", unit)
+        if not (active or enabled):
+            return Ka9qWebActivity(False, False, 0, 0, [])
+        return Ka9qWebActivity(active, enabled, int(active), 1, [unit])
+    up = [u for u in sockets if _ok("is-active", u)]
+    nginx_up = _ok("is-active", NGINX_UNIT)
+    enabled = all(_ok("is-enabled", u) for u in sockets)
+    active_n = len(up) + int(nginx_up)
+    total_n = len(sockets) + 1
+    return Ka9qWebActivity(active_n == total_n, enabled, active_n, total_n,
+                           sockets)
+
+
 SYSTEMD_SYSTEM = Path("/etc/systemd/system")
 
 # Ordered lifecycle, 1..6 — drives the progress display.
@@ -380,8 +440,11 @@ def applicable_stages(name: str, deploy=None, kind: str = None) -> list:
         return ["available", "installed"]
     if deploy is None:
         deploy = _read_deploy_toml(name) or _read_shim_deploy(name)
-    has_units = (bool(_systemd_unit_names(deploy)) if deploy
-                 else _deployless_runs(name))
+    # instance_units count even with no instance yet: ka9q-web before its
+    # first env file is still a service that enables and runs.
+    has_units = ((bool(_systemd_unit_names(deploy))
+                  or bool((deploy.get("systemd") or {}).get("instance_units")))
+                 if deploy else _deployless_runs(name))
     stages = list(base)
     if _needs_config(deploy):
         stages.append("configured")
@@ -485,7 +548,11 @@ def compute_state(name: str, topology=None, alias: str = None) -> ComponentState
         # installed AND configured.  Display will show "enabled, stopped"
         # or "enabled, running" — the only states meaningful for a
         # build-it-yourself component.
-        active, active_n, total_n = _active_via_lifecycle(name, alias)
+        if name == "ka9q-web":
+            kw = ka9q_web_activity()
+            active, active_n, total_n = kw.active, kw.active_n, kw.total_n
+        else:
+            active, active_n, total_n = _active_via_lifecycle(name, alias)
         built = active or _install_artifacts_present(name, None) or _radiod_built(name)
         return ComponentState(
             name=name,

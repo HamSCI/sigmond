@@ -3,7 +3,10 @@
 * every unit a running component's deploy.toml declares must exist in the
   unit directory; a missing template (``x@.service``) is a fault only
   while an instance of it is enabled or active (a second radiod's
-  ka9q-web@<id>); a listed timer must be enabled, unless the component's
+  ka9q-web@<id>, old shape).  ka9q-web 2.91's ``instance_units`` expand to
+  one ka9q-web-<rid>.socket per env file, so a socket missing while its env
+  file exists faults; its per-connection worker template is not declared,
+  so no worker running is no item.  A listed timer must be enabled, unless the component's
   own service profile leaves it off (hf-timestd, ``profile_left_off``).
 * a component topology enables but whose main service is stopped (an
   operator stopped it on purpose, as KFS-OMNI does hf-timestd) raises no

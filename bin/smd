@@ -159,6 +159,7 @@ try:
         HFTIMESTD_AFFINITY_UNITS as _HFTIMESTD_AFFINITY_UNITS,
         AFFINITY_UNITS as _AFFINITY_UNITS,
     )
+    from sigmond import cpu as _cpu_mod
     from sigmond.diag_drop_in import (
         run_checks  as _diag_drop_in_run_checks,
         render      as _diag_drop_in_render,
@@ -7034,6 +7035,8 @@ _PRELOAD_MODULES = {
                          # safe_write
                          'sigmond.client_identity', 'sigmond.safe_write'),
     'update': ('sigmond.radiod_confs', 'sigmond.cpu', 'sigmond.doctor', 'sigmond.wisdom', 'sigmond.update',
+               # cpu.affinity_units reads the ka9q-web env dir
+               'sigmond.ka9q_web_units',
                'sigmond.build_preflight',
                'sigmond.catalog', 'sigmond.discover', 'sigmond.provenance',
                'sigmond.installer_args', 'sigmond.sink_state',
@@ -18965,7 +18968,7 @@ def _ensure_other_affinity_drop_ins(topology_cpu_affinity=None) -> bool:
     """
     try:
         from sigmond.cpu import (compute_affinity_plan as _cplan,
-                                  AFFINITY_UNITS as _AU,
+                                  affinity_units as _affinity_units,
                                   cpu_list_str as _cls)
     except ImportError:
         return False
@@ -18983,7 +18986,9 @@ def _ensure_other_affinity_drop_ins(topology_cpu_affinity=None) -> bool:
     if removed:
         wrote_any = True
 
-    # Write template-level smd drop-ins for all AFFINITY_UNITS
+    # Write template-level smd drop-ins for all AFFINITY_UNITS, plus this
+    # host's per-radiod ka9q-web worker templates (cpu.affinity_units).
+    _AU = _affinity_units()
     for unit in _AU:
         if _write_affinity_drop_in(unit, other_cpus, label) == 'wrote':
             wrote_any = True
@@ -19405,9 +19410,10 @@ def _pin_service_units(units, *, topology_cpu_affinity=None) -> tuple:
     """
     from sigmond.cpu import _template_name as _tmpl, _cpus_to_range_str
     keys = []
+    fenced = _cpu_mod.affinity_units()
     for unit in units:
-        key = unit if unit in _AFFINITY_UNITS else _tmpl(unit)
-        if key not in _AFFINITY_UNITS:
+        key = unit if unit in fenced else _tmpl(unit)
+        if key not in fenced:
             return 'error', (f'{unit} is not in AFFINITY_UNITS '
                              '(lib/sigmond/cpu.py); nothing pins it')
         if key not in keys:
@@ -19783,7 +19789,7 @@ def cmd_diag_cpu_affinity(args) -> int:
             _run(['rm', '-f', str(stale)], sudo=True)
             _info('removed stale radiod@.service template drop-in')
 
-        for unit in _AFFINITY_UNITS:
+        for unit in _cpu_mod.affinity_units():
             label = f'other → CPUs {_cpu_list_str(other_cpus)}'
             res = _write_affinity_drop_in(unit, other_cpus, label)
             if res == 'wrote':
@@ -19851,7 +19857,7 @@ def cmd_diag_cpu_affinity(args) -> int:
             else:
                 _info(f'{unit}: not running or set-property unsupported')
 
-        for unit in _AFFINITY_UNITS:
+        for unit in _cpu_mod.affinity_units():
             glob_pat = unit.replace('@.service', '@*.service')
             r2 = _run(['systemctl', 'list-units', '--no-legend', '--no-pager',
                        '--state=running', '--output=json', glob_pat])
@@ -22094,6 +22100,21 @@ def _component_lifecycle(name, entry, topo, compute_state) -> tuple:
             lifecycle_color = '\033[32m'
         else:
             lifecycle_label = 'binary, missing'
+    elif entry.name == 'ka9q-web':
+        # 2.91: one ka9q-web-<rid>.socket per radiod behind nginx, workers
+        # only per connection.  Running = every socket and nginx active;
+        # before align a station still reads its resident ka9q-web.service.
+        from sigmond.component_state import ka9q_web_activity
+        kw = ka9q_web_activity()
+        if kw.active:
+            lifecycle_label = 'enabled, running' if kw.enabled else 'running'
+            lifecycle_color = '\033[32m'
+        elif kw.enabled:
+            lifecycle_label = 'enabled, stopped'
+            lifecycle_color = '\033[33m'
+        else:
+            lifecycle_label = 'configured'
+            lifecycle_color = '\033[33m'
     elif kind in ('server', 'infra') and not getattr(entry, 'topology_alias', None):
         # A server- or infra-kind component with NO topology_alias (e.g.
         # ka9q-web, gpsdo-monitor, igmp-querier) runs as a single

@@ -29,8 +29,12 @@ class TestUnitKind:
         assert _unit_kind('foo.target') == 'target'
         assert _unit_kind('timestd-metrology.target') == 'target'
 
+    def test_socket(self):
+        # ka9q-web 2.91's per-radiod ka9q-web-<rid>.socket
+        assert _unit_kind('ka9q-web-a.socket') == 'socket'
+
     def test_unknown(self):
-        assert _unit_kind('foo.socket') == 'unknown'
+        assert _unit_kind('foo.mount') == 'unknown'
 
 
 class TestResolveUnits:

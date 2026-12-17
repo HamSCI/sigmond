@@ -117,6 +117,23 @@ AFFINITY_UNITS = {
 }
 
 
+def affinity_units() -> dict:
+    """AFFINITY_UNITS plus this host's per-radiod ka9q-web worker templates.
+
+    ka9q-web 2.91 names a worker template per radiod
+    (ka9q-web-<rid>@.service, one per /etc/sigmond/ka9q-web/<rid>.env), so
+    the keys cannot be static: they are read from the env files at fence
+    time.  Each is fenced as 'other', its drop-in landing in
+    /etc/systemd/system/ka9q-web-<rid>@.service.d/.  The static map is not
+    changed."""
+    from . import ka9q_web_units
+    from .lifecycle import env_file_instances
+    out = dict(AFFINITY_UNITS)
+    for rid in sorted(env_file_instances("", ka9q_web_units.ENV_DIR)):
+        out.setdefault(ka9q_web_units.worker_template(rid), 'other')
+    return out
+
+
 # ---------------------------------------------------------------------------
 # Data structures
 # ---------------------------------------------------------------------------
@@ -1603,7 +1620,7 @@ def build_affinity_report(
     plan = compute_affinity_plan(topology_cpu_affinity)
 
     # Expand all AFFINITY_UNITS templates in a single systemctl list-units call.
-    expanded = _expand_all_templates_bulk(AFFINITY_UNITS)
+    expanded = _expand_all_templates_bulk(affinity_units())
 
     # Collect all unit names we need to observe.
     radiod_unit_names = list(plan.radiod.keys())

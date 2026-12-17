@@ -466,10 +466,15 @@ def test_shim_lookup_prefers_the_running_checkout(tmp_path):
     assert fallback_shim_path("nothing", repo=repo, installed=installed) is None
 
 
-def test_repo_shim_declares_the_template():
+def test_repo_shim_declares_instance_sockets():
+    """2.91: one ka9q-web-<rid>.socket per env file; nginx is no lifecycle
+    unit of ka9q-web, so `smd stop ka9q-web` never stops it."""
     import tomllib
     from sigmond.component_state import fallback_shim_path
     path = fallback_shim_path("ka9q-web")
     assert path is not None and "etc/clients" in str(path)
     systemd = tomllib.loads(path.read_text())["systemd"]
-    assert "ka9q-web@.service" in systemd["templated_units"]
+    assert systemd["instance_units"] == ["ka9q-web-{instance}.socket"]
+    assert systemd["env_dir"] == "/etc/sigmond/ka9q-web"
+    assert systemd.get("units", []) == []
+    assert systemd.get("templated_units", []) == []
