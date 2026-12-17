@@ -86,7 +86,9 @@ holds the full procedure.  Its shape runs like this.
    healthy timing, and an align free of surprises.
 5. **Document.**  The administrator updates the install instructions and
    writes the release's changelog section, saying what changed, what an
-   operator should do differently, and what got fixed.
+   operator should do differently, and what got fixed.  The administrator also
+   compares [the principles page](../PRINCIPLES.md) with the lessons recorded
+   since the last release, and revises it where they call for it.
 6. **Bless.**  `bless-release.sh <version>` checks nine gates.  The tag sits
    on the main branch, the tree stays clean, the checksum verifies, the
    manifest holds its components, the test log shows a pass for this exact

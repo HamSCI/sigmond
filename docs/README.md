@@ -28,6 +28,8 @@ and want it captured on a station — possibly by Friday.
 ## I work on the code (contributor)
 → **[CONTRIBUTING.md](../CONTRIBUTING.md)** then **[Contributor guide](contributor/README.md)** — orchestration, the appliance ↔ sigmond boundary, dev setup, client authoring, and the conventions that keep these docs true.
 
+Before you design anything, read **[the principles we learned the hard way](PRINCIPLES.md)**.
+
 ## I administer stations (fleet administrator)
 You look after many stations: you bless releases, align stations to them, watch the fleet and answer operators.
 → **[Administrator guide](admin/README.md)** — the fleet administrator's front page.
