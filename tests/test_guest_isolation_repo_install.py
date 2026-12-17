@@ -1,11 +1,12 @@
-"""Kernel isolation only where sigmond owns the machine (spec 4.1, F16).
+"""Kernel isolation on every install that runs a local radiod, unless the owner says no.
 
-A ham's own machine boots the way its owner set it up.  On a repo install,
-`smd apply` prints the isolcpus/nohz_full change it would make and leaves GRUB
-alone, unless topology.toml says `[cpu_affinity] write_kernel_isolation = true`.
-The image keeps writing its drop-in.  AC0G-B1 is a repo install whose isolation
-sigmond wrote earlier; that drop-in counts as the operator's opt-in and stays
-current, never deleted (controller ruling, 2026-11-05).
+Rob, 2026-12-16: a bare-OS (repo) install gets the same boot-line isolation the
+image writes; the tuning proven on KJ6MKI belongs to every station.  Before that,
+a repo install only printed the isolcpus/nohz_full change and left GRUB alone
+(spec 4.1, F16).  An owner who wants GRUB untouched sets
+`[cpu_affinity] write_kernel_isolation = false`: smd then prints the change and
+writes nothing.  An existing drop-in sigmond wrote (AC0G-B1) stays current,
+never deleted (controller ruling, 2026-11-05).
 """
 import contextlib
 import importlib.machinery
@@ -61,10 +62,19 @@ class _Harness(unittest.TestCase):
 
 class RepoInstall(_Harness):
 
-    def test_a_repo_install_prints_isolation_and_leaves_grub_alone(self):
+    def test_a_repo_install_writes_isolation_by_default(self):
         buf = io.StringIO()
         with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf):
             changed = self.run_ensure(appliance=False)
+        self.assertTrue(changed)
+        self.assertEqual(self.path.read_text(), render_guest_isolation({6, 7}))
+        self.assertEqual(len(self.grub_runs()), 1)
+
+    def test_a_repo_install_that_opts_out_prints_isolation_and_leaves_grub_alone(self):
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf):
+            changed = self.run_ensure(appliance=False,
+                                      topo={'write_kernel_isolation': False})
         out = buf.getvalue()
         self.assertFalse(changed)
         self.assertFalse(self.path.exists())
@@ -83,7 +93,8 @@ class RepoInstall(_Harness):
     def test_an_existing_drop_in_on_a_repo_install_is_kept_current(self):
         self.path.write_text(render_guest_isolation({15}))
         self.assertIn('isolcpus=15', self.path.read_text())
-        changed = self.run_ensure(appliance=False)
+        changed = self.run_ensure(appliance=False,
+                                  topo={'write_kernel_isolation': False})
         self.assertTrue(changed)
         self.assertTrue(self.path.exists())
         self.assertEqual(self.path.read_text(), render_guest_isolation({6, 7}))
@@ -104,11 +115,21 @@ class FromToml(_Harness):
         self.assertTrue(self.run_ensure(appliance=False, topo=topo))
         self.assertEqual(self.path.read_text(), render_guest_isolation({6, 7}))
 
-    def test_toml_without_the_key_defaults_to_false(self):
+    def test_toml_without_the_key_defaults_to_true(self):
         topo = self._topo('[cpu_affinity]\nradiod_cpus = "6-7"\n')
+        self.assertIs(topo['write_kernel_isolation'], True)
+        self.assertTrue(self.run_ensure(appliance=False, topo=topo))
+        self.assertEqual(self.path.read_text(), render_guest_isolation({6, 7}))
+
+    def test_toml_opt_out_keeps_grub_untouched(self):
+        topo = self._topo('[cpu_affinity]\nwrite_kernel_isolation = false\n')
         self.assertIs(topo['write_kernel_isolation'], False)
         self.assertFalse(self.run_ensure(appliance=False, topo=topo))
         self.assertFalse(self.path.exists())
+
+    def test_a_non_boolean_value_is_not_an_opt_out(self):
+        topo = self._topo('[cpu_affinity]\nwrite_kernel_isolation = "no"\n')
+        self.assertIs(topo['write_kernel_isolation'], True)
 
 
 class ImageInstall(_Harness):

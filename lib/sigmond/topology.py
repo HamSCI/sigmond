@@ -37,9 +37,10 @@ _DEFAULT_CPU_AFFINITY = {
     'radiod_governor': 'performance',  # cpufreq governor on radiod cores;
                                        # override to e.g. 'schedutil' on
                                        # thermally-constrained hosts.
-    # A repo install leaves GRUB alone (AC0G-B1, 2026-11-05); true lets smd
-    # write the isolcpus drop-in there, as the image does.
-    'write_kernel_isolation': False,
+    # Every install that runs a local radiod gets the isolcpus drop-in, as the
+    # image does (Rob, 2026-12-16: KJ6MKI's tuning belongs to every bare-OS
+    # station).  Only an explicit `false` keeps GRUB untouched on a repo install.
+    'write_kernel_isolation': True,
 }
 _DEFAULT_CPU_FREQ = {
     # Bare metal applies the clock policy by default (bring-up's `smd apply`
@@ -202,7 +203,7 @@ def load_topology(path: Path = TOPOLOGY_PATH,
             ca['allow_shared_radiod_cores'] is True
     if 'write_kernel_isolation' in ca:
         cpu_affinity['write_kernel_isolation'] = \
-            ca['write_kernel_isolation'] is True
+            ca['write_kernel_isolation'] is not False
 
     timing = dict(_DEFAULT_TIMING)
     tm = raw.get('timing', {})

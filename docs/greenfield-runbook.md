@@ -234,9 +234,9 @@ Manual extras:
   amd-pstate (Zen 3 mobile) a busy capped core runs no lower than its CPPC
   nominal (~2.4 GHz on a 5560U); `diag cpu-freq` reports that floor.  The cap
   still stops boost.
-- **`isolcpus` (optional, needs a reboot)** — bring-up now stages this itself: on an image-built
-  host it writes the line; on a repo install it prints it and writes it only when
-  `[cpu_affinity] write_kernel_isolation = true` sits in `/etc/sigmond/topology.toml`
+- **`isolcpus` (needs a reboot)** — bring-up stages this itself on every install with a local
+  radiod, image-built or repo (since 2026-12-16).  A repo install skips it only when
+  `[cpu_affinity] write_kernel_isolation = false` sits in `/etc/sigmond/topology.toml`
   ([install-bare-metal.md](install-bare-metal.md) §3).  The line it writes carries
   `isolcpus`, `nohz_full` and `rcu_nocbs`, which supersedes the advice below to omit
   `nohz_full`.  The hand method, for reference: kernel-level isolation of the

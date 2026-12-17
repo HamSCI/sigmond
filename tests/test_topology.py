@@ -25,7 +25,7 @@ class DefaultsTests(unittest.TestCase):
         self.assertEqual(t.cpu_affinity, {
             'radiod_cpus': '', 'other_cpus': '',
             'radiod_governor': 'performance',
-            'write_kernel_isolation': False,
+            'write_kernel_isolation': True,
         })
         self.assertEqual(t.cpu_freq,
                          {'enabled': True, 'radiod_max_mhz': 3200,
