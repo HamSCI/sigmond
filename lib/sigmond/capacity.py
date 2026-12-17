@@ -12,9 +12,9 @@ INSTANCE_COST_CORES = {
     'wspr-recorder': 0.21,   # measured 0.207, 0.208 (two instances)
     'psk-recorder': 0.18,    # measured 0.177, 0.173
     'hf-timestd': 0.35,      # timestd-core-recorder 0.345; the rest ~0.003
-    # Two channels at 64 kS/s, chirp-recorder Task 23 (2026-11-29): AC0G-B4
-    # 1.90 guest-side, 2.00 with the Proxmox host's VM overhead; SIGMA 1.86.
-    'chirp-recorder': 2.0,
+    # Two channels at 0.45 (chirp-recorder data/costs.toml, 2026-12-16): one
+    # ran at 0.31 on AC0G-B4 and 0.44 on SIGMA after its FFTW work.
+    'chirp-recorder': 0.9,
 }
 DEFAULT_COST_CORES = 0.25     # a client nobody has measured
 

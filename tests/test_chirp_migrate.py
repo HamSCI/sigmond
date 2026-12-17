@@ -184,7 +184,7 @@ def test_steps_run_in_the_briefs_order(tmp_root, fake_run):
                        "--radiod-status", "b4-status.local", "--from-codar",
                        str(tmp_root / "etc/codar-sounder/AC0G-B4.toml")]
     assert argv[1] == ["chirp-recorder", "validate", "--json",
-                       "--instance", "AC0G-B4"]
+                       "--instance", "AC0G-B4", "--capacity-seconds", "60"]
     assert argv[2] == ["hs-uploader", "sink", "set", "chirp-recorder", "fill",
                        "--reason", "side by side with codar-sounder",
                        "--by", "smd admin chirp convert"]
@@ -1426,7 +1426,7 @@ def test_validate_runs_under_the_units_memory_cap(tmp_root, fake_run):
     assert v[0] == "systemd-run" and "--scope" in v
     assert "--property=MemoryMax=4294967296" in v
     assert v[v.index("--") + 1:] == ["chirp-recorder", "validate", "--json",
-                                     "--instance", "AC0G-B4"]
+                                     "--instance", "AC0G-B4", "--capacity-seconds", "60"]
     assert fake_run.calls.index(show) < fake_run.calls.index(v)
 
 

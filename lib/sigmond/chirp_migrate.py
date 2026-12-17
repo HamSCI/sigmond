@@ -477,7 +477,9 @@ def convert_steps(t: ConvertTarget) -> list:
               "--radiod-status", t.radiod,
               "--from-codar", str(t.codar_config)), t),
         Step("validate", "check capacity for every channel",
-             (CHIRP, "validate", "--json", "--instance", t.key), t),
+             (CHIRP, "validate", "--json", "--instance", t.key,
+              # a full minute: work on a station comes in minute bursts
+              "--capacity-seconds", "60"), t),
         Step("sink", "hold chirp-recorder's rows on this station (sink fill)",
              ("hs-uploader", "sink", "set", CHIRP, "fill",
               "--reason", SINK_REASON, "--by", SINK_BY), t),
