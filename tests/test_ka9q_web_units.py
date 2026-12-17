@@ -88,20 +88,14 @@ def test_remote_radiods_get_units_after_the_local_ones(smd, monkeypatch):
     ]
 
 
-def test_template_reads_its_env_file(smd):
-    t = smd._ka9q_web_unit_text("", 0, True)
-    assert "EnvironmentFile=/etc/sigmond/ka9q-web/%i.env" in t
-    assert "-m ${KA9Q_WEB_STATUS} -p ${KA9Q_WEB_PORT}" in t
-
-
-def test_units_need_no_radiod_runtime(smd):
+def test_workers_need_no_radiod_runtime():
     """A client host serves pages for a remote radiod (AC0G-B2): no `radio`
     user, no radiod ReadWritePaths."""
-    for t in (smd._ka9q_web_unit_text("a-status.local", 8081, False),
-              smd._ka9q_web_unit_text("", 0, True)):
-        assert "DynamicUser=yes" in t
-        assert "User=radio" not in t
-        assert "ReadWritePaths" not in t
+    from sigmond.ka9q_web_units import worker_text
+    t = worker_text("a", "a-status.local")
+    assert "DynamicUser=yes" in t
+    assert "User=radio" not in t
+    assert "ReadWritePaths" not in t
 
 
 def test_template_is_cpu_fenced():
@@ -169,7 +163,7 @@ class _Host:
     def __init__(self, smd, monkeypatch, active=()):
         self.calls, self.active = [], set(active)
         monkeypatch.setattr(smd, "_run", self.run)
-        monkeypatch.setattr(smd, "_write_ka9q_web_unit",
+        monkeypatch.setattr(smd, "_write_ka9q_web_units",
                             lambda: self.calls.append(["WRITER"]) or True)
         monkeypatch.setattr(smd, "_KA9Q_WEB_UNIT", _Exists())
         import os as _os
