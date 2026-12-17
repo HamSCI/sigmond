@@ -724,28 +724,36 @@ def _unique(actions, kind) -> list:
 def _act_trims(actions, targets, holdings, cfg, trims, touched, stopped, r, t) -> None:
     """One trim call per client, then a final call where FINAL asks for one
     and the trim left the client over.  A client on several stores is asked
-    to fit the sum: its target on each store asked, its holding elsewhere."""
+    to fit the sum: its target on each store asked, its holding elsewhere.
+    A final may ask for less than the target (ladder.below_floor_fits), and
+    then comes even where no trim was due."""
     asked: dict = {}
     finals: dict = {}
+    final_fit: dict = {}
     for a in actions:
         if a.kind == "trim":
             asked.setdefault(a.client, set()).add(a.store)
         elif a.kind == "final":
             finals.setdefault(a.client, a.policy)
-    for c in sorted(asked):
+            final_fit[(a.client, a.store)] = a.fit_bytes
+    for c in sorted(set(asked) | set(finals)):
         if c in stopped:
             continue
-        fit = 0
+        fit = last_fit = 0
         for (hc, sname), h in holdings.items():
             if hc == c:
-                fit += targets[sname][c] if sname in asked[c] else h.total
+                want = targets[sname][c] if sname in asked.get(c, ()) else h.total
+                fit += want
+                last_fit += final_fit.get((c, sname), want)
         binary = r.binary_for(c)
-        ans = r.call_trim(binary, fit) if binary else _fail("binary not found")
-        _record_answer(trims, touched, c, ans, t)
-        if c not in finals:
-            continue
-        if ans.ok and ans.held_bytes is not None and ans.held_bytes <= fit:
-            continue
+        if c in asked:
+            ans = r.call_trim(binary, fit) if binary else _fail("binary not found")
+            _record_answer(trims, touched, c, ans, t)
+            if c not in finals:
+                continue
+            if ans.ok and ans.held_bytes is not None and ans.held_bytes <= last_fit:
+                continue
+        fit = last_fit
         policy = finals[c] or cfg.directives.get(c)
         ans = r.call_final(binary, fit, policy) if binary else _fail("binary not found")
         _record_answer(trims, touched, c, ans, t)

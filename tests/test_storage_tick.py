@@ -898,3 +898,20 @@ def test_a_pool_caused_floor_shortfall_on_a_half_empty_guest_stops_nothing(tmp_p
     assert "floors:root" in _alarm_keys(p)
     assert r.calls["stop_client"] == 0 and r.calls["call_final"] == 0
     assert "would-stop:a" not in _alarm_keys(p)
+
+
+def test_a_full_disk_calls_final_below_the_floor_without_a_trim(tmp_path):
+    """KJ6MKI, 2026-12-17: the client sat within its two-day floor, so nothing
+    was asked of it while the disk filled."""
+    view = ClientView("a", installed=True, contract_version="0.9", instances=[
+        InstanceView("a", data_sinks=[DataSink(
+            "file", "/data/a", floor_bytes=80 * GiB, classes=("raw",),
+            final_policy="give-up-oldest:raw")])])
+    r = _fake_runners(used_pct=97, held=70 * GiB, views={"a": view})
+    asked = []
+    r.call_final = lambda b, n, p: asked.append((n, p)) or ClientAnswer(
+        True, 63 * GiB, {"raw": 63 * GiB})
+    p = _paths(tmp_path)
+    assert run_tick(T0, r, **p) == 0
+    assert asked == [(63 * GiB, None)]
+    assert r.calls["call_trim"] == 0 and r.calls["stop_client"] == 0

@@ -155,6 +155,34 @@ def tightened_targets(store: Store, levels: Levels, holdings: Mapping[str, int],
             for c in clients}
 
 
+def below_floor_fits(store: Store, levels: Levels, held: Mapping[str, int],
+                     targets: Mapping[str, int],
+                     registrations: Sequence[Registration]) -> dict:
+    """What a full store must ask of clients beneath their floors.
+
+    A floor is a promise only a disk with room can keep.  Returns {client:
+    bytes to fit} for what is still missing to reach the DEMAND level once
+    every managed client meets its target; empty when the trims suffice.
+    Only a managed client that registered a final policy can be asked, the
+    largest holder first, because it said what it gives up last.  The caller
+    asks this only of a store whose own fill stands at FINAL.
+    """
+    managed = {r.client for r in registrations if r.managed}
+    need = math.ceil(store.used - store.capacity * levels.demand / 100.0)
+    need -= sum(max(0, held.get(c, 0) - targets.get(c, 0)) for c in managed)
+    kept = {r.client: min(held.get(r.client, 0), targets.get(r.client, 0))
+            for r in registrations if r.managed and r.policy}
+    fits: dict = {}
+    for c in sorted(kept, key=lambda c: (-kept[c], c)):
+        if need <= 0:
+            break
+        give = min(need, kept[c])
+        if give > 0:
+            fits[c] = kept[c] - give
+            need -= give
+    return fits
+
+
 _STORE_SEVERITY = {
     Stage.WATCH: Severity.WARNING,
     Stage.TIGHTEN: Severity.WARNING,
@@ -278,6 +306,14 @@ def decide(*, stores: Mapping[str, Store], allotments: Mapping[str, Allotments],
         if stage < Stage.TIGHTEN:
             continue
         actions.append(Action("cleanup", name))
+        below = (below_floor_fits(store, levels, hold, tgt, regs)
+                 if fill_stages[name] == Stage.FINAL else {})
+        for c in sorted(below):
+            alarms[f"below-floor:{c}"] = (
+                Severity.CRITICAL,
+                f"store {name} at {store.used_pct:.1f}%: {c}'s floor of "
+                f"{_fmt_bytes(floors.get(c, 0))} does not fit this disk; asking it "
+                f"to give up data it meant to keep, down to {_fmt_bytes(below[c])}")
         for c in clients:
             is_managed = managed.get(c, False)
             over = hold[c] > tgt[c]
@@ -291,8 +327,8 @@ def decide(*, stores: Mapping[str, Store], allotments: Mapping[str, Allotments],
                     f"{DEMAND_DEADLINE_S} s (asked {now - rec.requested_at:.0f} s ago)")
             if stage < Stage.FINAL:
                 continue
-            if is_managed and over:
-                actions.append(Action("final", name, c, fit_bytes=tgt[c],
+            if is_managed and (over or c in below):
+                actions.append(Action("final", name, c, fit_bytes=below.get(c, tgt[c]),
                                       policy=directives.get(c)))
             # A stop needs the client over its target now, whatever its
             # trim record says: a client within target is not the cause.

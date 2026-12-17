@@ -14,6 +14,14 @@ what has run on real hardware.  A release that no station has yet installed says
 
 ### What moves, and why
 
+- **Background jobs no longer crowd out the recorders.**  The snapshot, heartbeat and
+  storage jobs now run only on CPU that nothing else wants, and the HFDL recorder gets five
+  times the normal share.  At equal shares, AC0G-B4 lost packets when these jobs met a burst of
+  decoding.  Set by hand there on 2026-12-16, these priorities brought the loss to zero.
+  `smd align` installs them; nothing restarts.
+- **A disk too small for two days of raw no longer fills.**  At 95% full, with nothing older
+  left, the storage ledger asks hf-timestd for yesterday's oldest hours, only as many as
+  needed, and raises a critical alarm.  Today's data stays.
 - **ka9q-web 2.91** (nginx and socket activation, libonion dropped; source
   `wa2n-code/ka9q-web`).  nginx serves the page and a systemd socket per radiod starts one
   worker per browser.

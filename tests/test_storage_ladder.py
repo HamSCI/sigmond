@@ -387,3 +387,64 @@ def test_a_pool_caused_floor_shortfall_alarms_but_does_not_force_final():
     assert not any(a.kind in ("stop", "final", "trim") for a in d.actions)
     # The guest's own shortfall still forces FINAL.
     assert _decide(used_pct=50, managed=True, floors_fit=False).stages["root"] == Stage.FINAL
+
+
+# ------------------------------------- floors that a full disk cannot hold
+# KJ6MKI, 2026-12-17: hf-timestd's floor is two days of raw, 170 GB at its
+# rate, on a 221 GB disk.  The ledger never asked for less than the floor, so
+# at FINAL nothing moved and the disk filled.
+
+def _full(*, used_pct, holding_gib, floor_gib, policy="give-up-oldest:raw",
+          managed=True, floors_fit=True, others=()):
+    """Store of 100 GiB; `a` has the floor, `others` are (client, held GiB)."""
+    regs = [Registration("a", "root", ("/var/a",), floor_gib * GiB, policy, managed)]
+    holdings = {("a", "root"): Holding("a", "root", {"raw": holding_gib * GiB}, False)}
+    for c, n in others:
+        regs.append(Registration(c, "root", (f"/var/{c}",), 0, None, True))
+        holdings[(c, "root")] = Holding(c, "root", {"derived": n * GiB}, False)
+    return decide(
+        stores={"root": Store("root", "/", "guest", 100 * GiB, used_pct * GiB)},
+        allotments={"root": Allotments({r.client: r.floor_bytes for r in regs},
+                                       floors_fit, 90 * GiB)},
+        holdings=holdings, registrations=regs, levels=Levels(), trims={},
+        directives={}, hands_off=False, host_fault=None, now=0.0,
+        demands={"root": [Demand(r.client, r.floor_bytes, 0.0) for r in regs]})
+
+
+def _finals(d):
+    return {a.client: a.fit_bytes for a in d.actions if a.kind == "final"}
+
+
+def test_a_full_disk_asks_a_client_below_its_floor_for_what_is_still_missing():
+    # 97% used, `a` within its 80 GiB floor: back to DEMAND (90%) takes 7 GiB.
+    d = _full(used_pct=97, holding_gib=70, floor_gib=80)
+    assert _finals(d) == {"a": 63 * GiB}
+    assert "below-floor:a" in d.alarms and d.alarms["below-floor:a"][0] == Severity.CRITICAL
+
+
+def test_trims_above_the_floor_come_off_the_ask_first():
+    # `b` is 5 GiB over its target (0): only 2 GiB more must come from `a`.
+    d = _full(used_pct=97, holding_gib=70, floor_gib=80, others=[("b", 5)])
+    assert _finals(d)["a"] == 68 * GiB
+
+
+def test_no_ask_below_the_floor_when_trims_suffice():
+    d = _full(used_pct=97, holding_gib=70, floor_gib=80, others=[("b", 9)])
+    assert "a" not in _finals(d) and "below-floor:a" not in d.alarms
+
+
+def test_floors_that_do_not_fit_ask_nothing_below_them_while_the_disk_has_room():
+    d = _full(used_pct=60, holding_gib=50, floor_gib=95, floors_fit=False)
+    assert d.stages["root"] == Stage.FINAL and _finals(d) == {}
+
+
+def test_a_client_with_no_final_policy_keeps_its_floor():
+    assert _finals(_full(used_pct=97, holding_gib=70, floor_gib=80, policy=None)) == {}
+
+
+def test_an_unmanaged_client_is_not_asked_below_its_floor():
+    assert _finals(_full(used_pct=97, holding_gib=70, floor_gib=80, managed=False)) == {}
+
+
+def test_asking_below_the_floor_stops_nothing():
+    assert _stops(_full(used_pct=97, holding_gib=70, floor_gib=80)) == []
