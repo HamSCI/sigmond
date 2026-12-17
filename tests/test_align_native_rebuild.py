@@ -681,9 +681,10 @@ class Ka9qWebSocketActivatedTests(_Rig):
         self.assertFalse(step.built)
         self.assertIn("rebuild failed", step.detail)
         self.assertEqual([m[0] for m in marked], ["ka9q-web"], out)
-        # After a 2.91 build the old units serve no page (final review I2).
-        self.assertIn("page is DOWN", step.detail)
-        self.assertIn("page is down until smd align --apply", marked[0][1])
+        # Neither claims the old binary or page stays (final review I2);
+        # whether the page serves is the CLI's writer line (retest b).
+        self.assertIn("says whether its page serves", step.detail)
+        self.assertIn("re-run smd align --apply", marked[0][1])
         self.assertNotIn("stays", step.detail + marked[0][1])
 
 

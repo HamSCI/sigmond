@@ -9347,7 +9347,10 @@ def _align_native_build(name: str, repo: Path, *, migrate: bool = True) -> int:
     if not _ka9q_web_291_installed():
         print(f'  {_KA9Q_WEB_WAITS_291}')
         return 0
-    return 0 if _ka9q_web_migrate() else 1
+    if _ka9q_web_migrate():
+        return 0
+    _err(f'ka9q-web: migration to 2.91 failed - {_ka9q_web_writer_note()}')
+    return 1
 
 
 _KA9Q_WEB_WAITS_291 = ('ka9q-web: migration to 2.91 waits for the 2.91 build '
@@ -9372,6 +9375,7 @@ def _ka9q_web_migrate() -> bool:
     any restart: without it a 2.91 binary would run under the legacy unit,
     whose -p 8081 is a debug listener that serves no page.  False when
     either step fails, which the caller reports as a failed build."""
+    _KA9Q_WEB_WRITER['down'] = None       # nginx failing: the writer never ran
     return bool(_ensure_nginx()) and bool(_write_ka9q_web_units())
 
 
@@ -9464,7 +9468,7 @@ def _align_ka9q_web_migration(steps, *, no_restart: bool = False) -> bool:
         _clear_native_build_failed('ka9q-web')
         print('  ka9q-web: migrated to 2.91 (nginx and sockets)')
         return True
-    _err(f'ka9q-web: migration to 2.91 FAILED - {_KA9Q_WEB_DOWN}')
+    _err(f'ka9q-web: migration to 2.91 FAILED - {_ka9q_web_writer_note()}')
     _mark_native_build_failed('ka9q-web', 'smd align --apply migration to 2.91 failed')
     return False
 
@@ -10899,8 +10903,8 @@ def _align_apply(args) -> int:
         web_failed = [s for s in steps if getattr(s, 'build_failed', False)]
         for s in web_failed:
             _mark_native_build_failed(
-                s.component, 'smd align --apply rebuild or migration failed; the page '
-                'is down until smd align --apply (or smd install ka9q-web) succeeds')
+                s.component, 'smd align --apply rebuild or migration failed; '
+                're-run smd align --apply (or smd install ka9q-web)')
         no_restart = bool(getattr(args, 'no_restart', False))
         for s in steps:
             if (getattr(s, 'built', False)
@@ -16795,9 +16799,11 @@ def _install_ka9q_web_native(catalog, *, force: bool = False,
     if not _ensure_nginx():
         _err('ka9q-web: nginx is required to serve the viewer page')
         return False
-    if not _write_ka9q_web_units():   # non-fatal: the binary is useful page-less
-        _warn(f'ka9q-web: binary installed but its pages are not (see above); '
-              f'{_KA9Q_WEB_DOWN}')
+    if not _write_ka9q_web_units():
+        # The page is the product now (retest c): the install fails.
+        _err(f'ka9q-web: binary installed but its pages are not (see above); '
+             f'{_ka9q_web_writer_note()}')
+        return False
     return True
 
 
@@ -16976,13 +16982,67 @@ def _page_ok(port: int, *, tries: int = 3) -> bool:
                 ok = False
             if not ok:
                 break
-        if ok and _ka9q_web_ws_ok(port):
+        if not ok:
+            _page_ok.failed = '/ and /version.json'
+        elif _ka9q_web_ws_ok(port):
+            _page_ok.failed = None
             return True
+        else:
+            _page_ok.failed = '/ws (WebSocket)'
     return False
 
 
+# The probe the last failed _page_ok call failed, for the rollback's text.
+_page_ok.failed = None
+
+
+def _ka9q_web_rid_for_port(port: int):
+    """The radiod whose page is on ``port``, by the env files' KA9Q_WEB_PORT."""
+    import sigmond.ka9q_web_units as kw
+    from sigmond import viewers
+    for env in sorted(Path(kw.ENV_DIR).glob('*.env')):
+        if viewers.installed_port(kw.socket_unit(env.stem), None) == port:
+            return env.stem
+    return None
+
+
+def _ka9q_web_sessions(rid: str):
+    """`systemctl show -p NConnections` of ka9q-web-<rid>.socket (no sudo),
+    or None when unreadable."""
+    try:
+        r = _run(['systemctl', 'show', '-p', 'NConnections', '--value',
+                  f'ka9q-web-{rid}.socket'])
+        return int((r.stdout or '').strip())
+    except (OSError, ValueError):
+        return None
+
+
 def _ka9q_web_ws_ok(port: int) -> bool:
-    """An RFC 6455 upgrade to ws://127.0.0.1:<port>/ws holds: the status
+    """The page's WebSocket holds (_ka9q_web_ws_probe), or it answered
+    something other than 101 because every session is taken: with
+    MaxConnections reached nginx answers 502, and a busy page is a healthy
+    one (KJ6MKI retest: 5 open sessions rolled a working page back).  The
+    caller already checked / and /version.json."""
+    import sigmond.ka9q_web_units as kw
+    got = _ka9q_web_ws_probe(port)
+    if got == 'ok':
+        return True
+    if got != 'status':
+        return False
+    rid = _ka9q_web_rid_for_port(port)
+    n = _ka9q_web_sessions(rid) if rid else None
+    if n is not None and n >= kw.MAX_CONNECTIONS:
+        _info(f'ka9q-web {rid}: page busy ({n}/{kw.MAX_CONNECTIONS} sessions), '
+              f'WebSocket check skipped')
+        return True
+    return False
+
+
+def _ka9q_web_ws_probe(port: int) -> str:
+    """'ok', or why not: 'status' (the answer was not 101), 'closed',
+    'bytes' (not a WebSocket frame) or 'error'.
+
+    An RFC 6455 upgrade to ws://127.0.0.1:<port>/ws holds: the status
     line is 101, the server keeps the connection open for 2 s, and any
     bytes in those 2 s start a text or binary frame (0x81 or 0x82).
 
@@ -17002,7 +17062,7 @@ def _ka9q_web_ws_ok(port: int) -> bool:
     try:
         s = socket.create_connection(('127.0.0.1', port), timeout=5)
     except OSError:
-        return False
+        return 'error'
     try:
         s.settimeout(2)
         s.sendall(req.encode())
@@ -17010,30 +17070,30 @@ def _ka9q_web_ws_ok(port: int) -> bool:
         while b'\r\n\r\n' not in buf:
             chunk = s.recv(4096)
             if not chunk or len(buf) > 16384:
-                return False
+                return 'error'
             buf += chunk
         head, _, data = buf.partition(b'\r\n\r\n')
         status = head.split(b'\r\n', 1)[0].split()
         if len(status) < 2 or status[1] != b'101':
-            return False
+            return 'status'
         end = time.monotonic() + 2
         while True:
             if data and data[0] not in (0x81, 0x82):
-                return False
+                return 'bytes'
             left = end - time.monotonic()
             if left <= 0:
-                return True
+                return 'ok'
             s.settimeout(left)
             try:
                 chunk = s.recv(4096)
             except socket.timeout:
-                return True
+                return 'ok'
             if not chunk:
-                return False                 # closed within 2 s
+                return 'closed'              # closed within 2 s
             if not data:
                 data = chunk
     except OSError:
-        return False
+        return 'error'
     finally:
         try:
             mask = os.urandom(4)
@@ -17183,7 +17243,26 @@ def _ka9q_web_retire(rid: str, env_dir: Path, ch: _Ka9qWebChange) -> None:
     _ok(f'ka9q-web: retired the page of radiod {rid} (no longer in coordination)')
 
 
-def _write_ka9q_web_units(*, http_get=_page_ok, carry=None) -> bool:
+# What the last failed _write_ka9q_web_units left serving, for its callers'
+# one message (_ka9q_web_writer_note): True = no page serves (the resident
+# units, which cannot serve the 2.91 page, are back); False = the previous
+# 2.91 pages are back and work; None = not known (it failed before
+# touching anything live, or a step before the writer failed).
+_KA9Q_WEB_WRITER = {'down': None}
+
+
+def _ka9q_web_writer_note() -> str:
+    """The one line install, align, update and the rename hook print after
+    a failed writer: DOWN only when no previous page serves."""
+    down = _KA9Q_WEB_WRITER.get('down')
+    if down:
+        return _KA9Q_WEB_DOWN
+    if down is False:
+        return 'the previous pages are back'
+    return 're-run `smd align --apply` (or `smd install ka9q-web`)'
+
+
+def _write_ka9q_web_units(*, http_get=None, carry=None) -> bool:
     """Write and start ka9q-web 2.91's pages: per radiod an env file, a
     ``ka9q-web-<id>.socket`` and its ``ka9q-web-<id>@.service`` worker
     template, plus one nginx site with a server per radiod on its port (see
@@ -17207,6 +17286,8 @@ def _write_ka9q_web_units(*, http_get=_page_ok, carry=None) -> bool:
     ``carry``: a rename's {new id: old id} (_ka9q_web_installed_ports).
     """
     import sigmond.ka9q_web_units as kw
+    http_get = http_get or _page_ok
+    _KA9Q_WEB_WRITER['down'] = None
     targets = _ka9q_web_targets(carry=carry)
     if not targets:
         _warn('ka9q-web: no radiod status stream in coordination — pages '
@@ -17254,6 +17335,9 @@ def _write_ka9q_web_units(*, http_get=_page_ok, carry=None) -> bool:
             and all(http_get(port) for _u, _s, port in targets)):
         for unit, status, port in targets:
             _ok(f'ka9q-web: {unit}  {status}  :{port}  (already current)')
+        # Every page verified: a marker a failed run left goes (retest bug 2).
+        if 'ka9q-web' in _native_failed_markers():
+            _clear_native_build_failed('ka9q-web')
         return True
 
     try:
@@ -17262,13 +17346,13 @@ def _write_ka9q_web_units(*, http_get=_page_ok, carry=None) -> bool:
     except OSError as exc:              # as root no sudo: missing nginx raises
         rc, why = 1, f'nginx not runnable: {exc}'
     # The resident units run the 2.91 binary by now, which cannot serve the
-    # page through them (final review I2): a failure leaves it down.  On a
-    # station already on sockets the previous pages come back and work.
-    after = (_KA9Q_WEB_DOWN if live else
-             'the previous pages are put back as they were')
+    # page through them (final review I2): a failure with them back leaves
+    # no page.  On a station already on sockets the previous pages come back
+    # and work.  The callers say which (_ka9q_web_writer_note).
+    down = bool(live)
     if rc != 0:
-        _err(f'ka9q-web: nginx -t failed; the new site is withdrawn and '
-             f'{after}:\n' + why)
+        _KA9Q_WEB_WRITER['down'] = down
+        _err('ka9q-web: nginx -t failed; the new site is withdrawn:\n' + why)
         ch.undo()
         return False
 
@@ -17278,9 +17362,10 @@ def _write_ka9q_web_units(*, http_get=_page_ok, carry=None) -> bool:
         if rolled:
             return False
         rolled.append(why)
+        _KA9Q_WEB_WRITER['down'] = down
         try:            # a dropped ssh: the tty is gone, the rollback is not
             _err(f'ka9q-web: {why}; rolling back (the new pages free their '
-                 f'ports); {after}')
+                 f'ports)')
         except OSError:
             pass
         for s in sockets:
@@ -17395,8 +17480,9 @@ def _ka9q_web_commit(targets, sockets, live, http_get, rollback) -> bool:
         return rollback('nginx did not (re)start; is a page port taken?')
     for unit, status, port in targets:
         if not http_get(port):
-            return rollback(f'the page on :{port} ({unit}) did not answer '
-                            f'200 on / and /version.json')
+            what = getattr(http_get, 'failed', None) or '/ and /version.json'
+            return rollback(f'the page on :{port} ({unit}) failed its '
+                            f'{what} check')
     for unit, status, port in targets:
         _ok(f'ka9q-web: {unit}  {status}  :{port}')
     return True
@@ -17569,8 +17655,8 @@ def _ka9q_web_rewrite_for_rename(old: str, new: str, *, before: list,
                                                     holder_changed=changed))]
     if not _write_ka9q_web_units(carry=carry):
         e = RuntimeError('ka9q-web unit writer failed')
-        e.lines = ['ka9q-web: the unit writer failed and put the previous '
-                   'pages back (see above)']
+        e.lines = ['ka9q-web: the unit writer failed (see above); '
+                   + _ka9q_web_writer_note()]
         raise e
     taken = [f'ka9q-web: pages rewritten (writer ran: ka9q-web-{old}.* '
              f'retired, ka9q-web-{new}.* written, nginx reloaded)']
@@ -23139,7 +23225,7 @@ def _rebuild_component(name: str, entry, repo_dir, catalog):
                 return True
             if _ka9q_web_migrate():
                 return True
-            _err(f'ka9q-web: migration to 2.91 failed - {_KA9Q_WEB_DOWN}')
+            _err(f'ka9q-web: migration to 2.91 failed - {_ka9q_web_writer_note()}')
             return False
         # kind=library with no install_script is source-only (editable) — its
         # consumers read the updated source live; nothing to build.

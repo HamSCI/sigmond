@@ -794,10 +794,11 @@ def _native_rebuild(step: Step, ctx: Ctx) -> Step:
                     step.bytes, build_held=True)
     if err:
         if name != RADIOD:
-            # After a 2.91 make install the old units cannot serve the page.
-            detail = (f"{head}{why}; rebuild failed ({err}) -- the ka9q-web page "
-                      f"is DOWN until `smd align --apply` (or `smd install "
-                      f"ka9q-web`) succeeds")
+            # Whether its page still serves is the CLI's line above (the
+            # writer knows: DOWN only when no previous page came back).
+            detail = (f"{head}{why}; rebuild failed ({err}) -- the ka9q-web "
+                      f"line above says whether its page serves; re-run "
+                      f"`smd align --apply`")
             return Step(name, step.outcome, detail, step.bytes, build_failed=True)
         detail = f"{head}{why}; rebuild failed ({err}) -- the installed binary stays"
         return Step(name, "failed", detail, step.bytes)

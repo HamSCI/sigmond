@@ -234,23 +234,24 @@ def test_no_restart_holds_build_when_unmigrated(smd, tmp_path):
 
 
 def test_failure_messages_say_page_down(smd, monkeypatch, tmp_path, capsys):
+    """On a station still on the legacy units (they run the 2.91 binary and
+    serve nothing), a writer failure leaves no page: the callers say DOWN."""
     A = [("ka9q-web-a.socket", "a-status.local", 8081)]
     legacy = {"ka9q-web.service"}
-    # The writer's nginx -t failure, on a station still on the legacy unit.
+    # The writer's nginx -t failure.
     h = Host(smd, monkeypatch, tmp_path / "1", A, enabled=legacy, active=legacy,
              rc={("nginx", "-t"): 1})
     assert smd._write_ka9q_web_units(http_get=_ok) is False
-    out = capsys.readouterr()
-    text = out.out + out.err
-    assert "page is DOWN until `smd align --apply`" in text, text
+    assert "page is DOWN until `smd align --apply`" in smd._ka9q_web_writer_note()
+    text = "".join(capsys.readouterr())
     assert "left as it was" not in text
     # Its rollback.
     h = Host(smd, monkeypatch, tmp_path / "2", A, enabled=legacy, active=legacy)
     assert smd._write_ka9q_web_units(http_get=lambda p: False) is False
+    assert "page is DOWN until `smd align --apply`" in smd._ka9q_web_writer_note()
     text = "".join(capsys.readouterr())
-    assert "page is DOWN until `smd align --apply`" in text, text
     assert "previous ka9q-web back" not in text
-    # align's migration retry.
+    # align's migration retry prints the writer's state, once.
     marked = []
     with mock.patch.multiple(
             smd, _ka9q_web_migration_due=lambda: "x",
@@ -259,15 +260,15 @@ def test_failure_messages_say_page_down(smd, monkeypatch, tmp_path, capsys):
             _mark_native_build_failed=lambda b, why: marked.append(why)):
         assert smd._align_ka9q_web_migration([]) is False
     text = "".join(capsys.readouterr())
-    assert "page is DOWN until `smd align --apply`" in text, text
+    assert text.count("page is DOWN until `smd align --apply`") == 1, text
     assert "legacy unit stays" not in text
-    # align_apply's failed-rebuild detail.
+    # align_apply's failed-rebuild detail claims neither: the CLI line does.
     ctx = types.SimpleNamespace(native_stale=lambda n, r: "trails HEAD",
                                 native_build=lambda n, r: 1,
                                 base=tmp_path, say=lambda m: None)
     st = align_apply._native_rebuild(align_apply.Step("ka9q-web", "current"), ctx)
-    assert "page is DOWN until `smd align --apply`" in st.detail, st.detail
-    assert "binary stays" not in st.detail
+    assert "binary stays" not in st.detail and "DOWN" not in st.detail
+    assert "says whether its page serves" in st.detail, st.detail
 
 
 def test_status_not_running_while_marker_stands(smd, monkeypatch, tmp_path):
@@ -478,6 +479,10 @@ class _FakePage:
                              b"Connection: close\r\n\r\nok")
                 return
             self.upgrades.append(buf.decode())
+            if self.mode == "502":          # MaxConnections reached
+                conn.sendall(b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n"
+                             b"Connection: close\r\n\r\n")
+                return
             conn.sendall(b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\n"
                          b"Connection: Upgrade\r\nSec-WebSocket-Accept: x\r\n\r\n")
             if self.mode == "text":
@@ -600,3 +605,103 @@ def test_migration_runs_with_version_json(smd, monkeypatch, tmp_path):
         monkeypatch.setattr(smd, "_clone_repo", lambda *a, **k: tmp_path)
         assert smd._install_ka9q_web_native({}) is True
     assert order == ["nginx", "writer", "clear", "nginx", "writer", "nginx", "writer"]
+
+
+# ------------------------------------------------- KJ6MKI retest fixes
+
+def _busy_env(monkeypatch, tmp_path, port):
+    env = tmp_path / "env"
+    env.mkdir(exist_ok=True)
+    (env / "a.env").write_text(kw.env_text("a", "a-status.local", port))
+    monkeypatch.setattr(kw, "ENV_DIR", str(env))
+
+
+def _sessions(smd, monkeypatch, n):
+    seen = []
+
+    def run(cmd, **k):
+        seen.append(list(cmd))
+        return types.SimpleNamespace(returncode=0, stdout=f"{n}\n", stderr="")
+    monkeypatch.setattr(smd, "_run", run)
+    return seen
+
+
+def test_busy_page_502_with_full_sessions_passes(smd, monkeypatch, tmp_path,
+                                                 fake_page, capsys):
+    page = fake_page("502")
+    _busy_env(monkeypatch, tmp_path, page.port)
+    seen = _sessions(smd, monkeypatch, 5)
+    assert smd._page_ok(page.port, tries=1) is True
+    assert ["systemctl", "show", "-p", "NConnections", "--value",
+            "ka9q-web-a.socket"] in seen
+    text = "".join(capsys.readouterr())
+    assert "ka9q-web a: page busy (5/5 sessions), WebSocket check skipped" in text
+
+
+def test_502_with_free_sessions_still_fails(smd, monkeypatch, tmp_path, fake_page):
+    page = fake_page("502")
+    _busy_env(monkeypatch, tmp_path, page.port)
+    _sessions(smd, monkeypatch, 2)
+    assert smd._page_ok(page.port, tries=1) is False
+    assert smd._page_ok.failed == "/ws (WebSocket)"
+    # A page that closes early is broken however busy the socket reads.
+    page = fake_page("close")
+    _busy_env(monkeypatch, tmp_path, page.port)
+    _sessions(smd, monkeypatch, 5)
+    assert smd._page_ok(page.port, tries=1) is False
+
+
+def test_noop_success_clears_marker(smd, monkeypatch, tmp_path):
+    A = [("ka9q-web-a.socket", "a-status.local", 8081)]
+    h = Host(smd, monkeypatch, tmp_path, A)
+    assert smd._write_ka9q_web_units(http_get=_ok) is True
+    h.markers.add("ka9q-web")                    # a later run failed
+    h.calls.clear()
+    assert smd._write_ka9q_web_units(http_get=_ok) is True
+    assert ["nginx", "-t"] not in h.calls        # the no-op path
+    assert "ka9q-web" not in h.markers
+    # The no-op needs every page verified: a failing page is no no-op.
+    h.markers.add("ka9q-web")
+    assert smd._write_ka9q_web_units(http_get=lambda p: False) is False
+    assert "ka9q-web" in h.markers
+
+
+def test_rollback_on_migrated_station_says_pages_back_not_down(
+        smd, monkeypatch, tmp_path, capsys):
+    A = [("ka9q-web-a.socket", "a-status.local", 8081)]
+    h = Host(smd, monkeypatch, tmp_path, A)
+    assert smd._write_ka9q_web_units(http_get=_ok) is True      # migrated
+    capsys.readouterr()
+    # A new radiod; its page fails the WebSocket probe: rolled back.
+    h.targets = A + [("ka9q-web-b.socket", "b-status.local", 8083)]
+
+    def probe(port):
+        probe.failed = "/ws (WebSocket)" if port == 8083 else None
+        return port != 8083
+    monkeypatch.setattr(smd, "_page_ok", probe)
+    monkeypatch.setattr(smd, "get_entry", lambda n, c: object())
+    monkeypatch.setattr(smd, "_clone_repo", lambda *a, **k: tmp_path)
+    monkeypatch.setattr(smd, "_build_ka9q_web", lambda *a, **k: True)
+    monkeypatch.setattr(smd, "_ka9q_web_291_installed", lambda: True)
+    monkeypatch.setattr(smd, "_ensure_nginx", lambda: True)
+    assert smd._install_ka9q_web_native({}) is False
+    text = "".join(capsys.readouterr())
+    assert "failed its /ws (WebSocket) check" in text, text
+    assert "the previous pages are back" in text, text
+    assert "DOWN" not in text
+    assert {"ka9q-web-a.socket"} <= h.enabled & h.active
+
+
+def test_install_fails_when_the_writer_fails(smd, monkeypatch, tmp_path):
+    monkeypatch.setattr(smd, "get_entry", lambda n, c: object())
+    monkeypatch.setattr(smd, "_clone_repo", lambda *a, **k: tmp_path)
+    monkeypatch.setattr(smd, "_build_ka9q_web", lambda *a, **k: True)
+    monkeypatch.setattr(smd, "_ka9q_web_291_installed", lambda: True)
+    monkeypatch.setattr(smd, "_ensure_nginx", lambda: True)
+    monkeypatch.setattr(smd, "_write_ka9q_web_units", lambda **k: False)
+    with contextlib.redirect_stdout(io.StringIO()):
+        assert smd._install_ka9q_web_native({}) is False
+    # ...and `smd install ka9q-web` maps that to exit 1.
+    src = open("bin/smd").read()
+    i = src.index("if not _install_ka9q_web_native(catalog, force=")
+    assert "return 1" in src[i:i + 200]
