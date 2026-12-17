@@ -82,7 +82,7 @@ provenance moves out of the (un-ownable) upstream repo and into sigmond:
 | Component | Native dep | Source | Pinned? | Provenance? | Gap to close |
 |---|---|---|---|---|---|
 | `ka9q-radio` | radiod + `fobos` driver | `ka9q/ka9q-radio` (fobos in-tree) | tracks upstream | no | `fobos` disabled by default; `libfobos` is proprietary/external, so it stays opt-in |
-| `ka9q-web` | none (2.91 drops libonion; nginx serves the page) | `wa2n-code/ka9q-webant` | **yes** — pinned in `release/components.toml` | **yes** — `build-manifest/ka9q-web.toml` | ✓ fully migrated (pin + manifest + `smd admin diag` drift check) |
+| `ka9q-web` | none (2.91 drops libonion; nginx serves the page) | `wa2n-code/ka9q-webant` | **yes** — by the release list (`release/components.toml`) | **yes** — `build-manifest/ka9q-web.toml` | pin (release list) + manifest.  `smd admin diag` does not drift-check it (`_expected_build_pins` lists only wsjtx and ubersdr); align's staleness check compares the build manifest's recorded commit with the checkout |
 | `wspr-recorder`, `psk-recorder` | `wsprd`, `jt9` (WSJT-X) | `WSJTX/wsjtx` | **yes** — `_WSJTX_COMMIT` | **yes** — `build-manifest/wsjtx-decoders.toml` | ✓ the FALLBACK since 2026-10-24 |
 | `wspr-recorder`, `psk-recorder` | `wsprd`, `jt9` (UberSDR) | `rrobinett/ubersdr_wsprd` (temporary fork of `madpsy/ubersdr_wsprd`, below) | **yes** — `_UBERSDR_COMMIT` | **yes** — `build-manifest/ubersdr-decoders.toml` | ✓ the DEFAULT; selection gated on a parity check |
 
@@ -253,10 +253,13 @@ three land the pins sigmond's own code names.  No station keeps a pin of
 its own.
 
 - **wsjtx and ubersdr_wsprd** build from the constants in `bin/smd`
-  (`_WSJTX_COMMIT`, `_UBERSDR_COMMIT`), and **ka9q-web** from its pin in
-  `release/components.toml` (2.91, `wa2n-code/ka9q-webant`; it has no
-  libonion).  Every lookup goes through `_native_pin()`, so builds,
-  `smd update`, `smd doctor` and the drift report agree on one commit.
+  (`_WSJTX_COMMIT`, `_UBERSDR_COMMIT`).  Every lookup goes through
+  `_native_pin()`, so builds, `smd update`, `smd doctor` and the drift report
+  agree on one commit.
+- **ka9q-web** (2.91, `wa2n-code/ka9q-webant`; no libonion) has no constant and
+  is not in `_native_pin()`.  Its commit is the one `release/components.toml`
+  names: `smd install --release-list` passes it to the build as its ref, and
+  `smd align` reads the same list.
 - **ka9q-radio has one owner: ka9q-python.**  Its pin comes from
   ka9q-python's compat commit (`sync_types.py --apply`), never from
   track-main.  ka9q-python follows main like any component, so an image

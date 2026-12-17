@@ -106,7 +106,6 @@ sudo: a password is required
 
   ka9q-web:
     ✓  ka9q-web-AC0G-B4.socket: active
-    ✓  nginx.service: active
 
   mag-recorder:
     ✓  mag-recorder.service: active
