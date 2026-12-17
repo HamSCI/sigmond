@@ -130,7 +130,8 @@ takes a bench test.  A card without it remains half empty.
 
 **The standard is zero loss with the full set of clients.**  Michael confirmed it on 2026-12-17; Rob has yet to answer.
 Zero covers all three places where samples vanish: USB, garbled blocks inside radiod, and packets that never reach a
-client.  We still have to agree how long a station must run clean before we say it passes.  I suggest seven days.
+client.  To pass, a station must run clean for seven days.  Michael set that as a starting point; we may lengthen it
+once we see what seven days miss.
 
 The other limits serve that one.  They are proposals.  They fit what we have seen on a handful of stations, and nobody
 has tested them.  If a station meets them all and still loses data, the limits are wrong.
@@ -229,7 +230,7 @@ band or changed code could each do it.  Find out before replacing the number.
 
 I propose this order.  None of it exists yet.
 
-1. Agree on the rest of the limits in section 5, and on how long a clean run must last.
+1. Agree on the rest of the limits in section 5.
 2. Give each client a measured `costs.toml`.
 3. Run the bench test on machines we can spare, and finish their cards.
 4. Teach the check about bursts, memory traffic, memory and the network.  Then run it for every station, and let an
