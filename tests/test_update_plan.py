@@ -511,3 +511,21 @@ def test_a_locally_managed_native_source_is_not_rebuilt():
                               locally_managed=['ubersdr_wsprd']))
 
     assert not [a for a in plan if a.kind == 'native-build']
+
+
+# ---------------------------------------------------------------------------
+# ka9q-web 2.91: a socket-activated page needs no restart
+# ---------------------------------------------------------------------------
+#
+# 2.91 runs no resident process: each browser gets a worker that execs the
+# installed binary afresh, so a rebuilt binary is picked up by the next
+# worker.  (The old reason for this restart, a new libonion reaching a
+# resident ka9q-web, went away with libonion.)
+
+def test_update_of_ka9q_web_needs_no_restart():
+    web = dict(_OFF_PIN, native_rebuild=dict(_OFF_PIN['native_rebuild'],
+                                             builder='ka9q-web'))
+    plan = plan_update(_state(repos={'ka9q-web': web}))
+
+    assert [a.target for a in plan if a.kind == 'native-build'] == ['ka9q-web']
+    assert not [a for a in plan if a.kind == 'restart']

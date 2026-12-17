@@ -7066,6 +7066,8 @@ _PRELOAD_MODULES = {
               # _align_units_started_at's systemd 249 fallback
               'sigmond.systemd_ts', 'sigmond.align_apply', 'sigmond.align_live',
               'sigmond.build_preflight',
+              # a ka9q-web rebuild migrates it (_ka9q_web_migrate)
+              'sigmond.ka9q_web_units',
               'sigmond.provenance', 'sigmond.catalog', 'sigmond.component_state', 'sigmond.discover',
               'sigmond.commands.uploader', 'sigmond.inprocess_senders',
               'sigmond.coordination', 'sigmond.installer_args',
@@ -8469,12 +8471,25 @@ def _align_restart_uploader(*, run=subprocess.run, say=print, units_out=None,
     return align_apply.Step('hs-uploader', 'restarted', '')
 
 
+# Components with no resident process to restart.  ka9q-web 2.91: nginx
+# serves the page and ka9q-web-<rid>.socket spawns one worker per browser,
+# which execs the installed binary afresh and joins radiod's status
+# multicast.  A rebuilt binary reaches the next worker, and workers
+# reconnect after a radiod restart, so no staleness or radiod-consumer rule
+# restarts it.  The catalog still says ka9q-web `requires` ka9q-radio (the
+# installer's ordering reads that); this is the exception, not that.
+_SOCKET_ACTIVATED = frozenset({'ka9q-web'})
+
+
 def _reads_radiod(component, catalog) -> bool:
     """True when ``component`` consumes radiod's RTP: the catalog's
     `requires` — the same declaration the installer orders after lan.target.
     Absent from the catalog: assume it does; one restart too many costs less
-    than a stale RTP anchor."""
+    than a stale RTP anchor.  A socket-activated component
+    (``_SOCKET_ACTIVATED``) never counts: its workers reconnect."""
     from sigmond import align_live
+    if component in _SOCKET_ACTIVATED:
+        return False
     entry = catalog.get(component) if catalog else None
     if entry is None:
         return True
@@ -8502,10 +8517,14 @@ def _align_staleness(base, services: dict, catalog=None, *, run=subprocess.run,
       names what THIS run rebuilt because its binary trailed the checkout
       (`align_apply.NATIVE_COMPONENTS`): those bytes differ, so radiod's
       binary mtime counts whether or not the checkout moved, and
-      ka9q-web's moved time is its installed binary's mtime.  A radiod an
+      ka9q-web restarts for none of it (see below).  A radiod an
       EARLIER align rebuilt and never restarted (the note
       `_align_note_radiod_rebuilt` leaves) is stale too, while that binary
       is still installed and radiod started before it was built.
+    * A socket-activated component (``_SOCKET_ACTIVATED``: ka9q-web 2.91)
+      is never ``running`` here, so it is never stale and never follows a
+      radiod restart: it has no resident process, and each worker runs the
+      installed binary afresh.
     * ``radiod_consumers``: the running services whose catalog entry
       ``requires`` ka9q-radio — the declaration the installer already uses
       to order radiod's consumers after lan.target.  A component absent
@@ -8532,7 +8551,11 @@ def _align_staleness(base, services: dict, catalog=None, *, run=subprocess.run,
             catalog = {}
     names = sorted(services)
     started_at = {c: _align_units_started_at(services[c], run=run) for c in names}
-    running = {c for c in names if started_at[c] is not None}
+    # A socket-activated component has nothing resident to restart, so it
+    # never counts as running: no staleness rule and no radiod restart
+    # restarts it (ka9q-web 2.91).
+    running = {c for c in names
+               if started_at[c] is not None and c not in _SOCKET_ACTIVATED}
     consumes = _align_consumes(base, [c for c in names if c != RADIOD])
     libs = set()
     for v in consumes.values():
@@ -8564,13 +8587,6 @@ def _align_staleness(base, services: dict, catalog=None, *, run=subprocess.run,
             moved_at[_JT9_DECODE_BUILDER] = jt9_at
             consumes['psk-recorder'] = sorted(
                 set(consumes.get('psk-recorder', ())) | {_JT9_DECODE_BUILDER})
-    if 'ka9q-web' in rebuilt and 'ka9q-web' in services:
-        try:
-            web_at = _KA9Q_WEB_BIN.stat().st_mtime
-        except OSError:
-            web_at = None
-        if web_at is not None:
-            moved_at['ka9q-web'] = max(moved_at.get('ka9q-web') or 0.0, web_at)
     # A checkout the site manages by hand (site-profile [components]
     # locally_managed) restarts nothing: whoever moves or rebuilds it
     # restarts what they choose.  Unknown, never stale (ruling 7's reading).
@@ -9275,11 +9291,24 @@ def _align_native_stale(name: str, repo: Path) -> 'str | None':
 def _align_native_build(name: str, repo: Path) -> int:
     """`Ctx.native_build`: rebuild ka9q-radio or ka9q-web in place, forced.
     Never restarts anything: `_align_make_live` tells the restart stage
-    what was rebuilt, and it restarts radiod (first) or ka9q-web."""
+    what was rebuilt, and it restarts radiod (first).  ka9q-web 2.91 needs
+    no restart (socket-activated: the next worker runs the new binary);
+    a built ka9q-web is migrated instead, as `_ka9q_web_migrate` says."""
     if name == 'ka9q-radio':
         return _align_build(name, repo)
     print(f'  building {name} ...')
-    return 0 if _build_ka9q_web(repo, force=True) else 1
+    return 0 if (_build_ka9q_web(repo, force=True) and _ka9q_web_migrate()) else 1
+
+
+def _ka9q_web_migrate() -> bool:
+    """After a ka9q-web build in align or update: nginx, then the sockets
+    and the site.  On a station still on the resident ka9q-web.service
+    this is the 2.91 migration (with nginx -t, a page check and rollback);
+    on a migrated one `_write_ka9q_web_units` changes nothing.  It replaces
+    any restart: without it a 2.91 binary would run under the legacy unit,
+    whose -p 8081 is a debug listener that serves no page.  False when
+    either step fails, which the caller reports as a failed build."""
+    return bool(_ensure_nginx()) and bool(_write_ka9q_web_units())
 
 
 def _align_native_decoders(apply: bool, base, covered=(), ran_out=None,
@@ -11144,7 +11173,8 @@ def _align_make_live(args, rel, move_steps, *, base, catalog, now,
     routing_failed = routing_step.outcome in _ALIGN_BLOCKING
 
     # What this run rebuilt in place (a native binary that trailed its
-    # checkout): the restart stage below restarts what runs it.
+    # checkout): the restart stage below restarts what runs it (radiod;
+    # ka9q-web is socket-activated and _align_staleness never restarts it).
     rebuilt = {s.component for s in move_steps
                if getattr(s, 'built', False) and s.component in align_apply.NATIVE_COMPONENTS}
     rebuilt |= set(native_rebuilt)
@@ -22714,7 +22744,8 @@ def _rebuild_component(name: str, entry, repo_dir, catalog):
             return _build_ka9q_radio(Path(repo_dir))
         if name == 'ka9q-web':
             _heading('rebuild ka9q-web (make install)')
-            return _build_ka9q_web(Path(repo_dir))
+            # Socket-activated: no restart; migrate instead (_ka9q_web_migrate).
+            return bool(_build_ka9q_web(Path(repo_dir)) and _ka9q_web_migrate())
         # kind=library with no install_script is source-only (editable) — its
         # consumers read the updated source live; nothing to build.
         if not entry.install_script and getattr(entry, 'kind', '') == 'library':
@@ -22892,10 +22923,13 @@ def _apply_updates(args, rows: list[dict]) -> int:
         # New code only runs after the unit restarts (compiled daemons AND
         # editable Python both load their code at process start).  Don't
         # auto-bounce the decode chain here — surface it so the operator picks
-        # the moment (radiod/psk/wspr restarts cost a re-anchor).
+        # the moment (radiod/psk/wspr restarts cost a re-anchor).  A
+        # socket-activated component needs none: its next worker runs it.
         _info(f'rebuilt + reinstalled: {", ".join(rebuilt)}')
-        _info(f'restart to run the new code:  smd restart --components '
-              f'{",".join(rebuilt)}')
+        to_restart = [n for n in rebuilt if n not in _SOCKET_ACTIVATED]
+        if to_restart:
+            _info(f'restart to run the new code:  smd restart --components '
+                  f'{",".join(to_restart)}')
 
     if pulled > 0:
         args.dry_run = False

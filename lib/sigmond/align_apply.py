@@ -749,7 +749,11 @@ def _native_rebuild(step: Step, ctx: Ctx) -> Step:
     """Rebuild a NATIVE_COMPONENT whose binary trails its checkout.
 
     The step keeps its outcome and gains ``built``, which tells the restart
-    stage to restart what runs the binary.  A failed radiod build fails the
+    stage to restart what runs the binary: radiod.  ka9q-web stays in
+    NATIVE_COMPONENTS so a stale binary is still rebuilt, but nothing
+    restarts it: 2.91 is socket-activated, and the next worker runs the new
+    binary (the CLI's builder migrates the station; see bin/smd
+    `_ka9q_web_migrate`).  A failed radiod build fails the
     step: the apply exits nonzero and nothing restarts, so the running
     binary stays.  A failed ka9q-web build keeps the step's outcome and
     sets ``build_failed`` instead (final review I3): the CLI exits 1 and

@@ -3423,8 +3423,11 @@ class AlignStalenessTests(unittest.TestCase):
         started = {n: 100.0 for n in services}
         started["stopped-recorder"] = None
         st, _ = self._read(services, cat, moved={}, started=started)
+        # ka9q-web requires radiod, but 2.91 is socket-activated: its
+        # workers reconnect after a radiod restart, so it is no consumer
+        # to restart (smd _SOCKET_ACTIVATED).
         self.assertEqual(st["radiod_consumers"],
-                         {"psk-recorder", "ka9q-web", "mystery-recorder"})
+                         {"psk-recorder", "mystery-recorder"})
 
     def test_empty_reflog_reads_as_not_stale(self):
         st, _ = self._read({"hf-timestd": ["hf"]}, {}, moved={"hf-timestd": None},

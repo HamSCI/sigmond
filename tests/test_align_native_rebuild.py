@@ -92,6 +92,10 @@ class _Rig(unittest.TestCase):
         self.addCleanup(p.stop)
         self.calls = []
         self.build_ok = {"ka9q-radio": True, "ka9q-web": True}
+        # ka9q-web 2.91: a built ka9q-web migrates (nginx, then the sockets
+        # and the site).  ``self.order`` records build and migration steps.
+        self.order = []
+        self.migrate_ok = {"_ensure_nginx": True, "_write_ka9q_web_units": True}
 
     # --- fixtures ---------------------------------------------------------
 
@@ -130,8 +134,17 @@ class _Rig(unittest.TestCase):
         def web(src, *, force=False):
             ok = install("ka9q-web", self.web_bin, src)
             self.calls[-1] = self.calls[-1][:2] + (force,) + self.calls[-1][3:]
+            self.order.append("_build_ka9q_web")
             return ok
-        return dict(_build_ka9q_radio=radiod, _build_ka9q_web=web)
+
+        def step(name):
+            def run(*a, **k):
+                self.order.append(name)
+                return self.migrate_ok[name]
+            return run
+        return dict(_build_ka9q_radio=radiod, _build_ka9q_web=web,
+                    _ensure_nginx=step("_ensure_nginx"),
+                    _write_ka9q_web_units=step("_write_ka9q_web_units"))
 
     # --- drivers ----------------------------------------------------------
 
@@ -464,8 +477,10 @@ class AlignRadiodRestartDueTests(_Rig):
     START = datetime(2026, 11, 19, 10, 0, tzinfo=timezone.utc).timestamp()
 
     def _staleness(self):
-        services = {"ka9q-radio": ["radiod@rx888.service"], "ka9q-web": ["ka9q-web.service"]}
-        cat = {"ka9q-web": type("E", (), {"requires": ("ka9q-radio",)})()}
+        services = {"ka9q-radio": ["radiod@rx888.service"], "ka9q-web": ["ka9q-web.service"],
+                    "psk-recorder": ["psk-recorder@x.service"]}
+        reader = type("E", (), {"requires": ("ka9q-radio",)})()
+        cat = {"ka9q-web": reader, "psk-recorder": reader}
         with mock.patch.object(smd, "_align_units_started_at", return_value=self.START), \
              mock.patch.object(smd, "_align_head_moved_at", return_value=self.START - 3600), \
              mock.patch.object(smd, "_align_consumes", return_value={}):
@@ -484,7 +499,9 @@ class AlignRadiodRestartDueTests(_Rig):
         # ...and its consumers follow, as for any radiod restart.
         first, comps, _ = smd._align_plan_restarts([], [], st, say=lambda m: None)
         self.assertTrue(first)
-        self.assertIn("ka9q-web", comps)
+        self.assertIn("psk-recorder", comps)
+        # ka9q-web 2.91 is socket-activated: its workers reconnect.
+        self.assertNotIn("ka9q-web", comps)
 
     def test_identical_bytes_reinstall_without_marker_restarts_nothing(self):
         later = self.START + 600
@@ -520,6 +537,138 @@ class AlignRadiodRestartDueTests(_Rig):
         self.assertIn("-- binary rebuilt after radiod started; --apply RESTARTS radiod", radiod)
         self.assertTrue(radiod.isascii(), radiod)
         self.assertEqual(n, 1)
+
+
+
+class Ka9qWebSocketActivatedTests(_Rig):
+    """ka9q-web 2.91 runs no resident process: nginx serves the page and
+    ka9q-web-<rid>.socket spawns one worker per browser, which execs the
+    installed binary afresh and joins radiod's status multicast.  So a
+    rebuilt binary needs no restart, and neither does a radiod restart.  A
+    rebuild by align or update migrates a station still on the resident
+    ka9q-web.service: nginx, then the sockets and the site."""
+
+    START = datetime(2026, 12, 16, 10, 0, tzinfo=timezone.utc).timestamp()
+
+    def _staleness(self, *, rebuilt=(), radiod_start=None):
+        services = {"ka9q-radio": ["radiod@rx888.service"],
+                    "ka9q-web": ["ka9q-web-rx888.socket"],
+                    "psk-recorder": ["psk-recorder@x.service"]}
+        reader = type("E", (), {"requires": ("ka9q-radio",)})()
+        cat = {"ka9q-web": reader, "psk-recorder": reader}
+        starts = {"ka9q-radio": radiod_start or self.START}
+
+        def started(units, **k):
+            if units == services["ka9q-radio"]:
+                return starts["ka9q-radio"]
+            return self.START
+        moved = self.START + 600       # every checkout moved after it started
+        os.utime(self.web_bin, (moved, moved))
+        with mock.patch.object(smd, "_align_units_started_at", side_effect=started), \
+             mock.patch.object(smd, "_align_head_moved_at", return_value=moved), \
+             mock.patch.object(smd, "_align_consumes", return_value={}), \
+             mock.patch.object(smd, "_align_radiod_built_at", return_value=None):
+            return smd._align_staleness(str(self.base), services, cat, rebuilt=rebuilt)
+
+    def test_rebuilt_ka9q_web_restarts_nothing(self):
+        st = self._staleness(rebuilt={"ka9q-web"})
+        self.assertNotIn("ka9q-web", st["stale"])
+        first, comps, _ = smd._align_plan_restarts([], [], st, say=lambda m: None)
+        self.assertNotIn("ka9q-web", comps)
+        self.assertIn("psk-recorder", comps)     # the rule itself still works
+
+    def test_radiod_restart_does_not_mark_ka9q_web_stale(self):
+        st = self._staleness(radiod_start=self.START + 60)
+        self.assertNotIn("ka9q-web", st["stale"])
+        self.assertNotIn("ka9q-web", st["radiod_consumers"])
+        self.assertIn("radiod restarted after it started", st["stale"]["psk-recorder"])
+        reader = type("E", (), {"requires": ("ka9q-radio",)})()
+        self.assertFalse(smd._reads_radiod("ka9q-web", {"ka9q-web": reader}))
+        self.assertFalse(smd._reads_radiod("ka9q-web", {}))
+        # A radiod restart's consumer list leaves it out too.
+        st["stale"]["ka9q-radio"] = "rebuilt"
+        first, comps, _ = smd._align_plan_restarts([], [], st, say=lambda m: None)
+        self.assertTrue(first)
+        self.assertNotIn("ka9q-web", comps)
+
+    def _no_restart_run(self):
+        """A subprocess.run that refuses any systemctl restart of ka9q-web."""
+        seen = []
+
+        def run(argv, *a, **k):
+            seen.append(list(argv))
+            if "restart" in argv and any("ka9q-web" in str(x) for x in argv):
+                raise AssertionError(f"restarted ka9q-web: {argv}")
+            return subprocess.CompletedProcess(argv, 0, "", "")
+        return run, seen
+
+    def test_align_rebuild_of_ka9q_web_migrates(self):
+        run, _ = self._no_restart_run()
+        with mock.patch.object(smd.subprocess, "run", side_effect=run), \
+             mock.patch.multiple(smd, **self._builders()), \
+             contextlib.redirect_stdout(io.StringIO()):
+            rc = smd._align_native_build("ka9q-web", self.base / "ka9q-web")
+        self.assertEqual(rc, 0)
+        self.assertEqual(self.order, ["_build_ka9q_web", "_ensure_nginx",
+                                      "_write_ka9q_web_units"])
+        # ...and through cmd_align: the moved checkout builds, migrates,
+        # and the restart stage restarts no ka9q-web.
+        self.order.clear()
+        self._record("ka9q-radio", self.new["ka9q-radio"])
+        self._record("ka9q-web", self.old["ka9q-web"])
+        _git("checkout", "-q", "--detach", self.old["ka9q-web"], cwd=self.base / "ka9q-web")
+        rc, out, _ = self._apply()
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(self.order, ["_build_ka9q_web", "_ensure_nginx",
+                                      "_write_ka9q_web_units"], out)
+        self.assertFalse([c for rf, comps in self.restarts for c in comps
+                          if c == "ka9q-web"], out)
+
+    def test_update_rebuild_of_ka9q_web_migrates(self):
+        run, _ = self._no_restart_run()
+        entry = type("E", (), {"install_script": None, "repo": "x", "kind": "client"})()
+        with mock.patch.object(smd.subprocess, "run", side_effect=run), \
+             mock.patch.multiple(smd, **self._builders()), \
+             contextlib.redirect_stdout(io.StringIO()):
+            ok = smd._rebuild_component("ka9q-web", entry, self.base / "ka9q-web", {})
+        self.assertIs(ok, True)
+        self.assertEqual(self.order, ["_build_ka9q_web", "_ensure_nginx",
+                                      "_write_ka9q_web_units"])
+
+    def test_migration_failure_is_reported_as_failed_step(self):
+        entry = type("E", (), {"install_script": None, "repo": "x", "kind": "client"})()
+        for failing in ("_ensure_nginx", "_write_ka9q_web_units"):
+            self.migrate_ok = {"_ensure_nginx": True, "_write_ka9q_web_units": True}
+            self.migrate_ok[failing] = False
+            with mock.patch.multiple(smd, **self._builders()), \
+                 contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(
+                    smd._align_native_build("ka9q-web", self.base / "ka9q-web"), 1, failing)
+                self.assertIs(
+                    smd._rebuild_component("ka9q-web", entry, self.base / "ka9q-web", {}),
+                    False, failing)
+        # A failed build migrates nothing.
+        self.order.clear()
+        self.migrate_ok = {"_ensure_nginx": True, "_write_ka9q_web_units": True}
+        self.build_ok["ka9q-web"] = False
+        with mock.patch.multiple(smd, **self._builders()), \
+             contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(smd._align_native_build("ka9q-web", self.base / "ka9q-web"), 1)
+        self.assertEqual(self.order, ["_build_ka9q_web"])
+        # Through cmd_align it reads as a failed ka9q-web build does today:
+        # build_failed, a marker, exit 1, the rest of the run goes on.
+        self.build_ok["ka9q-web"] = True
+        self.migrate_ok["_write_ka9q_web_units"] = False
+        self._record("ka9q-radio", self.new["ka9q-radio"])
+        marked = []
+        rc, out, m_record = self._apply(
+            _mark_native_build_failed=lambda b, why: marked.append((b, why)))
+        self.assertEqual(rc, 1, out)
+        step = next(s for s in m_record.call_args[0][1] if s.component == "ka9q-web")
+        self.assertTrue(step.build_failed)
+        self.assertFalse(step.built)
+        self.assertIn("rebuild failed", step.detail)
+        self.assertEqual([m[0] for m in marked], ["ka9q-web"], out)
 
 
 if __name__ == "__main__":
