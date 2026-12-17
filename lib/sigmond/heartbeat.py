@@ -62,6 +62,9 @@ INTEGRITY_WINDOW_SEC = 3600
 # One USB transfer, as sigmond.integrity.TRANSFER_SAMPLES (a test pins the
 # match).  Not imported: that module's closure would join smd's preload lists.
 INTEGRITY_TRANSFER_SAMPLES = 259_200
+# Say "close" when radiod's FFT passed this share of the lag that garbles
+# input, as sigmond.fft_late.CLOSE (a test pins the match; not imported, above).
+FFT_LAG_CLOSE = 0.8
 # Blocks the board shows but the headline ignores.  `integrity` stays out
 # until Michael sets the tolerable loss level (12-12): with a zero threshold a
 # single zero block would turn most stations' headline INVALID for an hour.
@@ -452,7 +455,8 @@ def _map_integrity(raw) -> dict:
     A loss event: an input minute whose shortfall passes the floor (against
     zero where the station keeps a running total, against the hour's median
     where it sees steps only, so a crystal's steady drift is not loss), or any
-    failed transfer, FX3 overflow, zero block, client fill or radiod downtime.
+    failed transfer, FX3 overflow, zero block, garbled input block, client fill
+    or radiod downtime.
     """
     rows = [r for r in (raw or {}).get("rows") or []
             if isinstance(r, dict) and r.get("kind") == "radiod"]
@@ -512,6 +516,16 @@ def _map_integrity(raw) -> dict:
             "rob_xfers_failed": total(r.get("rob_xfers_failed") for r in rs),
             "rob_xfers_short": total(r.get("rob_xfers_short") for r in rs),
             "zero_blocks": total(r.get("zero_blocks") for r in rs),
+            # None: this radiod has no counter (ka9q/ka9q-radio#326), so
+            # garbled input can be neither shown nor ruled out.
+            "fft_garbled_blocks": total(r.get("fft_garbled_blocks") for r in rs),
+            "fft_garbled_s": total(r.get("fft_garbled_s") for r in rs),
+            "fft_late_minutes": total((r["fft_late_episodes"] or 0) > 0 for r in rs
+                                      if r.get("fft_late_episodes") is not None),
+            "fft_minutes": sum(r.get("fft_garbled_blocks") is not None for r in rs),
+            "fft_worst_lag": max(_nums(r.get("fft_worst_lag") for r in rs), default=None),
+            "fft_lag_limit": next((r["fft_lag_limit"] for r in reversed(rs)
+                                   if r.get("fft_lag_limit")), None),
             "client_fill_samples": total(r.get("client_fill_samples") for r in rs),
             "radiod_down_s": total(r.get("radiod_down_s") for r in rs),
             "restarts": total(r.get("restarts") for r in rs),
@@ -555,7 +569,8 @@ def _map_integrity(raw) -> dict:
         status_says = ruler == "fork" and fork_fx3 is False and bool(steps)
         input_loss = input_loss or status_says
         loss = input_loss or bool(rob_steps) or any((d[k] or 0) > 0 for k in (
-            "usb_failed_samples", "fx3_pib", "zero_blocks", "rob_xfers_failed",
+            "usb_failed_samples", "fx3_pib", "zero_blocks", "fft_garbled_blocks",
+            "rob_xfers_failed",
             "client_fill_samples", "radiod_down_s", "fork_xfers_failed",
             "fork_xfers_short"))
         any_loss = any_loss or loss
@@ -564,6 +579,10 @@ def _map_integrity(raw) -> dict:
         measured = bool(ok) if ruler == "status" else True
         any_blind = (any_blind or not measured
                      or last.get("ruler_state") == "no-status")
+
+        lag, lag_limit = d["fft_worst_lag"], d["fft_lag_limit"]
+        close = bool(lag and lag_limit and not d["fft_garbled_blocks"]
+                     and lag > FFT_LAG_CLOSE * lag_limit)
 
         def show(v, fmt="{:g}"):
             return "?" if v is None else fmt.format(v)
@@ -581,9 +600,11 @@ def _map_integrity(raw) -> dict:
         parts.append(
             head + f"{'total' if keeps_total else 'steps'}) · "
             f"zeros {show(d['zero_blocks'])} blk · "
+            f"garbled {show(d['fft_garbled_blocks'])} blk · "
             f"down {show(d['radiod_down_s'], '{:.0f}')} s"
             + "".join(f" · {word} {d[k]:g}{unit}" for k, word, unit in _EXTRA_LOSS
                       if (d[k] or 0) > 0)
+            + (f" · fft lag {lag:.1f} of {lag_limit:g} blk, close" if close else "")
             + (f" · status {d['status_lost_samples']:g} smp past its floor "
                f"(no FX3 count, so the status ruler judges too)"
                if status_says else ""))

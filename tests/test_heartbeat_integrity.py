@@ -83,7 +83,8 @@ def test_integrity_reads_last_hour_only(tmp_path):
 def test_integrity_clean_hour_valid():
     b = _map_integrity({"rows": hour(), "now": NOW})
     assert b["verdict"] == "VALID"
-    assert b["reason"] == "b4: input 0 smp (floor 1 xfer, total) · zeros 0 blk · down 0 s"
+    assert b["reason"] == ("b4: input 0 smp (floor 1 xfer, total) · zeros 0 blk · "
+                           "garbled ? blk · down 0 s")
 
 
 def test_integrity_one_transfer_step_invalid():
@@ -319,7 +320,8 @@ def test_an_invalid_hour_names_its_cause_in_the_reason():
 
 def test_a_clean_hour_reason_is_unchanged():
     b = _map_integrity({"rows": hour(), "now": NOW})
-    assert b["reason"] == "b4: input 0 smp (floor 1 xfer, total) · zeros 0 blk · down 0 s"
+    assert b["reason"] == ("b4: input 0 smp (floor 1 xfer, total) · zeros 0 blk · "
+                           "garbled ? blk · down 0 s")
 
 
 def test_u_rolls_over_to_the_next_unit_at_1000():

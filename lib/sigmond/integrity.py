@@ -15,6 +15,8 @@ from __future__ import annotations
 import re
 from typing import Optional
 
+from . import fft_late
+
 #: One USB transfer from the RX888: 2 ms at 129.6 Msps, 4 ms at 64.8 Msps.
 #: Host-side checks cannot size a loss more finely than this, because
 #: transfers reach radiod with about that much jitter.
@@ -108,7 +110,7 @@ def parse_line(text) -> Optional[dict]:
         return {"kind": "stop", "what": "systemd stopping"}
     if _RX888_STOPPED.search(text):
         return {"kind": "stop", "what": "rx888 stopped"}
-    return None
+    return fft_late.parse(text)
 
 
 def split_shutdown_steps(steps, stop_times, window=SHUTDOWN_STEP_WINDOW_S):
@@ -368,6 +370,10 @@ def build_row(radiod_id, now, prev, status, drops, journal, sidecars,
     robs = [j for j in journal if j.get("kind") == "rob"]
     steps = [j for j in journal if j.get("kind") == "stepped"]
     fx3s = [j for j in journal if j.get("kind") == "fx3"]
+    lates = [j for j in journal if j.get("kind") == "fft_late"]
+    # Either line proves this radiod has the counter; with neither, garbled
+    # input is unknown, not zero.
+    ffts = lates + [j for j in journal if j.get("kind") == "fft_margin"]
     stops = [j["t"] for j in journal if j.get("kind") == "stop"
              and isinstance(j.get("t"), (int, float))]
     last_stop = (prev or {}).get("last_stop_t")
@@ -439,6 +445,9 @@ def build_row(radiod_id, now, prev, status, drops, journal, sidecars,
             causes.append("fx3 firmware reset")
         if f.get("pib"):
             causes.append(f"fx3 overflow +{f['pib']}")
+    for f in lates:
+        causes.append("fft late: %d input blocks garbled (%g of %g blocks behind)" % (
+            f["blocks"], f["worst_lag"], f["limit"]))
 
     row = {
         "kind": "radiod",
@@ -468,6 +477,13 @@ def build_row(radiod_id, now, prev, status, drops, journal, sidecars,
         "fork_xfers_failed": sum(r["xfers_failed"] for r in rates) if rates else None,
         "fork_xfers_short": sum(r["xfers_short"] for r in rates) if rates else None,
         "fork_ppm": [r["ppm"] for r in rates],
+        # Input the FFT read after the front end had overwritten it: every
+        # channel got a wrong block at full strength.  No other field shows it.
+        "fft_garbled_blocks": sum(f["blocks"] for f in lates) if ffts else None,
+        "fft_garbled_s": round(sum(f["seconds"] for f in lates), 2) if ffts else None,
+        "fft_late_episodes": len(lates) if ffts else None,
+        "fft_worst_lag": max(f["worst_lag"] for f in ffts) if ffts else None,
+        "fft_lag_limit": ffts[-1]["limit"] if ffts else None,
         "zero_blocks": zero_blocks,
         "client_fill_samples": client_fill,
         "client_fill_runs": client_runs,
