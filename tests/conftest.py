@@ -182,6 +182,7 @@ def _no_host_systemctl(monkeypatch):
                 f"a test ran the host's real {' '.join(map(str, argv))!r}. "
                 "Stub the doctor family that asked "
                 "(smd._qga_dropin_findings, smd._radiod_dropins_findings, "
+                "smd._hfdl_priority_findings, "
                 "or the _ensure_* twin), or pass run= / patch smd._run.")
         return real_run(cmd, *a, **kw)
 

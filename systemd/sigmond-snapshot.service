@@ -13,6 +13,9 @@ Group=root
 # Background work: never compete with radiod or the decoders.
 Nice=19
 IOWeight=10
+# The recorders come first: this job runs on CPU nobody else wants.  On AC0G-B4
+# equal shares cost the HFDL recorder packets (2026-12-15).
+CPUWeight=idle
 ExecStart=/usr/local/bin/smd admin snapshot write
 
 StandardOutput=journal

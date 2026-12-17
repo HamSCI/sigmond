@@ -18,6 +18,9 @@ Nice=10
 # Its du and recent-writes walks read whole data trees; the idle I/O class
 # lets them take the disk only when nothing else wants it.
 IOSchedulingClass=idle
+# The recorders come first: this job runs on CPU nobody else wants.  On AC0G-B4
+# equal shares cost the HFDL recorder packets (2026-12-15).
+CPUWeight=idle
 ExecStart=/usr/local/bin/smd storage tick
 # 75 (EX_TEMPFAIL): the previous pass still holds the lock.  Not a failure.
 SuccessExitStatus=75

@@ -25,6 +25,9 @@ Type=oneshot
 User=root
 Group=root
 EnvironmentFile=-/etc/default/sigmond-storage-trim
+# The recorders come first: this job runs on CPU nobody else wants.  On AC0G-B4
+# equal shares cost the HFDL recorder packets (2026-12-15).
+CPUWeight=idle
 ExecStart=/usr/local/bin/smd admin storage trim --all --yes
 
 StandardOutput=journal

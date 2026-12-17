@@ -7237,7 +7237,8 @@ def _restore_plan_units(d, name, from_sha, to_sha) -> tuple:
     if name == 'sigmond':
         # This process runs the newer sigmond, so it knows where its own
         # install renamed each drop-in.
-        dest_map = {src: rel for src, rel in _RADIOD_DROPINS + (_QGA_DROPIN,)}
+        dest_map = {src: rel for src, rel in _RADIOD_DROPINS + (_QGA_DROPIN,)
+                    + _HFDL_PRIORITY_DROPINS}
     retire, kept = plan_retire(removed, read_newer=read_newer,
                                read_installed=read_installed,
                                dest_map=dest_map,
@@ -10922,6 +10923,8 @@ def _align_apply(args) -> int:
             # them down, so a station installed before one arrived never got
             # it (the RX888 wait, v3.98).
             steps = steps + _align_radiod_dropins(Path(base) / 'sigmond')
+            # HFDL ahead of the background jobs (v3.99).
+            steps = steps + _align_hfdl_priority(Path(base) / 'sigmond')
         # The socket-buffer ceiling: hf-timestd's old 99-timestd.conf beat
         # sigmond's 64 MiB, and only its install.sh moved it.  Restarts
         # nothing; the restarts below pick the new ceiling up.
@@ -13032,6 +13035,8 @@ def collect_findings(base='/opt/git/sigmond', strict: bool = True) -> tuple:
     _guarded('chrony-refclock-captured', _chrony_captured)
     _guarded('radiod-dropins', _radiod_dropins)
     _guarded('qga-dropin', _qga_dropin)
+    _guarded('hfdl-priority',
+             lambda: findings.extend(_hfdl_priority_findings()))
     def _rmem() -> None:
         # The socket-buffer ceiling, and the sysctl.d file that sets it.
         # 99-timestd.conf capped seven stations at 16 MiB (2026-12-15).
@@ -13127,6 +13132,10 @@ def cmd_doctor(args) -> int:
         # The guest agent's drop-in: idempotent, never restarts the agent.
         for p in _ensure_qga_dropin():
             _ok(f'guest-agent drop-in: wrote {p}')
+
+        # HFDL's slice weights: idempotent, restarts nothing.
+        for p in _ensure_hfdl_priority():
+            _ok(f'hfdl CPU weight: wrote {p}')
 
     _, findings = collect_findings(base)
 
@@ -18117,6 +18126,11 @@ def cmd_apply(args) -> int:
                     f'radiod drop-ins: {st.outcome} {st.detail}')
         except Exception as exc:  # best-effort, like the steps below
             _warn(f'radiod drop-ins: {exc}')
+        try:
+            for p in _ensure_hfdl_priority():
+                _ok(f'hfdl CPU weight: wrote {p}')
+        except Exception as exc:
+            _warn(f'hfdl CPU weight: {exc}')
     _netdiag_auto_refresh('apply')
 
     # Tracks whether anything observable was changed by this apply.  Drives
@@ -19048,6 +19062,63 @@ def _qga_dropin_findings(*, systemd_dir: Path = Path('/etc/systemd/system'),
         'sigmond', 'qga-dropin-stale',
         f'{missing[0]} missing or stale: a request that outgrows the guest '
         f'agent\'s 128 MB cap may still stop the whole agent (smd doctor --fix)',
+        fixable=True)]
+
+
+# HFDL's CPU weights, by the same machinery.  They sit on the slices systemd
+# makes for the two hfdl templates; see systemd/hfdl-recorder-slice.conf.
+_HFDL_PRIORITY_DROPINS = (
+    ('hfdl-recorder-slice.conf',
+     'system-hfdl\\x2drecorder.slice.d/20-sigmond-cpu-weight.conf'),
+    ('hfdl-squitters-slice.conf',
+     'system-hfdl\\x2drecorder\\x2dsquitters.slice.d/20-sigmond-cpu-weight.conf'),
+)
+
+
+def _hfdl_unit_installed(run) -> bool:
+    """True when hfdl-recorder's template unit exists on this host."""
+    return run(['systemctl', 'cat', 'hfdl-recorder@.service'],
+               capture=True).returncode == 0
+
+
+def _ensure_hfdl_priority(*, systemd_dir: Path = Path('/etc/systemd/system'),
+                          src_dir: Path = None, run=None) -> list:
+    """Write HFDL's slice weights when missing or stale, then daemon-reload
+    once.  Restarts nothing: the reload applies them to the running slices."""
+    return _ensure_radiod_dropins(systemd_dir=systemd_dir, src_dir=src_dir,
+                                  run=run, pairs=_HFDL_PRIORITY_DROPINS,
+                                  gate=_hfdl_unit_installed,
+                                  label='hfdl CPU weight')
+
+
+def _align_hfdl_priority(sigmond_repo, *,
+                         systemd_dir: Path = Path('/etc/systemd/system'),
+                         run=None) -> list:
+    """_ensure_hfdl_priority from ``sigmond_repo``, as an align step.  Nothing
+    when the repo holds no such sources (a test's fake checkout)."""
+    from sigmond import align_apply
+    src_dir = Path(sigmond_repo) / 'systemd'
+    if not all((src_dir / src).is_file() for src, _ in _HFDL_PRIORITY_DROPINS):
+        return []
+    wrote = _ensure_hfdl_priority(systemd_dir=systemd_dir, src_dir=src_dir, run=run)
+    if not wrote:
+        return []
+    return [align_apply.Step('hfdl-priority', 'installed', ', '.join(wrote))]
+
+
+def _hfdl_priority_findings(*, systemd_dir: Path = Path('/etc/systemd/system'),
+                            src_dir: Path = None, run=None) -> list:
+    """`smd doctor` finding: an HFDL slice weight missing or stale."""
+    from sigmond.doctor import Finding
+    missing = _radiod_dropins_missing(systemd_dir=systemd_dir, src_dir=src_dir,
+                                      run=run, pairs=_HFDL_PRIORITY_DROPINS,
+                                      gate=_hfdl_unit_installed)
+    if not missing:
+        return []
+    return [Finding(
+        'hfdl-recorder', 'hfdl-priority-missing',
+        f'{", ".join(missing)} missing or stale: under load the HFDL recorder '
+        f'may fall behind and lose packets (smd doctor --fix)',
         fixable=True)]
 
 

@@ -163,7 +163,8 @@ class ManifestUsableWiringTests(unittest.TestCase):
         smd.TOPOLOGY_PATH = self.tdir / 'no-such-topology.toml'
         # Drop-in families would ask the host's `systemctl cat`;
         # tests/conftest.py fails that loudly.
-        for _fam in ('_qga_dropin_findings', '_radiod_dropins_findings'):
+        for _fam in ('_qga_dropin_findings', '_radiod_dropins_findings',
+                     '_hfdl_priority_findings'):
             _p = mock.patch.object(smd, _fam, return_value=[])
             _p.start()
             self.addCleanup(_p.stop)
@@ -407,7 +408,8 @@ class CollectFindingsTests(unittest.TestCase):
         # unit exists; keep these tests independent of the machine they run on.
         # So does radiod's drop-in family; tests/conftest.py fails a real
         # `systemctl cat` loudly.
-        for _fam in ('_qga_dropin_findings', '_radiod_dropins_findings'):
+        for _fam in ('_qga_dropin_findings', '_radiod_dropins_findings',
+                     '_hfdl_priority_findings'):
             _p = mock.patch.object(smd, _fam, return_value=[])
             _p.start()
             self.addCleanup(_p.stop)
@@ -544,6 +546,7 @@ class CollectFindingsTests(unittest.TestCase):
                 mock.patch.object(smd, '_need_root', side_effect=AssertionError), \
                 mock.patch.object(smd, '_ensure_radiod_dropins', return_value=[]), \
                 mock.patch.object(smd, '_ensure_qga_dropin', return_value=[]), \
+                mock.patch.object(smd, '_ensure_hfdl_priority', return_value=[]), \
                 contextlib.redirect_stdout(io.StringIO()):
             rc = smd.cmd_doctor(types.SimpleNamespace(base=str(self.base), fix=True))
         self.assertEqual(rc, 0)
