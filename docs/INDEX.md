@@ -99,7 +99,7 @@ Front door for each audience: [docs/README.md](README.md).
 | [installation-guide.md](installation-guide.md) | Reference: the manual install, Proxmox passthrough from inside a VM, the `/opt/git/sigmond` namespace |
 | [install-redesign.md](install-redesign.md) | Station patterns, hardware-aware install, install-implies-enable vocabulary, 3-step IA |
 | [install-orchestration-design.md](install-orchestration-design.md) | TUI-driven, contract-ordered bring-up design (phases A–C, shipped) |
-| [HOST-CAPACITY-PLANNING.md](HOST-CAPACITY-PLANNING.md) | Open design discussion on workload tiers and matching client cost to host topology |
+| [HOST-CAPACITY-PLANNING.md](HOST-CAPACITY-PLANNING.md) | Draft: matching a station's work to the machines that carry it — demand, supply and reserve, with a measured cost table |
 | [CAPACITY-MEASUREMENT-PLAN.md](CAPACITY-MEASUREMENT-PLAN.md) | Executable measurement plan that answers HOST-CAPACITY-PLANNING's open questions with numbers |
 | [PRODUCER-THREAT-MODEL.md](PRODUCER-THREAT-MODEL.md) ★ | What threatens radiod's core data production, what currently defends it, and what's still exposed |
 | [PACKET-LOSS-DIAGNOSTICS.md](PACKET-LOSS-DIAGNOSTICS.md) ★ | Six-layer diagnostic loop for tracking RTP sequence gaps from kernel UDP buffer to USB starvation |
