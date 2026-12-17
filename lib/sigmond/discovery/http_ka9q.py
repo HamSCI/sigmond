@@ -45,9 +45,9 @@ def _probe_one(declared, urlopen, timeout, now) -> Observation:
             data = json.loads(body)
         except ValueError:
             data = None
-        if data is not None:
+        if isinstance(data, dict):
             fields = {}
-            if isinstance(data, dict) and data.get("version"):
+            if data.get("version"):
                 fields["version"] = str(data["version"])
     if fields is None:
         page = _fetch(urlopen, f"{base}/", timeout)

@@ -44,8 +44,8 @@ def installed_port(unit: str, port: int, root: Path = Path("/")) -> int:
     said 8083, where Phil's web-monitor listens, so the station page linked
     to the wrong service.  The templated unit reads KA9Q_WEB_PORT from
     /etc/sigmond/ka9q-web/<id>.env; the plain one carries `-p N` in its
-    ExecStart.  A 2.91 socket unit (ka9q-web-<id>.socket) reads the same env
-    file, which is the single source of each page's port.  Falls back to ``port`` when nothing is installed yet.
+    ExecStart.  A 2.91 socket unit (ka9q-web-<id>.socket) reads the same
+    env file, the single source of each page's port.  Falls back to ``port`` when nothing is installed yet.
     """
     try:
         rid = radiod_id_of(unit)

@@ -1249,6 +1249,36 @@ class TestRuleKa9qWebTarget(unittest.TestCase):
         self.assertEqual(r.severity, "pass")
         self.assertNotIn("skipped", r.message)
 
+    def _b4(self):
+        return Coordination(radiods={
+            "AC0G-B4": Radiod(id="AC0G-B4", host="localhost",
+                              status_dns="AC0G-B4-status.local")})
+
+    def test_orphan_env_file_fails(self):
+        self._redirect_unit(None)
+        d = self._env_dir({"OLD.env": "KA9Q_WEB_STATUS=old-status.local\n"})
+        r = rule_ka9q_web_target(_make_view(self._b4()))
+        self.assertEqual(r.severity, "fail")
+        self.assertIn(str(d / "OLD.env"), r.message)
+        self.assertIn("OLD", r.message)
+        self.assertIn("smd install ka9q-web", r.message)
+
+    def test_orphan_alongside_valid_env_still_fails(self):
+        self._redirect_unit(None)
+        self._env_dir({
+            "AC0G-B4.env": "KA9Q_WEB_STATUS=AC0G-B4-status.local\n",
+            "OLD.env": "KA9Q_WEB_STATUS=old-status.local\n"})
+        r = rule_ka9q_web_target(_make_view(self._b4()))
+        self.assertEqual(r.severity, "fail")
+        self.assertIn("OLD", r.message)
+
+    def test_env_files_without_status_skip_with_distinct_message(self):
+        self._redirect_unit(None)
+        self._env_dir({"AC0G-B4.env": "KA9Q_WEB_PORT=8081\n"})
+        r = rule_ka9q_web_target(_make_view(self._b4()))
+        self.assertEqual(r.severity, "pass")
+        self.assertIn("env files present", r.message)
+
     def test_harmonize_skips_when_no_env_files(self):
         self._redirect_unit(None)
         self._env_dir({})

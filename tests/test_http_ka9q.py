@@ -46,6 +46,10 @@ class ProbeTests(unittest.TestCase):
         o, _ = self._probe({"/version.json": "{}"})
         self.assertTrue(o.ok)
 
+    def test_version_json_must_be_an_object(self):
+        o, _ = self._probe({"/version.json": "[1, 2]"})
+        self.assertFalse(o.ok)
+
     def test_probe_falls_back_to_root_page(self):
         o, _ = self._probe({"/": "<html><title>KA9Q-Web</title></html>"})
         self.assertTrue(o.ok)

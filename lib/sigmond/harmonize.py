@@ -646,18 +646,25 @@ def rule_ka9q_web_target(view: SystemView) -> RuleResult:
     """
     coord = view.coordination
     checked = 0
-    for env in sorted(KA9Q_WEB_ENV_DIR.glob("*.env")) \
-            if KA9Q_WEB_ENV_DIR.is_dir() else []:
+    env_files = (sorted(KA9Q_WEB_ENV_DIR.glob("*.env"))
+                 if KA9Q_WEB_ENV_DIR.is_dir() else [])
+    for env in env_files:
+        rid = env.stem
+        want = _ka9q_web_coord_status(coord, rid)
+        if rid not in coord.radiods and not any(
+                x.id == rid for x in coord.radiods.values()):
+            return RuleResult(
+                "ka9q_web_target", "fail",
+                f"{env} names radiod {rid}, which coordination no longer "
+                f"declares: rerun `{_KA9Q_WEB_REMEDIATION}` to retire it",
+                [f"ka9q-web-{rid}"],
+            )
         try:
             text = env.read_text()
         except OSError:
             continue
         m = re.search(r'^KA9Q_WEB_STATUS=(\S+)\s*$', text, re.MULTILINE)
-        if not m:
-            continue
-        rid = env.stem
-        want = _ka9q_web_coord_status(coord, rid)
-        if want is None:
+        if not m or want is None:
             continue
         checked += 1
         if m.group(1) != want:
@@ -677,6 +684,11 @@ def rule_ka9q_web_target(view: SystemView) -> RuleResult:
     try:
         unit_text = KA9Q_WEB_UNIT_PATH.read_text()
     except OSError:
+        if env_files:
+            return RuleResult(
+                "ka9q_web_target", "pass",
+                "skipped: ka9q-web env files present but none carries "
+                "KA9Q_WEB_STATUS for a coordinated radiod", [])
         return RuleResult("ka9q_web_target", "pass",
                           "skipped: no ka9q-web env files or unit installed",
                           [])
