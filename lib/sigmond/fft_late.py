@@ -30,24 +30,39 @@ def _f(text: str) -> float:
     return float(text.replace(",", "."))        # radiod formats in the host's locale
 
 
+def parse(line: str) -> Optional[dict]:
+    """One log line -> a dict naming its kind, or None for anything else.
+
+    The margin line's "overwritten +N" is left out: it repeats the blocks the
+    FFT LATE lines already gave, so adding both would count them twice."""
+    m = _LATE.search(line)
+    if m:
+        return {"kind": "fft_late", "blocks": int(m.group(1)), "seconds": _f(m.group(2)),
+                "start": int(m.group(3)) / 1e9 + GPS_TO_UNIX_S,
+                "worst_lag": _f(m.group(4)), "limit": _f(m.group(5))}
+    m = _MARGIN.search(line)
+    if m:
+        return {"kind": "fft_margin", "worst_lag": _f(m.group(1)), "limit": _f(m.group(2))}
+    return None
+
+
 def summarize(lines: Iterable[str]) -> Optional[dict]:
     """One radiod's log lines -> counts, or None when it has no counter."""
     minutes = blocks = episodes = 0
     seconds = worst = limit = 0.0
     last = None
     for line in lines:
-        m = _LATE.search(line)
-        if m:
-            episodes += 1
-            blocks += int(m.group(1))
-            seconds += _f(m.group(2))
-            worst, limit = max(worst, _f(m.group(4))), _f(m.group(5))
-            last = int(m.group(3)) / 1e9 + GPS_TO_UNIX_S
+        p = parse(line)
+        if p is None:
             continue
-        m = _MARGIN.search(line)
-        if m:
+        worst, limit = max(worst, p["worst_lag"]), p["limit"]
+        if p["kind"] == "fft_late":
+            episodes += 1
+            blocks += p["blocks"]
+            seconds += p["seconds"]
+            last = p["start"]
+        else:
             minutes += 1
-            worst, limit = max(worst, _f(m.group(1))), _f(m.group(2))
     if not minutes and not episodes:
         return None
     return {"minutes": minutes, "episodes": episodes, "blocks": blocks,

@@ -141,6 +141,11 @@ counters all stay at 0.
 log: `FFT LATE` for each episode and `FFT margin` once a minute.  A radiod without
 that counter (ka9q/ka9q-radio#326) writes neither, and status says it cannot tell.
 
+The sample-integrity monitor records the same lines each minute, in
+`/var/lib/sigmond/integrity/<day>.jsonl` (`fft_garbled_blocks`, `fft_worst_lag`).  The
+board's hourly integrity block then reads `garbled 0 blk`, or turns INVALID with the
+count.  `garbled ? blk` means this radiod has no counter: nothing was measured.
+
 The usual cause is not a busy radiod core but memory traffic from the decoders on
 the other cores.  On AI6VN-1 (Ryzen 5 5560U, 2026-12-16) radiod garbled 79 blocks in
 16 minutes with the decoders free to use up to 13 GB/s, and none in 93 minutes with
