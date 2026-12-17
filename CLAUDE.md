@@ -40,10 +40,10 @@ topology registry, harmonization rules, screen flow, and open questions.
 
 Other design discussions in `docs/`:
 
-- `HOST-CAPACITY-PLANNING.md` — workload tiers (realtime / timing /
-  decoder / background), cache-island vs CPU-pinning as separate
-  levers, and open questions for matching client cost to host
-  topology. Discussion seed, not final policy.
+- `HOST-CAPACITY-PLANNING.md` — from the job to the machine: what
+  radiod and each client demand (measured cost table), what our
+  machines supply, the reserve, and how to place work. Draft; its
+  limits are proposals.
 - `PACKET-LOSS-DIAGNOSTICS.md` — six-layer model for tracking RTP
   gaps from kernel UDP buffer through USB starvation.
 - `networking.md` — IGMP-snooping silent-failure mode and the
