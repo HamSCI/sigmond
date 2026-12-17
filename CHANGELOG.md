@@ -20,8 +20,13 @@ what has run on real hardware.  A release that no station has yet installed says
 - **nginx is a new dependency.**  `smd install ka9q-web` installs it when it is missing.  The
   default nginx site is removed only when smd installed nginx.  Uninstall removes the package
   only in that case too.
-- **The pages stay on the same ports** (8081 first).  At most 5 browsers per page; a sixth sees
+- **The pages stay on the same ports** (8081 first).  Each page keeps the port its env file
+  holds; only a new radiod's page gets a new one.  At most 5 browsers per page; a sixth sees
   the page's "server not accepting new connections" popup.
+- **The upstream nginx blacklist include is not used.**  Its list is specific to the upstream
+  site; sigmond writes its own nginx site without it.
+- **A radiod-only host never gets nginx.**  It builds the ka9q-web binary, but installs no
+  nginx, no sockets and no page, unless it already serves one.
 - **`smd align` migrates existing stations** from the old resident ka9q-web, and retries on every
   run until it succeeds.  Old unit files stay on disk, disabled, until uninstall.
 - **`smd stop ka9q-web` never stops nginx**; it acts on the sockets.

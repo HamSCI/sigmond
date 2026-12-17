@@ -38,6 +38,11 @@ magnetometer dashboard was running there that morning.
 If a page will not load at all, that is a real finding — take it to
 [troubleshooting.md → *Web pages don't load but ssh works*](troubleshooting.md#web-pages-dont-load-but-ssh-works).
 
+A station with several radiods has one live-receiver page per radiod, each on
+the port it was installed on. `smd install ka9q-web`, or a ka9q-web build by
+`smd align` or `smd update`, re-enables every page. To keep a page off, remove
+its radiod from coordination.
+
 ---
 
 ## The weekly five-minute check
