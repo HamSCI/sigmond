@@ -2,7 +2,7 @@
 
 > **Audience:** contributor, operator
 > **Status:** plan, not started (for Rob and Michael to review)
-> **Verified against:** sigmond a970764 on 2026-12-18 — a day of read-only readings on ten machines, and the Firebat's own tests
+> **Verified against:** sigmond 80bdfb4 on 2026-12-18 — a day of read-only readings on ten machines, and the Firebat's own tests
 > **Canonical for:** how we measure what a machine supplies to radiod and its clients
 
 [HOST-CAPACITY-PLANNING.md](HOST-CAPACITY-PLANNING.md) starts from the job and asks which machine can do it.  This page
@@ -150,8 +150,8 @@ This page replaces a plan written on 2026-08-12.  Three of its findings carry fo
 exists: radiod's late-FFT counter and worst lag.  Its discovery that memory ran out before CPU did lives on in the memory
 budget of the planning page.  And its warning about the instrument holds: a listener that starves under load reports
 loss that radiod never caused, the same on every channel.  Read the loss counters inside radiod, not only at a client.
-Its proposals for USB buffers, interrupts and cache reservation moved to the planning page's section 7, and its
-admission control to section 8.
+Its proposals for USB buffers, interrupts and cache reservation moved to the planning page's section 8, and its
+admission control to section 9.
 
 ## 9. What we don't know yet
 

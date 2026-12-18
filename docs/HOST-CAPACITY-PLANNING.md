@@ -2,7 +2,7 @@
 
 > **Audience:** contributor, operator
 > **Status:** draft (for Rob and Michael to review; the limits in section 5 are proposals, except loss)
-> **Verified against:** sigmond a970764 on 2026-12-18 — code, and a day of live read-only measurements on ten machines
+> **Verified against:** sigmond 80bdfb4 on 2026-12-18 — code, a day of live read-only measurements on ten machines, and retail prices read that day
 > **Canonical for:** matching a station's work to the machines that carry it
 
 We have built stations from the computers at hand.  When a computer fell behind, data went missing, and we learned to
@@ -225,7 +225,76 @@ second kind.
 **Looking ahead.**  Some day phase-engine may combine several receivers that share one clock.  Nothing here should stand
 in its way, so write plans that count receivers rather than assume one, and that can place each on its own machine.
 
-## 7. Placing work inside one machine
+## 7. The options and what they cost
+
+Every answer in section 6 names an option.  An option costs money to buy, power to run, and time to set up and keep
+running.  This section prices the options for the three kinds of work, so that we can choose by job and by cost
+together.
+
+Prices come from US retail listings and deal trackers, read on 2026-12-18.  Many listings carry no date, and a few date
+from 2025.  Prices move week to week, so treat them as a range, and price a real purchase again on the day.  The RX888, the GPSDO, the antenna and their cables cost the same in
+every option, so they stay out.
+
+**Memory has become the expensive part.**  A 32 GB kit of DDR5 laptop memory sold for about $410 to $590 in mid-December
+2026, against $66 at its low in 2023.  The 8745HS machines we found, with 32 GB of DDR5 fitted, list for about what
+their memory alone costs today; some of those listings date from 2025, so expect whole machines to follow memory up.
+Buy machines with the memory we need already fitted, and avoid plans that depend on adding memory later.  Several cheaper machines solder their memory, which
+rules out the memory-speed and channel tests of the bench plan on them.
+
+| Machine | What it has | Price, new, with 16–32 GB and an SSD | What we know it does |
+|---|---|---|---|
+| Intel N100, 16 GB | 4 cores, 6 MB L3, one memory channel | $170 – $230; brand names to $500 | carries radiod alone: 71 % of a core, no garbled block in 24 h on the Firebat |
+| Ryzen 7 5825U, 16–32 GB DDR4 | 8 cores, 16 MB L3, cache and traffic controls | $260 – $400 | carries radiod and most of the full set (B4, N8UR); losses not yet counted |
+| Ryzen 7 7735HS, 16–24 GB DDR5 or LPDDR5 | 8 cores, 16 MB L3, no AVX-512 | $300 – $430 on sale | none of ours yet; AC1SN has a 7735U |
+| Ryzen 7 8745HS, 32 GB DDR5 | 8 cores, 16 MB L3, AVX-512 | $370 – $760 | carries radiod at 32 % of a core with most of the set (W0WWV) |
+
+**Network.**  Splitting the work needs a switch that sends each multicast stream only to the ports that ask for it
+(IGMP snooping) and that keeps track of who asked (an IGMP querier).  Without both, a small switch floods every port with
+every stream, or stops forwarding after a few minutes.  An eight-port switch with both costs about $80 to $95.  A site
+that already has such a switch pays nothing more.  Our full sets use 10 to 16 MB/s, an eighth of a 1 Gb/s link, so
+ordinary gigabit ports suffice.
+
+**Power.**  A machine that draws 10 W more, all year, uses 88 kWh, about $16 at the 2026 US average of 18 cents a
+kWh.  So power hardly moves the choice where the mains run freely.  It matters at a site on solar or batteries, and
+there we should measure each machine at the wall rather than trust reviews: published figures put an N100 near 15 to
+18 W under full load and gave none for the 5825U.
+
+**Time.**  Two machines mean two systems to install, update and watch.  sigmond already installs a receiver-only machine
+([operator/radiod-only.md](operator/radiod-only.md)), and one release updates both.  The real cost lies elsewhere: the
+clients must keep time without sharing radiod's clock, and we have found two faults of that kind already.
+
+The options for each kind of work, at today's prices:
+
+| The work | One machine | Two machines |
+|---|---|---|
+| radiod alone | N100: $170 – $230 | not needed |
+| radiod with hf-timestd and WSPR | 5825U: $260 – $400 | not needed |
+| radiod with the full set | 5825U: $260 – $400, if the bench test shows room; 8745HS: $370 – $760 | N100 for radiod and 5825U for the clients, with a switch: $510 – $725 |
+| several receivers (phase-engine, later) | one machine per receiver, or a larger one the bench has not tested | one small machine per receiver, one client machine, one switch |
+
+What the table says so far:
+
+- **The full set on one 5825U costs least, if it holds.**  Whether it holds at zero loss, nobody has counted.  If the bench
+  test says no, the two-machine option costs about $250 to $325 more than one 5825U, a modest sum beside one lost day of
+  data at a site that took a trip to install.
+- **AVX-512 buys room in the one place that cannot wait.**  The 8745HS needs about 40 % fewer FFT instructions than the
+  5825U, for about $110 to $360 more.  Whether that room protects against client bursts, the bench test must show.
+- **A two-machine site makes the receiver box small and cheap.**  The N100 needs nothing else on board and draws little.
+  The client machine needs cores and memory, and it may fall behind for a moment without losing a sample.
+
+Sources, read 2026-12-18: N100 machines, [starryhope.com](https://www.starryhope.com/minipcs/processor/intel-processor-n100/)
+and [minipc.sh](https://minipc.sh/processors/intel-n100); 5825U, [lowpi.com](https://lowpi.com/us/ryzen-7-5825u) and
+retailer listings; 7735HS, [Slickdeals](https://slickdeals.net/f/20302983-firebat-a6-ryzen-7-7735hs-mini-pc-w-16gb-lpddr5-512gb-ssd-303-free-s-h)
+and [Minisforum](https://store.minisforum.com/products/minisforum-um773-lite-mini-pc); 8745HS,
+[Slickdeals](https://slickdeals.net/f/18907855-ebay-acemagic-mini-pc-amd-7-8745hs-32gb-ddr5-1tb-ssd-367-99) and
+[Bosgame](https://www.bosgame.com/products/bosgame-m4-mini-pc-ryzen-7-8745hs-32gb-ddr5-1tb-ssd); memory,
+[pricesniff.com](https://pricesniff.com/trackers/ram/32gb-ddr5-sodimm) and
+[camelcamelcamel](https://camelcamelcamel.com/product/B0BLTDRRLF); switch, [CDW](https://www.cdw.com/product/tp-link-omada-8-port-gigabit-smart-switch/8104840)
+and [a distributor's specifications](https://www.koaedi.com/tp-link-tl-sg2008-v3-jetstream-8-port-gigabit-smart-switch);
+electricity, [EIA's Short-Term Energy Outlook](https://www.eia.gov/outlooks/steo/tables/pdf/SF02.pdf); N100 power,
+[a self-hosting write-up](https://dev.to/selfhostingsh/intel-n100-mini-pc-the-self-hosters-best-friend-3mcf).
+
+## 8. Placing work inside one machine
 
 When radiod and clients share a machine, rank the work, and let the higher rank win:
 
@@ -249,7 +318,7 @@ Three different controls protect radiod, and one does not replace another:
 
 [PRODUCER-THREAT-MODEL.md](PRODUCER-THREAT-MODEL.md) explains the threats to radiod and what defends it now.
 
-## 8. What sigmond checks today, and what it should
+## 9. What sigmond checks today, and what it should
 
 `lib/sigmond/capacity.py` holds a capacity check.  It runs during bring-up, and only when a station serves two or more
 receivers.  It counts psk-recorder, wspr-recorder, meteor-scatter and hf-timestd.  It adds average cores and nothing else.
@@ -275,7 +344,7 @@ I propose this order.  None of it exists yet.
    operator ask: "what if I add this client?"
 5. Compare each answer with the loss counters afterwards.  When they disagree, believe the counters and fix the table.
 
-## 9. What we don't know
+## 10. What we don't know
 
 - How much client traffic each machine tolerates before blocks garble.
 - Whether most stations lose blocks now.
@@ -284,6 +353,7 @@ I propose this order.  None of it exists yet.
 - What each client costs per channel, per band, and on a busy day.
 - How the full set behaves when it receives its channels over a wire.
 - Whether two logical CPUs on one core do 1.2 or 1.6 cores' worth of our decoding.
+- What each of our machines draws at the wall.
 
 ## Where the numbers come from
 
@@ -298,4 +368,4 @@ From hamsci-ops `lessons/`:
 
 - A setting no code reads (fault class 15): this page adds no data file, because nothing would read it yet.
 - Success claimed without proof (fault classes 6 and 7): "not counted" never becomes "no loss".
-- Course check 2026-12-15, D1 (memory budget), D2 (minute bursts) and D4 (load campaign): sections 3, 5 and 8 serve them.
+- Course check 2026-12-15, D1 (memory budget), D2 (minute bursts) and D4 (load campaign): sections 3, 5 and 9 serve them.
