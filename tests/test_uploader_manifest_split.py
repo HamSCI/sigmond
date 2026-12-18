@@ -11,6 +11,7 @@ import os
 import stat
 import subprocess
 import sys
+import shutil
 import tempfile
 import tomllib
 import unittest
@@ -61,6 +62,14 @@ name = "psws-grape-sftp:host:{station_id}"
 """
 
 
+def _tmpdir(test):
+    """A mkdtemp dir that `test` removes when it ends (no leak into TMPDIR)."""
+    import pathlib, shutil, tempfile
+    d = pathlib.Path(tempfile.mkdtemp())
+    test.addCleanup(shutil.rmtree, d, True)
+    return d
+
+
 def _coord(**kw):
     return Coordination(
         host=Host(call="AC0G", grid="EM38ww"),
@@ -94,6 +103,7 @@ def _deploys(tmp: Path, bodies: dict):
 class _Base(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp, True)
         self.addCleanup(mock.patch.stopall)
         mock.patch.object(um, "list_instances", return_value=[]).start()
         mock.patch.object(um, "host_key_file", return_value="/k").start()
@@ -265,6 +275,7 @@ class ProbeTests(unittest.TestCase):
 
     def _fake_python(self, body: str) -> Path:
         d = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, d, True)
         p = d / "python"
         p.write_text("#!/bin/sh\n" + body + "\n")
         p.chmod(p.stat().st_mode | stat.S_IXUSR)
@@ -289,7 +300,7 @@ class ProbeTests(unittest.TestCase):
         self.assertIsNone(um.hs_uploader_store_version(py))
 
     def test_missing_interpreter_is_a_failure(self):
-        missing = Path(tempfile.mkdtemp()) / "no-such-python"
+        missing = _tmpdir(self) / "no-such-python"
         self.assertIsNone(um.hs_uploader_store_version(missing))
 
     def test_timeout_is_a_failure(self):

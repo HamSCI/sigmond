@@ -6,6 +6,7 @@ when the manifest on disk disagrees."""
 import contextlib
 import subprocess
 import sys
+import shutil
 import tempfile
 import unittest
 from pathlib import Path
@@ -44,6 +45,7 @@ class Senders(unittest.TestCase):
         # meteor-scatter's config dir: a legacy shared config that names a
         # callsign and a grid, so a direct mode reads as a sender.
         self.cfg = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.cfg, True)
         (self.cfg / "meteor-scatter-config.toml").write_text(_STATION)
         mock.patch.object(ips, "MS_CONFIG_DIR", self.cfg).start()
         self.units = {"psk-recorder": ["psk-recorder@a.service"],
@@ -190,6 +192,7 @@ class Senders(unittest.TestCase):
 class SystemctlShow(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp, True)
 
     def _run(self, stdout, rc=0):
         def run(cmd, **kw):
@@ -247,6 +250,7 @@ class SystemctlShow(unittest.TestCase):
 class Generate(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp, True)
         self.addCleanup(mock.patch.stopall)
         mock.patch.object(um, "list_instances", return_value=[]).start()
         mock.patch.object(um, "host_key_file", return_value="/k").start()
@@ -286,6 +290,7 @@ class Generate(unittest.TestCase):
 class DriftRule(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp, True)
         self.addCleanup(mock.patch.stopall)
 
     def run_(self, senders, names, clients=("psk-recorder", "meteor-scatter")):

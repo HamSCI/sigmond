@@ -10,6 +10,7 @@ function with a fabricated argparse Namespace, so the test never
 shells out and never risks the real `_need_root` sudo re-exec (only
 the dry-run path is exercised here, which never reaches `_need_root`).
 """
+import shutil
 import contextlib
 import importlib.machinery
 import importlib.util
@@ -209,6 +210,7 @@ class ManifestAdoptCliDryRunTests(unittest.TestCase):
     def setUp(self):
         import tempfile
         self.tdir = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tdir, True)
         self.base = self.tdir / 'base'
         self.base.mkdir()
         self._orig_manifest_path = smd.MANIFEST_PATH

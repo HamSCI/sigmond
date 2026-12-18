@@ -1,6 +1,7 @@
 """Tests for sigmond.coordination loader and env rendering."""
 
 import sys
+import shutil
 import tempfile
 import unittest
 from pathlib import Path
@@ -385,6 +386,7 @@ class WriteHostIdentityTests(unittest.TestCase):
 
     def _tmp(self, text=""):
         d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, True)
         p = Path(d) / "coordination.toml"
         if text:
             p.write_text(text)

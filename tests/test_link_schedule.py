@@ -14,6 +14,7 @@ import importlib.util
 import json
 import os
 import sys
+import shutil
 import tempfile
 import unittest
 from pathlib import Path
@@ -131,6 +132,7 @@ class TestEvaluate(unittest.TestCase):
 class TestGateAndApply(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp, True)
         m.SCHEDULE = self.tmp / "link-schedule.json"
         self.cfg = m.read_settings(self.tmp / "absent.toml")
         self.cfg["enabled"] = True
@@ -217,6 +219,7 @@ class TestRacGuard(unittest.TestCase):
 
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp, True)
         m.SCHEDULE = self.tmp / "link-schedule.json"
         m.RAC_STATE = self.tmp / "link-rac.json"
         m.PROBE_STATE = self.tmp / "link-probe.json"
@@ -393,6 +396,7 @@ class TestRacGuard(unittest.TestCase):
 class TestTargets(unittest.TestCase):
     def test_frpc_configs_name_the_gateways(self):
         d = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, d, True)
         (d / "frpc-host-gw2.toml").write_text('serverAddr = "gw2.wsprdaemon.org"\nserverPort = 35736\n')
         (d / "frpc-host.toml").write_text('serverAddr = "gw2.wsprdaemon.org"\nserverPort = 35736\n')
         (d / "frpc-host-vpn1.toml").write_text('  serverAddr = "vpn1.hamsci.org"\n  serverPort = 35736\n')
@@ -401,6 +405,7 @@ class TestTargets(unittest.TestCase):
 
     def test_settings(self):
         d = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, d, True)
         f = d / "link.toml"
         f.write_text('[link_schedule]\nenabled = true\nrac_probe_min = 10\n')
         self.assertEqual(m.read_settings(f)["probe_min"], 10)
@@ -428,6 +433,7 @@ class TestFollowVM(unittest.TestCase):
 
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp, True)
         self.host = self.tmp / "link.toml"
         self.host.write_text('follow_vm = 100\n[link_schedule]\nenabled = false\n'
                              'rac_units = ["sigmond-rac-host@*"]\n')

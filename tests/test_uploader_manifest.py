@@ -18,6 +18,14 @@ from sigmond import uploader_manifest as um
 from sigmond.coordination import Coordination, Heartbeat, Host, Radiod
 
 
+def _tmpdir(test):
+    """A mkdtemp dir that `test` removes when it ends (no leak into TMPDIR)."""
+    import pathlib, shutil, tempfile
+    d = pathlib.Path(tempfile.mkdtemp())
+    test.addCleanup(shutil.rmtree, d, True)
+    return d
+
+
 class SerializerTests(unittest.TestCase):
     def test_roundtrip_nested_and_scalars(self):
         identity = {"call": "AC0G/S", "grid": "EM38ww",
@@ -137,6 +145,7 @@ class CollectTests(unittest.TestCase):
         f = tempfile.NamedTemporaryFile("w", suffix=".toml", delete=False)
         f.write(body)
         f.close()
+        self.addCleanup(Path(f.name).unlink, True)
         return Path(f.name)
 
     GRAPE = """
@@ -385,7 +394,7 @@ class UploadsPolicyRenderTests(unittest.TestCase):
         )
 
     def _generate(self, coord):
-        deploy = Path(tempfile.mkdtemp()) / "deploy.toml"
+        deploy = _tmpdir(self) / "deploy.toml"
         deploy.write_text(CollectTests.GRAPE)
         with mock.patch.object(um, "find_deploy_toml", return_value=deploy), \
              mock.patch.object(um, "list_instances", return_value=[]), \
@@ -415,7 +424,7 @@ class UploadsPolicyRenderTests(unittest.TestCase):
     def test_suppressed_pipelines_are_reported(self):
         """The command layer needs the names it suppressed, to print them."""
         coord = self._coord(enabled=False, reason="x")
-        deploy = Path(tempfile.mkdtemp()) / "deploy.toml"
+        deploy = _tmpdir(self) / "deploy.toml"
         deploy.write_text(CollectTests.GRAPE)
         with mock.patch.object(um, "find_deploy_toml", return_value=deploy), \
              mock.patch.object(um, "list_instances", return_value=[]), \
@@ -466,7 +475,7 @@ class DiscardRenderTests(UploadsPolicyRenderTests):
 
     def test_discarded_pipelines_are_reported_by_name(self):
         coord = self._discard()
-        deploy = Path(tempfile.mkdtemp()) / "deploy.toml"
+        deploy = _tmpdir(self) / "deploy.toml"
         deploy.write_text(CollectTests.GRAPE)
         with mock.patch.object(um, "find_deploy_toml", return_value=deploy), \
              mock.patch.object(um, "list_instances", return_value=[]), \
@@ -494,5 +503,5 @@ class DiscardRenderTests(UploadsPolicyRenderTests):
         self.assertNotIsInstance(built["heartbeat"].transport, DiscardTransport)
 
     def test_supports_discard_asks_the_service_interpreter(self):
-        missing = Path(tempfile.mkdtemp()) / "no-such-python"
+        missing = _tmpdir(self) / "no-such-python"
         self.assertFalse(um.hs_uploader_supports_discard(missing))

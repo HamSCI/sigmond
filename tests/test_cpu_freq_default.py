@@ -5,12 +5,21 @@ import importlib.machinery
 import importlib.util
 import os
 import subprocess
+import shutil
 import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
 
 REPO = Path(__file__).resolve().parent.parent
+
+
+def _tmpdir(test):
+    """A mkdtemp dir that `test` removes when it ends (no leak into TMPDIR)."""
+    import pathlib, shutil, tempfile
+    d = pathlib.Path(tempfile.mkdtemp())
+    test.addCleanup(shutil.rmtree, d, True)
+    return d
 
 
 def _load_smd():
@@ -31,6 +40,7 @@ class Topology(unittest.TestCase):
         from sigmond.topology import load_topology
         with tempfile.NamedTemporaryFile("w", suffix=".toml", delete=False) as f:
             f.write(text)
+        self.addCleanup(Path(f.name).unlink, True)
         return load_topology(Path(f.name))
 
     def test_enabled_by_default(self):
@@ -44,6 +54,7 @@ class Topology(unittest.TestCase):
 class Wanted(unittest.TestCase):
     def setUp(self):
         self.root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.root, True)
         self.cpu = self.root / "cpu"
         p1 = mock.patch.object(smd, "_CPU_SYSFS", self.cpu)
         p2 = mock.patch.object(smd, "_PVE_DIR", self.root / "pve")
@@ -107,7 +118,7 @@ class Wanted(unittest.TestCase):
 
 class Readback(unittest.TestCase):
     def setUp(self):
-        self.d = Path(tempfile.mkdtemp()) / "cpu9" / "cpufreq"
+        self.d = _tmpdir(self) / "cpu9" / "cpufreq"
         self.d.mkdir(parents=True)
 
     def test_nominal_floor_on_amd_pstate(self):
@@ -222,7 +233,7 @@ class BelowNominalNote(unittest.TestCase):
         self.assertNotIn("effectively", t)
 
     def test_lowest_nonlinear_read(self):
-        d = Path(tempfile.mkdtemp()) / "cpu3" / "cpufreq"
+        d = _tmpdir(self) / "cpu3" / "cpufreq"
         d.mkdir(parents=True)
         (d / "scaling_driver").write_text("amd-pstate-epp\n")
         (d / "amd_pstate_lowest_nonlinear_freq").write_text("1600000\n")

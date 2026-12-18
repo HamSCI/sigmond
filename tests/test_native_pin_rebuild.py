@@ -22,6 +22,7 @@ import importlib.util
 import io
 import os
 import subprocess
+import shutil
 import tempfile
 import types
 import unittest
@@ -639,6 +640,7 @@ class BuildersUseTheOwnerAwareGitTests(unittest.TestCase):
     def test_ubersdr(self):
         src = self._existing("ubersdr_wsprd")
         dest = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, dest, True)
         self._drive(smd._build_ubersdr_decoders, src, "_UBERSDR_COMMIT",
                     mock.patch.object(smd, "_UBERSDR_SRC", src),
                     mock.patch.object(smd, "_DECODER_DIR", dest))
@@ -646,6 +648,7 @@ class BuildersUseTheOwnerAwareGitTests(unittest.TestCase):
     def test_wsjtx(self):
         src = self._existing("wsjtx")
         dest = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, dest, True)
         self._drive(smd._build_wsjtx_decoders, src, "_WSJTX_COMMIT",
                     mock.patch.object(smd, "_WSJTX_SRC", src),
                     mock.patch.object(smd, "_DECODER_DIR", dest),

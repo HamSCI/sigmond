@@ -410,6 +410,7 @@ class ManifestRestoreCliDryRunTests(unittest.TestCase):
     def setUp(self):
         import tempfile
         self.tdir = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tdir, True)
         self.base = self.tdir / 'base'
         self.base.mkdir()
 
@@ -505,6 +506,7 @@ class ManifestRestoreDirtyTreeTests(unittest.TestCase):
     def setUp(self):
         import tempfile
         self.tdir = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tdir, True)
         self.base = self.tdir / 'base'
         self.base.mkdir()
 
@@ -609,6 +611,7 @@ class ManifestRestoreUntrackedIsNotDirtTests(unittest.TestCase):
     def setUp(self):
         import tempfile
         self.tdir = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tdir, True)
         self.base = self.tdir / 'base'
         self.base.mkdir()
         self.repo = self.base / 'ka9q-web'
@@ -678,6 +681,7 @@ class ManifestRestoreApplyTests(unittest.TestCase):
     def setUp(self):
         import tempfile
         self.tdir = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tdir, True)
         self.base = self.tdir / 'base'
         self.base.mkdir()
 
@@ -1548,6 +1552,7 @@ class RetireUnitsRealGitTests(unittest.TestCase):
 
     def test_a_renamed_unit_counts_as_retired(self):
         tdir = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, tdir, True)
         self.repo = tdir / 'sigmond'
         (self.repo / 'systemd').mkdir(parents=True)
         self.git('init', '-q')

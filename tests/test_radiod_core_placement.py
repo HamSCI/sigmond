@@ -8,6 +8,7 @@ entirely, meaning a single `smd apply` would silently revert a host that had
 been moved off core 0.  The kernel refuses to tick-isolate CPU 0, so that
 placement is never correct.  See sigmond.cpu.assign_radiod_cores.
 """
+import shutil
 import importlib.machinery
 import importlib.util
 import os
@@ -124,6 +125,7 @@ class NonSmtRadiodGrantTests(unittest.TestCase):
     def test_current_pins_read_the_named_core_not_the_grant(self):
         import tempfile
         sysd = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, sysd, True)
         d = sysd / "radiod@ai6vn-2.service.d"; d.mkdir()
         (d / smd._SMD_AFFINITY_DROP_IN).write_text(
             smd._render_drop_in({0, 1, 2}, 'radiod', fft_cpus={2}))

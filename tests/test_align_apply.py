@@ -1,6 +1,7 @@
 """Tests for sigmond.align_apply — git is faked; nothing touches a real checkout."""
 import inspect
 import json
+import shutil
 import tempfile
 import types
 import unittest
@@ -740,6 +741,7 @@ class ApplyPlanTests(unittest.TestCase):
 
     def test_current_and_stray_do_nothing(self):
         base = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, base, True)
         (_repo(base, "sigmond") / ".pin").write_text("1" * 40 + "\n")
         git = _MultiFakeGit()
         ctx = _ctx(base, git, ["sigmond", "old-client"])
@@ -755,6 +757,7 @@ class ApplyPlanTests(unittest.TestCase):
 
     def test_refuse_and_diverged_pass_through_the_note(self):
         base = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, base, True)
         git = _MultiFakeGit()
         ctx = _ctx(base, git, ["sigmond"])
         items = [align.Item("sigmond", "diverged", "1" * 40, "2" * 40, align.DIVERGED_NOTE)]

@@ -3,6 +3,7 @@ backs `smd config upload` and rule_upload_enabled."""
 import contextlib
 import io
 import sys
+import shutil
 import tempfile
 import unittest
 from pathlib import Path
@@ -15,6 +16,7 @@ from sigmond import upload
 class TestUploadEnable(unittest.TestCase):
     def setUp(self):
         self.base = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.base, True)
 
     def _env(self, client, inst):
         return self.base / client / "env" / f"{inst}.env"
@@ -275,6 +277,7 @@ class TestConfigUploadCommand(unittest.TestCase):
         from sigmond import uploader_manifest as um
         from sigmond.commands import uploader as up_cmd
         base = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, base, True)
         f = base / "psk-recorder/env/AC0G-S.env"
         if body is not None:
             f.parent.mkdir(parents=True)
@@ -357,6 +360,7 @@ class TestConfigUploadCommand(unittest.TestCase):
         from unittest import mock
         from sigmond.commands import config as C
         base = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, base, True)
         topo = mock.Mock()
         topo.enabled_components.return_value = ["psk-recorder"]
         real = upload.apply_enable
@@ -376,6 +380,7 @@ class TestConfigUploadCommand(unittest.TestCase):
         from types import SimpleNamespace as NS
         from unittest import mock
         base = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, base, True)
         f = base / "psk-recorder/env/AC0G-S.env"
         f.parent.mkdir(parents=True)
         f.write_text("PSK_DELIVERY_PIPELINES=server-raw\n")
@@ -400,6 +405,7 @@ class TestConfigUploadCommand(unittest.TestCase):
     def test_a_topology_failure_warns_and_keeps_rc_0(self):
         from unittest import mock
         base = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, base, True)
         real = upload.apply_enable
         with mock.patch("sigmond.topology.load_topology",
                         side_effect=OSError("boom")), \
@@ -414,6 +420,7 @@ class TestConfigUploadCommand(unittest.TestCase):
     def test_status_view_names_the_meteor_unset_default_as_deposit(self):
         from unittest import mock
         base = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, base, True)
         f = base / "meteor-scatter/env/KFS-NW.env"
         f.parent.mkdir(parents=True)
         f.write_text("METEOR_SCATTER_USE_HS_UPLOADER=1\n")

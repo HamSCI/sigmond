@@ -31,6 +31,7 @@ from __future__ import annotations
 import contextlib
 import json
 import os
+import shutil
 import tempfile
 import unittest
 from pathlib import Path
@@ -85,6 +86,7 @@ class CardPortHarness(unittest.TestCase):
 
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp, True)
         self.sys = self.tmp / "sys"
         self.sys.mkdir()
         wb6cxc_dock(self.sys)
@@ -399,6 +401,7 @@ class DisableAfterOnTests(unittest.TestCase):
 
     def test_every_on_is_followed_by_a_disable_check_on_both_halves(self):
         root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, root, True)
         wb6cxc_dock(root)
         ss = _port(root, "6-1", "4", disable="1") / "disable"
         u2 = _port(root, "5-1", "4", disable="0") / "disable"
@@ -415,6 +418,7 @@ class DisableAfterOnTests(unittest.TestCase):
 
     def test_the_anomaly_names_the_likely_source(self):
         root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, root, True)
         wb6cxc_dock(root)
         _port(root, "6-1", "4", disable="1")
         log = []

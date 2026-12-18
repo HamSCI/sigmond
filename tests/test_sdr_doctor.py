@@ -13,6 +13,7 @@ import io
 import os
 import re
 import sys
+import shutil
 import tempfile
 import types
 import unittest
@@ -24,6 +25,14 @@ sys.path.insert(0, str(REPO / "lib"))
 
 from sigmond import sdr_events as ev  # noqa: E402
 from sigmond.doctor import Finding, SOFT_FINDING_KINDS  # noqa: E402
+
+
+def _tmpdir(test):
+    """A mkdtemp dir that `test` removes when it ends (no leak into TMPDIR)."""
+    import pathlib, shutil, tempfile
+    d = pathlib.Path(tempfile.mkdtemp())
+    test.addCleanup(shutil.rmtree, d, True)
+    return d
 
 
 def _load_smd():
@@ -52,6 +61,7 @@ def usb_tree(root: Path, card: bool) -> Path:
 class SdrFamilyTests(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp, True)
         self.p = self.tmp / "sdr-events.jsonl"
 
     def find(self, card=True):
@@ -126,7 +136,7 @@ class SdrFamilyTests(unittest.TestCase):
     def test_the_family_runs_inside_collect_findings(self):
         f = Finding("ka9q-radio", "sdr-recovered", "x")
         with mock.patch.object(smd, "_sdr_findings", return_value=[f]):
-            _, findings = smd.collect_findings(base=tempfile.mkdtemp(), strict=False)
+            _, findings = smd.collect_findings(base=str(_tmpdir(self)), strict=False)
         self.assertIn(f, findings)
 
 
@@ -135,7 +145,7 @@ class ExitCodeTests(unittest.TestCase):
                    "RX888 lost 1 time(s) in 24 h, last at 2026-10-10 14:48Z (radiod-exit, 1 event(s)); recovered")
 
     def doctor(self, findings, clean=False):
-        args = types.SimpleNamespace(base=tempfile.mkdtemp(), fix=False)
+        args = types.SimpleNamespace(base=str(_tmpdir(self)), fix=False)
         out = io.StringIO()
         with mock.patch.object(smd, "collect_findings", return_value=(clean, findings)), \
              contextlib.redirect_stdout(out):

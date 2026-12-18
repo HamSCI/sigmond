@@ -27,6 +27,7 @@ import importlib.util
 import json
 import os
 import sys
+import shutil
 import tempfile
 import unittest
 from pathlib import Path
@@ -701,6 +702,7 @@ class EpisodeAndQuietTests(unittest.TestCase):
 
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp, True)
         self.log, self.events = [], []
         self.present, self.returns = False, True
         self.t = 1_760_000_000.0
@@ -1165,6 +1167,7 @@ class PortResetHarness(unittest.TestCase):
 
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp, True)
         self.log, self.events, self.cycles, self.restarts = [], [], [], []
         self.returns = True
         self.present, self.wedged = True, True
@@ -1498,6 +1501,7 @@ class PortHalvesTests(unittest.TestCase):
 
     def test_hub_speed_reads_sysfs(self):
         root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, root, True)
         (root / "10-1").mkdir()
         (root / "10-1" / "speed").write_text("10000\n")
         (root / "usb6").mkdir()

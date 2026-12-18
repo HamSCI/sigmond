@@ -7,6 +7,8 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+import pytest
+
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / 'lib'))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
@@ -33,10 +35,22 @@ type = "wsprdaemon_tar"
 """
 
 
+_DEPLOYS = []
+
+
+@pytest.fixture(autouse=True)
+def _remove_deploys():
+    """Remove each test's _deploy() files when it ends."""
+    yield
+    while _DEPLOYS:
+        _DEPLOYS.pop().unlink(missing_ok=True)
+
+
 def _deploy(body):
     f = tempfile.NamedTemporaryFile("w", suffix=".toml", delete=False)
     f.write(body)
     f.close()
+    _DEPLOYS.append(Path(f.name))
     return Path(f.name)
 
 

@@ -4,6 +4,7 @@ way is moved by instance_rekey.  The true id stays in each config's
 [instance] reporter_id, which is what list_instances() reports."""
 import subprocess
 import sys
+import shutil
 import tempfile
 import tomllib
 import unittest
@@ -46,6 +47,7 @@ class KeyTests(unittest.TestCase):
 class IdentityTests(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp, True)
         (self.tmp / "psk-recorder").mkdir()
 
     def test_identity_comes_from_the_config(self):
@@ -122,6 +124,7 @@ class RekeyTests(unittest.TestCase):
 
     def setUp(self):
         self.root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.root, True)
         r = self.root
         for d in ("etc/psk-recorder/env", "etc/sigmond/clients",
                   "etc/systemd/system/" + self.OLD_UNIT + ".d",

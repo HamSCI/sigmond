@@ -13,6 +13,7 @@ So doctor reports a stale copy and --fix rewrites it, as for radiod's.
 import importlib.machinery
 import importlib.util
 import os
+import shutil
 import tempfile
 import types
 import unittest
@@ -22,6 +23,14 @@ from unittest import mock
 REPO = Path(__file__).resolve().parent.parent
 CONF = REPO / "systemd" / "qemu-guest-agent-selfheal.conf"
 REL = "qemu-guest-agent.service.d/50-sigmond-selfheal.conf"
+
+
+def _tmpdir(test):
+    """A mkdtemp dir that `test` removes when it ends (no leak into TMPDIR)."""
+    import pathlib, shutil, tempfile
+    d = pathlib.Path(tempfile.mkdtemp())
+    test.addCleanup(shutil.rmtree, d, True)
+    return d
 
 
 def _load_smd():
@@ -95,6 +104,7 @@ class ShippedDropinTests(unittest.TestCase):
 class EnsureAndFindingTests(unittest.TestCase):
     def setUp(self):
         self.tdir = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tdir, True)
         self.src = self.tdir / "src"
         self.src.mkdir()
         (self.src / "qemu-guest-agent-selfheal.conf").write_bytes(
@@ -157,7 +167,7 @@ class EnsureAndFindingTests(unittest.TestCase):
 class DoctorWiringTests(unittest.TestCase):
     def test_fix_calls_ensure_qga_dropin(self):
         calls = []
-        args = types.SimpleNamespace(base=tempfile.mkdtemp(), fix=True)
+        args = types.SimpleNamespace(base=str(_tmpdir(self)), fix=True)
         with mock.patch.object(smd, "_ensure_radiod_dropins", return_value=[]), \
              mock.patch.object(smd, "_ensure_qga_dropin",
                                side_effect=lambda **kw: calls.append(True) or []), \
@@ -169,5 +179,5 @@ class DoctorWiringTests(unittest.TestCase):
         from sigmond.doctor import Finding
         f = Finding("sigmond", "qga-dropin-stale", "x", fixable=True)
         with mock.patch.object(smd, "_qga_dropin_findings", return_value=[f]):
-            _, findings = smd.collect_findings(base=tempfile.mkdtemp(), strict=False)
+            _, findings = smd.collect_findings(base=str(_tmpdir(self)), strict=False)
         self.assertIn(f, findings)

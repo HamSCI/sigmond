@@ -24,6 +24,7 @@ command failed:
 The point of the tool is that each of these is reported in one pass
 instead of surfacing one failed command at a time.
 """
+import shutil
 import os
 import subprocess
 from pathlib import Path
@@ -38,6 +39,14 @@ from sigmond.doctor import (
 
 
 # ── ownership ────────────────────────────────────────────────────────
+
+def _tmpdir(test):
+    """A mkdtemp dir that `test` removes when it ends (no leak into TMPDIR)."""
+    import pathlib, shutil, tempfile
+    d = pathlib.Path(tempfile.mkdtemp())
+    test.addCleanup(shutil.rmtree, d, True)
+    return d
+
 
 def test_no_findings_when_everything_matches_the_expected_owner(tmp_path):
     (tmp_path / "a").write_text("x")
@@ -744,6 +753,7 @@ class VenvImportTests(unittest.TestCase):
         import tempfile
         from sigmond.doctor import import_name_for
         d = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, d, True)
         (d / "pyproject.toml").write_text('[project]\nname = "mag-recorder"\n')
         self.assertEqual(import_name_for(d), "mag_recorder")
         (d / "pyproject.toml").write_text('[project]\nname = "sigmond"\n[tool.sigmond]\nimport_name = "sigmond"\n')
@@ -754,7 +764,7 @@ class VenvImportTests(unittest.TestCase):
     def test_venv_import_check_reports_failure_text(self):
         import tempfile, os, stat
         from sigmond.doctor import venv_import_check
-        d = Path(tempfile.mkdtemp()); (d / "bin").mkdir()
+        d = _tmpdir(self); (d / "bin").mkdir()
         py = d / "bin" / "python"
         py.write_text("#!/bin/bash\necho 'ModuleNotFoundError: No module named sigmond' >&2\nexit 1\n")
         py.chmod(py.stat().st_mode | stat.S_IXUSR)

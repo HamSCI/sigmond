@@ -45,9 +45,10 @@ def test_sidecar_v1_bare_model_line_still_parses():
 
 def read_sidecar_text(text, tmp=None):
     import tempfile, pathlib
-    p = pathlib.Path(tempfile.mkdtemp()) / 'x.cpu'
-    p.write_text(text)
-    return read_sidecar(p)
+    with tempfile.TemporaryDirectory() as d:
+        p = pathlib.Path(d) / 'x.cpu'
+        p.write_text(text)
+        return read_sidecar(p)
 
 
 def test_sidecar_v2_records_what_makes_a_plan_valid():

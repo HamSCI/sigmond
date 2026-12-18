@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import importlib.util
 import os
+import shutil
 import tempfile
 import unittest
 from pathlib import Path
@@ -71,6 +72,7 @@ class ApplySingleRadiodTests(unittest.TestCase):
     def setUp(self):
         self.smd = _load_smd()
         self.etc = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.etc, True)
         (self.etc / "psk-recorder").mkdir()
         self.cfg = self.etc / "psk-recorder" / "AI6VN-SE.toml"
         self.cfg.write_text(PSK)

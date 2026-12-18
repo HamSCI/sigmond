@@ -14,6 +14,7 @@ import importlib.machinery
 import importlib.util
 import os
 import subprocess
+import shutil
 import tempfile
 import types
 import unittest
@@ -103,6 +104,7 @@ def _fake_run(calls, unit_installed=True):
 class RadiodDropinsWriterTests(unittest.TestCase):
     def setUp(self):
         self.tdir = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tdir, True)
         self.src_dir = self.tdir / 'systemd-src'
         self.systemd_dir = self.tdir / 'etc-systemd'
         self.src_dir.mkdir()
@@ -241,6 +243,7 @@ class RadiodDropinsWriterTests(unittest.TestCase):
 class RadiodDropinsMissingTests(unittest.TestCase):
     def setUp(self):
         self.tdir = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tdir, True)
         self.src_dir = self.tdir / 'systemd-src'
         self.systemd_dir = self.tdir / 'etc-systemd'
         self.src_dir.mkdir()
@@ -307,6 +310,7 @@ class RadiodDropinsDoctorTests(unittest.TestCase):
 
     def setUp(self):
         self.tdir = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tdir, True)
 
     def test_finding_appears_when_something_is_missing(self):
         with mock.patch.object(

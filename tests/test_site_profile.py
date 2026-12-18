@@ -12,6 +12,14 @@ from sigmond.commands.config import plan_psws_updates, _patch_heartbeat_block
 from sigmond.coordination import Heartbeat, load_coordination
 
 
+def _tmpdir(test):
+    """A mkdtemp dir that `test` removes when it ends (no leak into TMPDIR)."""
+    import pathlib, shutil, tempfile
+    d = pathlib.Path(tempfile.mkdtemp())
+    test.addCleanup(shutil.rmtree, d, True)
+    return d
+
+
 def _write_profile(td: str, body: str) -> Path:
     p = Path(td) / "site-profile.toml"
     p.write_text(body)
@@ -347,7 +355,7 @@ class UploadsPolicyProfileTests(unittest.TestCase):
     def _load(self, text):
         import tempfile
         from sigmond.site_profile import load_site_profile
-        p = Path(tempfile.mkdtemp()) / "site-profile.toml"
+        p = _tmpdir(self) / "site-profile.toml"
         p.write_text(text)
         return load_site_profile(p)
 

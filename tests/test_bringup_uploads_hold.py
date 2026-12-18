@@ -7,9 +7,12 @@ import contextlib
 import importlib.machinery
 import importlib.util
 import io
+import shutil
 import tempfile
 from pathlib import Path
 from unittest import mock
+
+import pytest
 
 from sigmond.bringup import build_plan, should_hold_uploads, UPLOAD_HOLD_REASON
 from sigmond.catalog import Profile
@@ -30,8 +33,20 @@ def _load_smd():
     return mod
 
 
+_COORD_DIRS = []
+
+
+@pytest.fixture(autouse=True)
+def _remove_coord_dirs():
+    """Remove each test's _coord() dirs when it ends."""
+    yield
+    while _COORD_DIRS:
+        shutil.rmtree(_COORD_DIRS.pop(), ignore_errors=True)
+
+
 def _coord(text):
     d = tempfile.mkdtemp()
+    _COORD_DIRS.append(d)
     p = Path(d) / 'coordination.toml'
     if text is not None:
         p.write_text(text)

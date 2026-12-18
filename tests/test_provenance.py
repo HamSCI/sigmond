@@ -24,11 +24,11 @@ from sigmond.provenance import (
 )
 
 
-def test_the_image_string_is_labelled_lineage_not_current_version():
+def test_the_image_string_is_labelled_lineage_not_current_version(tmp_path):
     """DASI002 says v3.20 and is not a v3.20 box.  The word 'version'
     invites exactly that misreading, so the report must not use it for
     this field."""
-    lineage = image_lineage(_version_file('v3.20'))
+    lineage = image_lineage(_version_file(tmp_path, 'v3.20'))
 
     assert lineage['image'] == 'v3.20'
     assert 'installed' in lineage['means'].lower()
@@ -95,12 +95,10 @@ def test_no_history_is_not_an_error(tmp_path):
     assert update_history(tmp_path / 'absent.jsonl') == []
 
 
-def _version_file(text):
-    import tempfile, os
-    fd, path = tempfile.mkstemp()
-    with os.fdopen(fd, 'w') as fh:
-        fh.write(text + '\n')
-    return path
+def _version_file(tmp_path, text):
+    path = tmp_path / 'version'
+    path.write_text(text + '\n')
+    return str(path)
 
 
 # ─── dates and summaries (rob, 2026-11-11) ────────────────────────────────────

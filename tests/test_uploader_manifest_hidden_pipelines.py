@@ -2,6 +2,7 @@
 Say so once, by name, so the gap does not hide (hfdl-recorder, 2026-11)."""
 
 import sys
+import shutil
 import tempfile
 import unittest
 from pathlib import Path
@@ -32,6 +33,7 @@ class HiddenPipelineWarning(unittest.TestCase):
         um._WARNED_MISSING_FEATURES.clear()
         um._WARNED_HIDDEN.clear()
         d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, True)
         self.deploy = Path(d) / "deploy.toml"
         self.deploy.write_text(DEPLOY_TOML)
         self.coord = Coordination(

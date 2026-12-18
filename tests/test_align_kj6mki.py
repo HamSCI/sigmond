@@ -16,6 +16,14 @@ from sigmond import align, align_apply, build_preflight
 REPO = Path(__file__).resolve().parent.parent
 
 
+def _tmpdir(test):
+    """A mkdtemp dir that `test` removes when it ends (no leak into TMPDIR)."""
+    import pathlib, shutil, tempfile
+    d = pathlib.Path(tempfile.mkdtemp())
+    test.addCleanup(shutil.rmtree, d, True)
+    return d
+
+
 def _load_smd():
     os.environ.setdefault("SIGMOND_NO_VENV_REEXEC", "1")
     loader = importlib.machinery.SourceFileLoader(
@@ -83,7 +91,7 @@ class MissingNotes(unittest.TestCase):
 
 class BuildPreflight(unittest.TestCase):
     def _repo(self, deps='"systemd-python>=235",', pyver="3.11"):
-        d = Path(tempfile.mkdtemp()) / "hf-timestd"
+        d = _tmpdir(self) / "hf-timestd"
         d.mkdir()
         (d / "pyproject.toml").write_text(
             f'[project]\nrequires-python = ">=3.10"\ndependencies = [\n    {deps}\n]\n')

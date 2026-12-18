@@ -6,6 +6,7 @@ live host rather than faked sysfs; their logic is a thin wrapper over
 parse_cpu_mask which is covered directly.
 """
 
+import shutil
 import os
 import sys
 import unittest
@@ -1038,6 +1039,7 @@ class RadiodDropInRefusalTests(unittest.TestCase):
         units = [mock.Mock(unit="radiod@omni.service", instance="omni"),
                  mock.Mock(unit="radiod@se.service", instance="se")]
         sysd = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, sysd, True)
         for u, cpus in (("radiod@omni.service", "8 9"), ("radiod@se.service", "6 7")):
             d = sysd / f"{u}.d"; d.mkdir()
             (d / smd._SMD_AFFINITY_DROP_IN).write_text(f"[Service]\nCPUAffinity=\nCPUAffinity={cpus}\n")

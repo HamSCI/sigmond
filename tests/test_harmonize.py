@@ -7,6 +7,7 @@ real /etc state on the host.
 import collections
 import json
 import sys
+import shutil
 import tempfile
 import unittest
 from unittest import mock
@@ -30,6 +31,14 @@ from sigmond.harmonize import (
 )
 from sigmond.sysview import SystemView
 from sigmond.topology import Topology
+
+
+def _tmpdir(test):
+    """A mkdtemp dir that `test` removes when it ends (no leak into TMPDIR)."""
+    import pathlib, shutil, tempfile
+    d = pathlib.Path(tempfile.mkdtemp())
+    test.addCleanup(shutil.rmtree, d, True)
+    return d
 
 
 def _make_view(coord: Coordination, client_views: dict | None = None) -> SystemView:
@@ -1174,13 +1183,13 @@ class TestSecretsHsUploaderKey(unittest.TestCase):
 
     def test_present_0600_passes(self):
         import os
-        d = Path(tempfile.mkdtemp()); k = d / "id_ed25519"
+        d = _tmpdir(self); k = d / "id_ed25519"
         k.write_text("x"); os.chmod(k, 0o600)
         self.assertEqual(self._run(k).severity, "pass")
 
     def test_present_wrong_perms_warns(self):
         import os
-        d = Path(tempfile.mkdtemp()); k = d / "id_ed25519"
+        d = _tmpdir(self); k = d / "id_ed25519"
         k.write_text("x"); os.chmod(k, 0o644)
         r = self._run(k)
         self.assertEqual(r.severity, "warn")
@@ -1201,6 +1210,7 @@ class TestRuleKa9qWebTarget(unittest.TestCase):
     def _redirect_unit(self, contents: str | None) -> None:
         original = harmonize.KA9Q_WEB_UNIT_PATH
         d = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, d, True)
         self.addCleanup(lambda: setattr(
             harmonize, "KA9Q_WEB_UNIT_PATH", original))
         unit = d / "ka9q-web.service"
@@ -1219,6 +1229,7 @@ class TestRuleKa9qWebTarget(unittest.TestCase):
         self.addCleanup(lambda: setattr(
             harmonize, "KA9Q_WEB_ENV_DIR", original))
         d = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, d, True)
         for name, text in files.items():
             (d / name).write_text(text)
         harmonize.KA9Q_WEB_ENV_DIR = d

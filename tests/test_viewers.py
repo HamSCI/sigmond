@@ -1,4 +1,5 @@
 """`smd admin viewers --json`: the station's web viewers, ports and conflicts."""
+import shutil
 import argparse
 import contextlib
 import importlib.machinery
@@ -161,6 +162,7 @@ class InstalledPortTests(unittest.TestCase):
     def setUp(self):
         import tempfile
         self.root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.root, True)
         (self.root / "etc/sigmond/ka9q-web").mkdir(parents=True)
         (self.root / "etc/systemd/system").mkdir(parents=True)
 

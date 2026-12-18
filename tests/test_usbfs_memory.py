@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import importlib.util
 import os
+import shutil
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -26,6 +27,7 @@ class UsbfsMemoryTests(unittest.TestCase):
         import tempfile
         self.smd = _load_smd()
         self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp, True)
         self.param = self.tmp / "usbfs_memory_mb"
         self.conf = self.tmp / "tmpfiles.d" / "sigmond-usbfs.conf"
         self.smd.USBFS_MEMORY_PARAM = self.param

@@ -22,6 +22,7 @@ import io
 import json
 import subprocess
 import sys
+import shutil
 import tempfile
 import unittest
 from pathlib import Path
@@ -143,6 +144,7 @@ class RestartNotesTheLoss(unittest.TestCase):
 
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp, True)
         self.events = self.tmp / "sdr-events.jsonl"
         self.calls = []
         self._saved = {n: getattr(wd, n) for n in self.SAVED}

@@ -16,6 +16,7 @@ import importlib.util
 import io
 import json
 import os
+import shutil
 import tempfile
 import types
 import unittest
@@ -68,6 +69,7 @@ def _coord(*, enabled=True, station="AC0G-B4", call="AC0G", grid="EM38ww",
 class HeartbeatCliTestCase(unittest.TestCase):
     def setUp(self):
         self.tdir = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tdir, True)
         self.spool = self.tdir / "heartbeat"
         self._orig_spool = smd.HEARTBEAT_SPOOL_DIR
         smd.HEARTBEAT_SPOOL_DIR = self.spool

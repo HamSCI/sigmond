@@ -10,6 +10,7 @@ import os
 import re
 import stat
 import subprocess
+import shutil
 import tempfile
 import unittest
 from pathlib import Path
@@ -28,6 +29,7 @@ class JournaldCapTests(unittest.TestCase):
 
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp, True)
         self.dir = self.tmp / 'journald.conf.d'
         self.calls = self.tmp / 'calls'
         fake = self.tmp / 'systemctl'

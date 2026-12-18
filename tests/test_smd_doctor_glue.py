@@ -13,6 +13,7 @@ import importlib.machinery
 import importlib.util
 import io
 import os
+import shutil
 import tempfile
 import types
 import unittest
@@ -54,6 +55,7 @@ class UnitExecExpectedTests(unittest.TestCase):
 
     def setUp(self):
         self.tdir = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tdir, True)
 
     def _unit_file(self, name: str, text: str) -> Path:
         p = self.tdir / name
@@ -153,6 +155,7 @@ class ManifestUsableWiringTests(unittest.TestCase):
 
     def setUp(self):
         self.tdir = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tdir, True)
         self.base = self.tdir / 'base'
         self.base.mkdir()
         self._orig_manifest_path = smd.MANIFEST_PATH
@@ -202,6 +205,7 @@ class EditableSiblingsTests(unittest.TestCase):
 
     def setUp(self):
         self.tdir = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tdir, True)
 
     def test_reads_declared_editable_path_sources(self):
         comp = self.tdir / 'wspr-recorder'
@@ -271,6 +275,7 @@ class SiblingProbeTests(unittest.TestCase):
 
     def setUp(self):
         self.tdir = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tdir, True)
         self.venv = self.tdir / 'venv'
         (self.venv / 'bin').mkdir(parents=True)
         (self.venv / 'bin' / 'python').touch()
@@ -331,6 +336,7 @@ class VenvSiblingSkewTests(unittest.TestCase):
 
     def setUp(self):
         self.tdir = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tdir, True)
         self.comp = self.tdir / 'consumer'
         (self.comp / 'venv' / 'bin').mkdir(parents=True)
         (self.comp / 'venv' / 'bin' / 'python').touch()
@@ -381,6 +387,7 @@ class CollectFindingsTests(unittest.TestCase):
 
     def setUp(self):
         self.tdir = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tdir, True)
         self.base = self.tdir / 'base'
         self.base.mkdir()
         self._orig_manifest_path = smd.MANIFEST_PATH

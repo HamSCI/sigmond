@@ -4,6 +4,7 @@ Exercises the two helpers directly against real config shapes: the skeleton
 `instance add` writes, the three shapes in the tree that count as a declared
 source, and the configurator output the autowire lifts from.
 """
+import shutil
 import tempfile
 import unittest
 from pathlib import Path
@@ -70,6 +71,7 @@ label = "AC0G @EM38ww B1-a longwire"
 class TestDeclaredSources(unittest.TestCase):
     def _write(self, text):
         d = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, d, True)
         p = d / 'W3USR=9.toml'
         p.write_text(text)
         return p
@@ -98,6 +100,7 @@ class TestDeclaredSources(unittest.TestCase):
 
     def test_unreadable_or_malformed_is_not_a_source(self):
         d = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, d, True)
         self.assertEqual(radiod_sources(d / 'missing.toml'), [])
         bad = d / 'bad.toml'
         bad.write_text('[[radiod]\nstatus = ')
@@ -107,6 +110,7 @@ class TestDeclaredSources(unittest.TestCase):
 class TestAutowire(unittest.TestCase):
     def test_lifts_the_configurator_output(self):
         etc = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, etc, True)
         client_dir = etc / 'psk-recorder'
         client_dir.mkdir()
         (client_dir / 'psk-recorder-config.toml').write_text(PSK_SHAPE)
@@ -121,6 +125,7 @@ class TestAutowire(unittest.TestCase):
 
     def test_nothing_to_lift_leaves_the_config_alone(self):
         etc = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, etc, True)
         (etc / 'psk-recorder').mkdir()
         inst = etc / 'psk-recorder' / 'W3USR=9.toml'
         inst.write_text(SKELETON)

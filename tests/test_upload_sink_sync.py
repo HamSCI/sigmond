@@ -9,6 +9,7 @@ meteor-scatter) only; WSPR_USE_HS_UPLOADER marks a decode-only role.
 import argparse
 import contextlib
 import io
+import shutil
 import tempfile
 import types
 import unittest
@@ -49,6 +50,7 @@ class SyncTests(unittest.TestCase):
 
     def setUp(self):
         self.base = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.base, True)
 
     def _sync(self, client, on, state, *, marker=True, runner=None, instance="AC0G/S"):
         runner = runner or _Runner()
@@ -113,6 +115,7 @@ class CommandTests(unittest.TestCase):
 
     def _run(self, on, state):
         base = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, base, True)
         runner = _Runner()
         topo = mock.Mock()
         topo.enabled_components.return_value = ["wspr-recorder", "psk-recorder"]
@@ -150,6 +153,7 @@ class CommandTests(unittest.TestCase):
 
     def test_a_failed_switch_writes_no_flag(self):
         base = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, base, True)
         with mock.patch.object(upload, "sync_client_sink",
                                side_effect=upload.SinkSyncError("no root")):
             args = argparse.Namespace(client="psk-recorder", instance="AC0G/S",

@@ -9,6 +9,7 @@ enabled=true.  See bin/smd `_autoenable_named_on_start`.
 import importlib.machinery
 import importlib.util
 import os
+import shutil
 import tempfile
 import unittest
 from pathlib import Path
@@ -39,6 +40,7 @@ class _Args:
 class StartAutoEnableTests(unittest.TestCase):
     def setUp(self):
         self.tdir = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tdir, True)
         self.topo = self.tdir / "topology.toml"
         self.topo.write_text(
             "[component.psk-recorder]\nenabled = true\n\n"
