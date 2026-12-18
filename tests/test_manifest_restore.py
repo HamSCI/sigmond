@@ -69,6 +69,33 @@ class PlanRestoreTests(unittest.TestCase):
         self.assertTrue(all(a == 'keep' for _, a, _, _ in plan.actions))
         self.assertEqual(plan.strays, [])
 
+    def test_a_retired_component_in_the_old_manifest_is_left_as_it_stands(self):
+        # Rolling back v3.99 -> v3.98: v3.98's manifest lists onion, which
+        # v3.99 retired and never moved, so its checkout still sits at the
+        # old commit, hidden from the live list.  Not a refusal.
+        manifest_text = (
+            "components (live):\n"
+            "    hf-timestd       aaaaaaa\n"
+            "    onion            124c28c\n"
+            + _filler_rows(MIN_COMPONENT_ROWS - 1)
+        )
+        live = {'hf-timestd': 'aaaaaaa', **_filler_live(MIN_COMPONENT_ROWS - 1)}
+        plan = plan_restore(manifest_text, live, _never_resolvable)
+        self.assertTrue(plan.ok, plan.refusals)
+        self.assertIn(('onion', 'retired', None, '124c28c'), plan.actions)
+
+    def test_a_retired_component_is_retired_only_in_the_retired_set(self):
+        manifest_text = (
+            "components (live):\n"
+            "    hf-timestd       aaaaaaa\n"
+            "    wspr-recorder    bbbbbbb\n"
+            + _filler_rows(MIN_COMPONENT_ROWS - 2)
+        )
+        live = {'hf-timestd': 'aaaaaaa', **_filler_live(MIN_COMPONENT_ROWS - 2)}
+        plan = plan_restore(manifest_text, live, _never_resolvable)
+        self.assertFalse(plan.ok)
+        self.assertIn('wspr-recorder', ' '.join(plan.refusals))
+
     def test_one_behind_and_resolvable_is_checkout_action(self):
         manifest_text = (
             "components (live):\n"

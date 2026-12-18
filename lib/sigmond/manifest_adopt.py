@@ -19,7 +19,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
-from sigmond.doctor import _parse_manifest_components, _sha_equal
+from sigmond.doctor import (RETIRED_CHECKOUTS, _parse_manifest_components,
+                            _sha_equal)
 
 
 @dataclass
@@ -86,7 +87,7 @@ def plan_adopt(manifest_text: str, live_components: dict,
     divergence for a listed component (absent live, absent from
     manifest) still refuses.
     """
-    manifest = _parse_manifest_components(manifest_text)
+    manifest = _parse_manifest_components(manifest_text, include_retired=True)
     if manifest is None:
         return AdoptPlan(
             ok=False,
@@ -102,6 +103,13 @@ def plan_adopt(manifest_text: str, live_components: dict,
         if manifest_sha is None:
             refusals.append(
                 f'{name}: installed live ({live_sha}) but not in the manifest')
+        elif live_sha is None and name in RETIRED_CHECKOUTS:
+            # An older blessed manifest still lists a component this
+            # release retired on purpose; its absence is the release
+            # working, not a divergence.  Shown, never silent.
+            matches.append(
+                f'{name}: retired — in the manifest ({manifest_sha}), '
+                f'removed by this release')
         elif live_sha is None:
             refusals.append(
                 f'{name}: in the manifest ({manifest_sha}) but not installed live')

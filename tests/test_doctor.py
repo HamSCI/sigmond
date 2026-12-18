@@ -771,3 +771,20 @@ class VenvImportTests(unittest.TestCase):
         from sigmond.doctor import venv_import_check
         err = venv_import_check(Path("/nonexistent/venv/bin/python"), "x")
         self.assertIsNotNone(err)
+
+
+def test_parse_manifest_drops_retired_components_by_default():
+    # One place decides that a retired component is not a component, so
+    # every reader of an older manifest (adopt, restore, align, fleet,
+    # provenance, release_point) agrees without its own filter.
+    from sigmond.doctor import (MIN_COMPONENT_ROWS,
+                                _parse_manifest_components)
+    text = ("components (live):\n"
+            "    onion            124c28c\n"
+            + ''.join(f"    filler-{i:02d}       ffff{i:03d}\n"
+                      for i in range(MIN_COMPONENT_ROWS - 1)))
+    rows = _parse_manifest_components(text)
+    assert rows is not None, "the retired row still counts toward the floor"
+    assert 'onion' not in rows
+    kept = _parse_manifest_components(text, include_retired=True)
+    assert kept['onion'] == '124c28c'

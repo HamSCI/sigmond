@@ -372,7 +372,8 @@ def exec_mismatch(services: Iterable[dict], resolve: Callable) -> list:
 MIN_COMPONENT_ROWS = 10
 
 
-def _parse_manifest_components(text: str) -> Optional[dict]:
+def _parse_manifest_components(text: str, include_retired: bool = False
+                               ) -> Optional[dict]:
     """Extract the ``components (live):`` block emitted by ``smd version``
     (see ``provenance.format_report``): a header line, then one line per
     component, four-space indent, name then a short SHA. The block ends
@@ -412,6 +413,12 @@ def _parse_manifest_components(text: str) -> Optional[dict]:
         out[name] = sha
     if not seen_header or len(out) < MIN_COMPONENT_ROWS:
         return None
+    if not include_retired:
+        # A component a release retired (RETIRED_CHECKOUTS) is not a
+        # component, in any manifest, for any reader: an older manifest
+        # still lists it, and filtering here keeps every caller in step.
+        # Only adopt and restore ask for it, to show a "retired" row.
+        out = {n: v for n, v in out.items() if n not in RETIRED_CHECKOUTS}
     return out
 
 

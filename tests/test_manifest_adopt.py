@@ -73,6 +73,21 @@ class PlanAdoptTests(unittest.TestCase):
         # the matching components still show up as matches, not refusals
         self.assertTrue(any('wspr-recorder' in m for m in plan.matches))
 
+    def test_a_retired_component_in_an_old_manifest_does_not_refuse(self):
+        # v3.98's blessed manifest lists onion; v3.99 retired it on
+        # purpose, so an updated host that no longer has it still adopts.
+        manifest_text = (
+            "components (live):\n"
+            "    hf-timestd       aaaaaaa\n"
+            "    onion            124c28c\n"
+            + _filler_rows(MIN_COMPONENT_ROWS - 1)
+        )
+        live = {'hf-timestd': 'aaaaaaa', **_filler_live(MIN_COMPONENT_ROWS - 1)}
+        plan = plan_adopt(manifest_text, live)
+        self.assertTrue(plan.ok, plan.refusals)
+        self.assertTrue(any('onion' in m and 'retired' in m
+                            for m in plan.matches))
+
     def test_extra_live_component_refuses(self):
         manifest_text = (
             "components (live):\n"

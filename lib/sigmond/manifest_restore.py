@@ -47,6 +47,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Callable
 
+from sigmond.doctor import RETIRED_CHECKOUTS
 from sigmond.doctor import _parse_manifest_components, _sha_equal
 
 
@@ -138,7 +139,7 @@ def plan_restore(manifest_text: str, live_components: dict,
     ``[components] locally_managed``).  Each gets action ``'local'``
     whatever its SHA, and never a refusal: restore leaves it as it stands.
     """
-    manifest = _parse_manifest_components(manifest_text)
+    manifest = _parse_manifest_components(manifest_text, include_retired=True)
     if manifest is None:
         return RestorePlan(
             ok=False,
@@ -152,6 +153,11 @@ def plan_restore(manifest_text: str, live_components: dict,
         live_sha = live_components.get(name)
         if name in local:
             actions.append((name, 'local', live_sha, manifest_sha))
+        elif live_sha is None and name in RETIRED_CHECKOUTS:
+            # A newer release retired it and never moves it, so its
+            # checkout still sits at the old commit (hidden from the
+            # live list).  Left as it stands; shown, never silent.
+            actions.append((name, 'retired', None, manifest_sha))
         elif live_sha is None:
             refusals.append(
                 f'{name}: in the manifest but no checkout to restore')

@@ -7642,6 +7642,9 @@ def cmd_manifest_restore(args) -> int:
     for n, a, f, t in plan.actions:
         if a == 'local':
             _info(local.note(n, f))
+        elif a == 'retired':
+            _info(f'{n}: retired by the newer release, never moved by it; '
+                  f'its checkout is left as it stands ({t})')
     for n, f, t in checkout_actions:
         print(f'  → {n}: checkout {f} -> {t}')
     for s in plan.strays:
@@ -7783,7 +7786,7 @@ def cmd_manifest_restore(args) -> int:
     reverify = plan_restore(manifest_text, live_after, lambda *a: False,
                             local=local)
     non_keep = [(n, a, f, t) for n, a, f, t in reverify.actions
-                if a not in ('keep', 'local')]
+                if a not in ('keep', 'local', 'retired')]
     if reverify.ok and not non_keep:
         print(f'admin manifest restore: restored to manifest — '
               f'{len(moved)} component(s) moved, re-plan verifies '
