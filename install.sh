@@ -1318,13 +1318,18 @@ $SUDO systemctl enable --now --no-reload sigmond-guest-irq-affinity.service 2>/d
 # owner of GPSDO/gpsd/chrony/hf-timestd recovery, replacing the hf-timestd watchdogs.
 # Service is ConditionFileIsExecutable=/usr/sbin/gpsd, so harmless where no local GPS.
 $SUDO systemctl enable --now --no-reload sigmond-timing-reconcile.timer 2>/dev/null || true
-# station-web snapshots: the 5-minute writer, the refresh-request watcher, and
-# the daily upstream fetch that keeps "behind main" honest.  All read-only
-# toward the station, so safe on greenfield; on a host without station-web
-# the files simply go unread.
+# station-web snapshots: the static writer (boot, then every 6 h), the
+# refresh-request watcher (a page being viewed), and the daily upstream fetch
+# that keeps "behind main" honest.  All read-only toward the station, so safe
+# on greenfield; on a host without station-web the files simply go unread.
 $SUDO systemctl enable --now --no-reload sigmond-snapshot.timer 2>/dev/null || true
 $SUDO systemctl enable --now --no-reload sigmond-snapshot-request.path 2>/dev/null || true
 $SUDO systemctl enable --now --no-reload sigmond-component-fetch.timer 2>/dev/null || true
+# This install may have changed the catalog, the docs or the CLI: write the
+# static snapshots now rather than at the next 6 h tick.  --no-block: the
+# install does not wait on it.
+$SUDO systemctl restart sigmond-snapshot.timer 2>/dev/null || true   # picks up a changed schedule
+$SUDO systemctl start --no-block sigmond-snapshot.service 2>/dev/null || true
 ok "sigmond-storage-trim-all.timer enabled + started (15-min cadence)"
 # The storage capacity ledger (docs/superpowers/specs/2026-11-04-storage-capacity-design.md):
 # a 2-minute pass that alarms on filling stores, asks clients to trim, and

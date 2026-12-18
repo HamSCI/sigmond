@@ -1,20 +1,34 @@
 """Snapshots of smd's read-only JSON, for station-web to read.
 
 station-web runs unprivileged and runs no subprocess, so it cannot ask smd
-anything itself.  Instead a root timer (sigmond-snapshot.timer, every
-5 minutes) runs `smd admin snapshot write`, which runs each command in
-SNAPSHOT_COMMANDS and writes its output, wrapped in an envelope, to
-/run/sigmond/snapshot/<name>.json.  The envelope records the command, when
-it ran, its exit code, and either the parsed JSON or why there is none, so
-a reader can tell a failed or missing snapshot from a passing one.
+anything itself.  Instead `smd admin snapshot write`, run as root, runs
+commands from SNAPSHOT_COMMANDS and writes each output, wrapped in an
+envelope, to /run/sigmond/snapshot/<name>.json.  The envelope records the
+command, when it ran, its exit code, and either the parsed JSON or why
+there is none, so a reader can tell a failed or missing snapshot from a
+passing one.
+
+The work happens when someone looks, and not otherwise:
+
+* STATIC_NAMES change only when the install does.  sigmond-snapshot.timer
+  writes them 2 minutes after it starts (at boot) and every 6 hours after
+  that, and install.sh writes them at the end of every install or update.
+  Those runs write the viewer list too (TIMER_NAMES): station-web's viewer
+  proxy needs ka9q-web's port before anyone opens a status page.
+* DEMAND_NAMES describe the station as it runs.  station-web drops a
+  `page` request while someone views a page and its snapshots are over
+  90 s old; sigmond-snapshot-request.path then runs
+  `smd admin snapshot write --request`, which writes them all, check
+  first.  "Check now" drops `check-now`, which writes the check alone.
+  Requests are answered at most once per 30 s.
+
+Until 2026-12-18 a timer wrote all eleven every 5 minutes whether anyone
+looked or not: about 37 s of CPU a run on AC0G-SIGMA, most of it each
+client's `inventory` and `validate` run by `smd admin validate`.  Those
+runs now carry SIGMOND_CLIENT_CACHE=1 (see sigmond.clients.cli).
 
 The files are 0640 root:sigmond-status; station-web's user joins that
-group.  station-web asks for a fresh check snapshot by dropping an empty
-file into /run/sigmond/snapshot-request/; sigmond-snapshot-request.path
-then runs `smd admin snapshot write --request`, which answers at most once
-per 30 s.
-
-SNAPSHOT_COMMANDS names every command station-web relies on.
+group.  SNAPSHOT_COMMANDS names every command station-web relies on.
 tests/test_snapshot.py checks each one against the live smd parser, so a
 renamed verb fails CI here instead of going quietly empty on the web page.
 """
@@ -53,6 +67,20 @@ SNAPSHOT_COMMANDS: Dict[str, List[str]] = {
     # alarms.  Reads the status file the tick wrote; runs no measurement.
     "storage": ["storage", "status", "--json"],
 }
+
+#: Written at boot, after install or update, and every 6 h.
+STATIC_NAMES = ("catalog", "docs", "cli-reference")
+#: Written when station-web's page asks; check first, so "Check now" and
+#: the verdict land soonest.
+DEMAND_NAMES = tuple(n for n in SNAPSHOT_COMMANDS if n not in STATIC_NAMES)
+#: What `--static` (the timer and install.sh) writes: the static items, and
+#: the viewer list, which station-web's viewer proxy reads for ka9q-web's
+#: port whether or not anyone has opened a status page.
+TIMER_NAMES = STATIC_NAMES + ("viewers",)
+#: Request file names station-web drops.  Any other entry counts as a
+#: check-now request.
+PAGE_REQUEST = "page"
+CHECK_REQUEST = "check-now"
 
 OUT_DIR = Path("/run/sigmond/snapshot")
 REQUEST_DIR = Path("/run/sigmond/snapshot-request")
@@ -111,6 +139,15 @@ def _iso_utc(t: float) -> str:
         t, datetime.timezone.utc).isoformat(timespec="seconds")
 
 
+def _snapshot_env() -> Dict[str, str]:
+    """The environment for each smd run: client answers may come from the
+    cache, and clients start one math thread each."""
+    from sigmond.clients.cli import client_env
+    env = client_env()
+    env["SIGMOND_CLIENT_CACHE"] = "1"
+    return env
+
+
 def _run_one(name: str, args: List[str], run: Callable, now: Callable,
              smd: str) -> dict:
     envelope = {"name": name, "command": "smd " + " ".join(args),
@@ -121,7 +158,7 @@ def _run_one(name: str, args: List[str], run: Callable, now: Callable,
         # snapshot; json.loads below judges what it got.
         proc = run([smd, *args], stdin=subprocess.DEVNULL,
                    capture_output=True, text=True, errors="replace",
-                   timeout=TIMEOUT_S)
+                   timeout=TIMEOUT_S, env=_snapshot_env())
     except subprocess.TimeoutExpired:
         envelope["error"] = "timed out"
         return envelope
@@ -177,8 +214,8 @@ def write_snapshots(names: Iterable[str], out_dir: Path,
     return written
 
 
-def _consume_requests(req_dir: Path) -> int:
-    """Remove every entry in `req_dir` and return how many there were.
+def _consume_requests(req_dir: Path) -> List[str]:
+    """Remove every entry in `req_dir` and return their names.
 
     Every entry counts as a request and every entry goes, whatever its
     kind: sigmond-snapshot-request.path's PathExistsGlob matches
@@ -189,7 +226,7 @@ def _consume_requests(req_dir: Path) -> int:
     try:
         entries = list(Path(req_dir).iterdir())
     except FileNotFoundError:
-        return 0
+        return []
     for entry in entries:
         if entry.is_dir() and not entry.is_symlink():
             shutil.rmtree(entry, ignore_errors=True)
@@ -198,7 +235,7 @@ def _consume_requests(req_dir: Path) -> int:
             entry.unlink()
         except FileNotFoundError:
             pass
-    return len(entries)
+    return [e.name for e in entries]
 
 
 def take_requests(req_dir: Path, last_run: float, now: float,
@@ -206,7 +243,7 @@ def take_requests(req_dir: Path, last_run: float, now: float,
     """Remove every request in `req_dir`; return whether a refresh may run
     now: at least one request waited, and the last requested refresh ran
     `min_interval_s` or more ago."""
-    asked = _consume_requests(req_dir) > 0
+    asked = len(_consume_requests(req_dir)) > 0
     return asked and now - last_run >= min_interval_s
 
 
@@ -222,9 +259,11 @@ def write_requested(req_dir: Path, out_dir: Path,
                     now: Optional[Callable] = None,
                     sleep: Optional[Callable] = None,
                     smd: str = SMD,
-                    min_interval_s: float = MIN_REQUEST_INTERVAL_S
+                    min_interval_s: float = MIN_REQUEST_INTERVAL_S,
+                    names_out: Optional[List[str]] = None,
                     ) -> Optional[Dict[str, dict]]:
-    """Answer station-web's refresh requests with one check snapshot.
+    """Answer station-web's refresh requests: the DEMAND_NAMES when a
+    `page` request waited, else the check snapshot alone.
 
     It consumes every waiting request first, so a burst collapses into one
     refresh.  No request is ever dropped: when the last requested refresh
@@ -234,13 +273,18 @@ def write_requested(req_dir: Path, out_dir: Path,
     request lives in `<out_dir>/.last-request`.
 
     Returns None when no request waited, else write_snapshots' result
-    (empty if the check snapshot could not be written).
+    (missing any snapshot that could not be written).  The names it set
+    out to write go into `names_out` when given.
     """
     now = now or time.time
     sleep = sleep or time.sleep
     out_dir = Path(out_dir)
-    if _consume_requests(req_dir) == 0:
+    asked = _consume_requests(req_dir)
+    if not asked:
         return None
+    names = list(DEMAND_NAMES) if PAGE_REQUEST in asked else ["check"]
+    if names_out is not None:
+        names_out.extend(names)
     last = _last_request(out_dir)
     # Clamped: a stamp from the future (the clock stepped back) must not
     # make this oneshot sleep for hours while "Check now" waits.
@@ -248,7 +292,7 @@ def write_requested(req_dir: Path, out_dir: Path,
     if wait > 0:
         sleep(wait)
     try:
-        return write_snapshots(["check"], out_dir, run=run, now=now, smd=smd)
+        return write_snapshots(names, out_dir, run=run, now=now, smd=smd)
     finally:
         # Recorded after the run, at the clock's time, so a future stamp
         # heals itself; in `finally`, so a run that fails still holds the
@@ -269,18 +313,23 @@ def _print_written(names: List[str], written: Dict[str, dict]) -> int:
     return 0 if all(n in written for n in names) else 1
 
 
-def cmd_write(only: Optional[str] = None, request: bool = False) -> int:
-    """`smd admin snapshot write [--only NAME | --request]`.
+def cmd_write(only: Optional[str] = None, request: bool = False,
+              static: bool = False) -> int:
+    """`smd admin snapshot write [--only NAME | --request | --static]`.
 
     Exits 0 once every envelope is written, whatever the commands
     returned (each envelope records its own command's failure), and 1
     when any snapshot file could not be written.
     """
     if request:
-        written = write_requested(REQUEST_DIR, OUT_DIR)
+        names: List[str] = []
+        written = write_requested(REQUEST_DIR, OUT_DIR, names_out=names)
         if written is None:
             print("no refresh: no request waiting")
             return 0
-        return _print_written(["check"], written)
-    names = [only] if only else list(SNAPSHOT_COMMANDS)
+        return _print_written(names, written)
+    if static:
+        names = list(TIMER_NAMES)
+    else:
+        names = [only] if only else list(SNAPSHOT_COMMANDS)
     return _print_written(names, write_snapshots(names, OUT_DIR))

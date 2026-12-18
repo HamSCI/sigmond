@@ -1,10 +1,12 @@
 # /etc/systemd/system/sigmond-snapshot-request.service
 [Unit]
-Description=Refresh the check snapshot on station-web's request
+Description=Refresh station-web's snapshots on its request
 Documentation=https://github.com/HamSCI/sigmond
 # Started by sigmond-snapshot-request.path.  `--request` consumes every
-# waiting request, then refreshes once; inside 30 s of the last requested
-# refresh it waits out the rest of the 30 s first, so no request is dropped.
+# waiting request, then refreshes once: the station-state snapshots for a
+# `page` request (someone is viewing a page), the check alone for
+# `check-now`.  Inside 30 s of the last answer it waits out the rest of the
+# 30 s first, so no request is dropped.
 
 [Service]
 Type=oneshot
@@ -12,6 +14,9 @@ User=root
 Group=root
 Nice=19
 IOWeight=10
+# The recorders come first (see sigmond-snapshot.service).
+CPUWeight=idle
+Environment=SIGMOND_CLIENT_CACHE=1 OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 NUMEXPR_NUM_THREADS=1
 ExecStart=/usr/local/bin/smd admin snapshot write --request
 
 StandardOutput=journal

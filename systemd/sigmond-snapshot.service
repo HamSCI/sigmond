@@ -1,6 +1,6 @@
 # /etc/systemd/system/sigmond-snapshot.service
 [Unit]
-Description=Write smd's read-only JSON snapshots for station-web
+Description=Write station-web's static snapshots and viewer list
 Documentation=https://github.com/HamSCI/sigmond
 # station-web runs unprivileged and runs no subprocess; it reads the files
 # this writes to /run/sigmond/snapshot/ (0640 root:sigmond-status).  See
@@ -16,7 +16,10 @@ IOWeight=10
 # The recorders come first: this job runs on CPU nobody else wants.  On AC0G-B4
 # equal shares cost the HFDL recorder packets (2026-12-15).
 CPUWeight=idle
-ExecStart=/usr/local/bin/smd admin snapshot write
+# Client answers may come from sigmond's cache (sigmond.clients.cli), and
+# numpy in each client starts one math thread, not one per core.
+Environment=SIGMOND_CLIENT_CACHE=1 OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 NUMEXPR_NUM_THREADS=1
+ExecStart=/usr/local/bin/smd admin snapshot write --static
 
 StandardOutput=journal
 StandardError=journal
