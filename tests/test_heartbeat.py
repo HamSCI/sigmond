@@ -1778,19 +1778,94 @@ def test_unconfirmed_list_caps_at_three_then_plus_n_more():
             in block["reason"])
 
 
-def test_arrival_never_overrides_invalid_or_retrying():
-    inv = _uploads_block(
+def test_arrival_never_touches_invalid_or_retrying():
+    """Arrival text rides VALID only; worse blocks stay byte-identical."""
+    def both(pipe):
+        old = {k: v for k, v in pipe.items() if k != "arrival"}
+        new, old = _uploads_block(pipe), _uploads_block(old)
+        assert "arrival" not in new["data"]
+        # the pipelines list echoes its input; every other field is identical
+        new["data"] = {k: v for k, v in new["data"].items() if k != "pipelines"}
+        old["data"] = {k: v for k, v in old["data"].items() if k != "pipelines"}
+        return new, old
+    new, old = both(
         {"name": "heartbeat", "dead_letter_recent_count": 2,
          "dead_letter_count": 2, "arrival": _listing("D1", ["D2"])})
-    assert inv["verdict"] == "INVALID"
-    assert inv["reason"].startswith("dead letters in heartbeat(2)")
-    assert "arrival lost after handoff: heartbeat D2" in inv["reason"]
-    retry = _uploads_block(
+    assert new == old
+    assert new["verdict"] == "INVALID"
+    assert new["reason"] == "dead letters in heartbeat(2)"
+    new, old = both(
         {"name": "p", "deliverable_count": 9, "dead_letter_count": 0,
-         "arrival": _listing("D1")})
-    assert retry["verdict"] == "INCONCLUSIVE"
-    assert retry["reason"] == (
-        "9 deliverables retrying (p); arrival confirmed through D1 (p)")
+         "arrival": _listing("D1", ["D2"])})
+    assert new == old
+    assert new["reason"] == "9 deliverables retrying (p)"
+
+
+def _policy_block(mode, arrival):
+    env = assemble(NOW, CONFIG, rich_readers(uploads=lambda: {
+        "readable": True, "cursors": [],
+        "policy": {"enabled": False, "mode": mode, "reason": "test"},
+        "pipelines": [{"name": "p", "arrival": arrival}]}))
+    return env["blocks"]["uploads"]
+
+
+def test_discard_mode_carries_no_arrival():
+    block = _policy_block("discard", _listing("D1", ["D2"]))
+    assert block["verdict"] == "VALID"
+    assert "arrival" not in block["reason"]
+    assert "arrival" not in block["data"]
+
+
+def test_disabled_policy_carries_no_arrival():
+    block = _policy_block("off", _listing("D1", ["D2"]))
+    assert block["verdict"] == "VALID"
+    assert "arrival" not in block["reason"]
+    assert "arrival" not in block["data"]
+
+
+def test_lost_arrival_leads_and_keeps_old_history_note():
+    block = _uploads_block(
+        {"name": "h", "dead_letter_count": 5, "dead_letter_recent_count": 0,
+         "dead_letter_newest": "2026-10-01T00:00:00+00:00"},
+        {"name": "g", "arrival": _listing("D1", ["D2"])})
+    assert block["verdict"] == "INCONCLUSIVE"
+    assert block["reason"].startswith(
+        "arrival lost after handoff: g D2; 5 old dead letters in h")
+    assert "no backlog" not in block["reason"]
+
+
+def test_lost_arrival_without_history_never_says_no_backlog():
+    block = _uploads_block({"name": "g", "arrival": _listing(None, ["D2"])})
+    assert block["reason"] == "arrival lost after handoff: g D2"
+
+
+def test_unconfirmed_cap_boundary():
+    three = _uploads_block({"name": "g", "arrival": _listing(None, list("abc"))})
+    assert three["reason"] == "arrival lost after handoff: g a, b, c"
+    four = _uploads_block({"name": "g", "arrival": _listing(None, list("abcd"))})
+    assert four["reason"] == "arrival lost after handoff: g a, b, c, +1 more"
+
+
+def test_none_and_listing_pipelines_mix():
+    block = _uploads_block(
+        {"name": "w", "arrival": {"kind": "none"}},
+        {"name": "g", "arrival": _listing("D1")})
+    assert block["verdict"] == "VALID"
+    assert block["reason"] == (
+        "no backlog, no dead letters; arrival confirmed through D1 (g); "
+        "arrival not checkable: w")
+
+
+def test_malformed_arrival_never_raises():
+    for bad in ({"kind": "listing", "confirmed_through": None, "unconfirmed": 5},
+                {"kind": "listing", "confirmed_through": None,
+                 "unconfirmed": "abc"},
+                {"kind": "listing", "confirmed_through": 7,
+                 "unconfirmed": [1, None]},
+                "garbage", 42, ["x"], {"kind": "bogus"}, {}):
+        block = _uploads_block({"name": "g", "arrival": bad})
+        assert block["verdict"] == "VALID", bad
+        assert block["reason"] == "no backlog, no dead letters", bad
 
 
 def test_older_hs_uploader_without_arrival_unchanged():

@@ -883,43 +883,6 @@ def _map_uploads(raw) -> dict:
     orphans = _as_int(raw.get("orphaned_dead_letters"))
     if orphans is not None:
         data["orphaned_dead_letters"] = orphans
-    # Arrival at the repository.  Each pipeline MAY carry hs-uploader's
-    # `arrival`; an older hs-uploader sends none, and then nothing changes.
-    arrivals = {str(p.get("name")): p["arrival"] for p in pipelines
-                if isinstance(p.get("arrival"), dict)}
-    if arrivals:
-        data["arrival"] = arrivals
-    lost, confirmed, unchecked = [], [], []
-    for name, arr in arrivals.items():
-        if arr.get("kind") == "none":
-            unchecked.append(name)
-        elif arr.get("kind") == "listing":
-            miss = [str(d) for d in arr.get("unconfirmed") or []]
-            if miss:
-                shown = ", ".join(miss[:3])
-                if len(miss) > 3:
-                    shown += f", +{len(miss) - 3} more"
-                lost.append(f"{name} {shown}")
-            if arr.get("confirmed_through"):
-                confirmed.append(
-                    f"arrival confirmed through {arr['confirmed_through']}"
-                    f" ({name})")
-    arrival_parts = []
-    if lost:
-        arrival_parts.append("arrival lost after handoff: " + "; ".join(lost))
-    arrival_parts += confirmed
-    if unchecked:
-        arrival_parts.append("arrival not checkable: " + ", ".join(unchecked))
-
-    def _done(verdict, reason, payload=None):
-        # Arrival adds its text to whichever block results.  Lost arrival
-        # lowers a VALID verdict to INCONCLUSIVE; it never lifts a worse one.
-        if arrival_parts:
-            reason = "; ".join([reason] + arrival_parts)
-        if lost and verdict == "VALID":
-            verdict = "INCONCLUSIVE"
-        return _block(verdict, reason, payload)
-
     # sigmond#53: the site's outbound-uploads policy rides beside the
     # backlog (default_readers merges it in).  Policy never hides a real
     # backlog — it rewords the idle case and annotates the others.
@@ -940,7 +903,7 @@ def _map_uploads(raw) -> dict:
     dead = [p for p in pipelines if _recent(p) or 0]
     if dead:
         named = ", ".join(f"{p.get('name')}({_recent(p)})" for p in dead)
-        return _done("INVALID", _policy_suffix(
+        return _block("INVALID", _policy_suffix(
             f"dead letters in {named}", disabled), data)
     old = [p for p in pipelines if _as_int(p.get("dead_letter_count")) or 0]
     history = "; ".join(
@@ -952,26 +915,72 @@ def _map_uploads(raw) -> dict:
     if retrying:
         total = sum(_as_int(p.get("deliverable_count")) or 0 for p in retrying)
         named = ", ".join(str(p.get("name")) for p in retrying)
-        return _done("INCONCLUSIVE", _policy_suffix(
+        return _block("INCONCLUSIVE", _policy_suffix(
             f"{total} deliverables retrying ({named})", disabled), data)
     # No pipeline holds a recent dead letter or a retry.  `pipelines` may
     # still list idle ones: hs-uploader now lists every pipeline the daemon
     # knew at its last start (pipeline_state), with zero counts.
     if disabled and policy.get("mode") == "discard":
         why = str(policy.get("reason") or "").strip()
-        return _done("VALID",
+        return _block("VALID",
                       f"discard mode ({why}) — data acked locally, nothing shipped"
                       if why else "discard mode — data acked locally, nothing shipped",
                       data)
     if disabled:
         why = str(policy.get("reason") or "").strip()
-        return _done("VALID",
+        return _block("VALID",
                       f"uploads disabled by policy ({why}) — heartbeat only"
                       if why else "uploads disabled by policy — heartbeat only",
                       data)
-    if history:
-        return _done("VALID", f"no backlog; {history}", data)
-    return _done("VALID", "no backlog, no dead letters", data)
+    # Arrival counts only here: a station that ships nothing (above), or
+    # one with a recent dead letter or a retry, keeps its old text.
+    arrivals, lost, parts = _arrival_view(pipelines)
+    base = f"no backlog; {history}" if history else "no backlog, no dead letters"
+    if arrivals:
+        data["arrival"] = arrivals
+    if lost:
+        reason = "; ".join(
+            ["arrival lost after handoff: " + "; ".join(lost)]
+            + ([history] if history else []) + parts)
+        return _block("INCONCLUSIVE", reason, data)
+    return _block("VALID", "; ".join([base] + parts), data)
+
+
+def _arrival_view(pipelines):
+    """(arrivals, lost, texts) from the pipelines' optional `arrival`.
+
+    Malformed input counts as absent; this never raises."""
+    try:
+        arrivals, lost, confirmed, unchecked = {}, [], [], []
+        for p in pipelines:
+            arr = p.get("arrival") if isinstance(p, dict) else None
+            if not isinstance(arr, dict):
+                continue
+            name = str(p.get("name"))
+            kind = arr.get("kind")
+            if kind == "none":
+                arrivals[name] = arr
+                unchecked.append(name)
+            elif kind == "listing":
+                arrivals[name] = arr
+                un = arr.get("unconfirmed")
+                miss = ([d for d in un if isinstance(d, str)]
+                        if isinstance(un, (list, tuple)) else [])
+                if miss:
+                    shown = ", ".join(miss[:3])
+                    if len(miss) > 3:
+                        shown += f", +{len(miss) - 3} more"
+                    lost.append(f"{name} {shown}")
+                through = arr.get("confirmed_through")
+                if isinstance(through, str) and through:
+                    confirmed.append(
+                        f"arrival confirmed through {through} ({name})")
+        texts = list(confirmed)
+        if unchecked:
+            texts.append("arrival not checkable: " + ", ".join(unchecked))
+        return arrivals, lost, texts
+    except Exception:
+        return {}, [], []
 
 
 def _policy_suffix(reason: str, disabled: bool) -> str:

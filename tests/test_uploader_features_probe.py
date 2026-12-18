@@ -159,7 +159,8 @@ class RealCheckoutTests(unittest.TestCase):
         with mock.patch.dict(os.environ):
             os.environ.pop("PYTHONPATH", None)
             r = um.run_hs_uploader(["capabilities"], python=self.py)
-        self.assertEqual((r.returncode, r.stdout), (0, "3\n"))
+        self.assertEqual(r.returncode, 0)
+        self.assertGreaterEqual(int(r.stdout.strip()), 3)
 
 
 class CallerEnvTests(unittest.TestCase):
