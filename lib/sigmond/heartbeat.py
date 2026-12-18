@@ -934,15 +934,15 @@ def _map_uploads(raw) -> dict:
                       data)
     # Arrival counts only here: a station that ships nothing (above), or
     # one with a recent dead letter or a retry, keeps its old text.
+    # A loss after handoff is information, not a verdict (ruling R11): once
+    # a day arrived, it belongs to the repository.
     arrivals, lost, parts = _arrival_view(pipelines)
     base = f"no backlog; {history}" if history else "no backlog, no dead letters"
     if arrivals:
         data["arrival"] = arrivals
     if lost:
-        reason = "; ".join(
-            ["arrival lost after handoff: " + "; ".join(lost)]
-            + ([history] if history else []) + parts)
-        return _block("INCONCLUSIVE", reason, data)
+        parts = parts + ["arrival lost after handoff (repository side): "
+                         + "; ".join(lost)]
     return _block("VALID", "; ".join([base] + parts), data)
 
 

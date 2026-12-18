@@ -1760,22 +1760,28 @@ def test_uploads_names_not_checkable():
     assert block["data"]["arrival"]["wspr-wsprdaemon"] == {"kind": "none"}
 
 
-def test_unconfirmed_dataset_is_inconclusive_with_name():
+LOST = "arrival lost after handoff (repository side): "
+
+
+def test_unconfirmed_dataset_is_valid_with_a_note():
+    # Ruling R11: after handoff the day belongs to PSWS.  A loss there is
+    # information, not a station fault.
     block = _uploads_block(
         {"name": "grape-psws", "deliverable_count": 0, "dead_letter_count": 0,
          "arrival": _listing("OBS2026-12-16T00-00", ["OBS2026-12-17T00-00"])})
-    assert block["verdict"] == "INCONCLUSIVE"
-    assert ("arrival lost after handoff: grape-psws OBS2026-12-17T00-00"
-            in block["reason"])
+    assert block["verdict"] == "VALID"
+    assert block["reason"] == (
+        "no backlog, no dead letters; "
+        "arrival confirmed through OBS2026-12-16T00-00 (grape-psws); "
+        + LOST + "grape-psws OBS2026-12-17T00-00")
 
 
 def test_unconfirmed_list_caps_at_three_then_plus_n_more():
     block = _uploads_block(
         {"name": "grape-psws",
          "arrival": _listing(None, ["d1", "d2", "d3", "d4", "d5"])})
-    assert block["verdict"] == "INCONCLUSIVE"
-    assert ("arrival lost after handoff: grape-psws d1, d2, d3, +2 more"
-            in block["reason"])
+    assert block["verdict"] == "VALID"
+    assert block["reason"].endswith(LOST + "grape-psws d1, d2, d3, +2 more")
 
 
 def test_arrival_never_touches_invalid_or_retrying():
@@ -1823,27 +1829,36 @@ def test_disabled_policy_carries_no_arrival():
     assert "arrival" not in block["data"]
 
 
-def test_lost_arrival_leads_and_keeps_old_history_note():
+def test_lost_arrival_keeps_old_history_note_and_comes_last():
     block = _uploads_block(
         {"name": "h", "dead_letter_count": 5, "dead_letter_recent_count": 0,
          "dead_letter_newest": "2026-10-01T00:00:00+00:00"},
         {"name": "g", "arrival": _listing("D1", ["D2"])})
-    assert block["verdict"] == "INCONCLUSIVE"
-    assert block["reason"].startswith(
-        "arrival lost after handoff: g D2; 5 old dead letters in h")
-    assert "no backlog" not in block["reason"]
+    assert block["verdict"] == "VALID"
+    assert block["reason"] == (
+        "no backlog; 5 old dead letters in h, newest 2026-10-01; "
+        "arrival confirmed through D1 (g); " + LOST + "g D2")
 
 
-def test_lost_arrival_without_history_never_says_no_backlog():
+def test_lost_arrival_alone_is_valid():
     block = _uploads_block({"name": "g", "arrival": _listing(None, ["D2"])})
-    assert block["reason"] == "arrival lost after handoff: g D2"
+    assert block["verdict"] == "VALID"
+    assert block["reason"] == "no backlog, no dead letters; " + LOST + "g D2"
 
 
 def test_unconfirmed_cap_boundary():
     three = _uploads_block({"name": "g", "arrival": _listing(None, list("abc"))})
-    assert three["reason"] == "arrival lost after handoff: g a, b, c"
+    assert three["reason"].endswith(LOST + "g a, b, c")
     four = _uploads_block({"name": "g", "arrival": _listing(None, list("abcd"))})
-    assert four["reason"] == "arrival lost after handoff: g a, b, c, +1 more"
+    assert four["reason"].endswith(LOST + "g a, b, c, +1 more")
+
+
+def test_lost_arrival_in_two_pipelines():
+    block = _uploads_block(
+        {"name": "g", "arrival": _listing(None, ["D2"])},
+        {"name": "m", "arrival": _listing(None, ["Z1"])})
+    assert block["verdict"] == "VALID"
+    assert block["reason"].endswith(LOST + "g D2; m Z1")
 
 
 def test_none_and_listing_pipelines_mix():
