@@ -1889,3 +1889,91 @@ def test_older_hs_uploader_without_arrival_unchanged():
     assert block["verdict"] == "VALID"
     assert block["reason"] == "no backlog, no dead letters"
     assert "arrival" not in block["data"]
+
+
+# kind "receipt": a wsprdaemon pipeline checked against gateway receipts.
+# Missing or corrupt at the gateway is our side of the boundary, so its
+# unconfirmed tarballs read as a failed handoff, not a repository loss.
+
+def _receipt(through, unconfirmed=(), count=None):
+    arr = {"kind": "receipt", "confirmed_through": through,
+           "unconfirmed": list(unconfirmed)}
+    if count is not None:
+        arr["unconfirmed_count"] = count
+    return arr
+
+
+HANDOFF = "handoff to the gateway failed: "
+
+
+def test_receipt_names_arrival_confirmed():
+    block = _uploads_block(
+        {"name": "wspr-wd", "deliverable_count": 0, "dead_letter_count": 0,
+         "arrival": _receipt("AC0G_B1_261217_1200.tbz")})
+    assert block["verdict"] == "VALID"
+    assert block["reason"] == (
+        "no backlog, no dead letters; "
+        "arrival confirmed through AC0G_B1_261217_1200.tbz (wspr-wd)")
+    assert block["data"]["arrival"] == {
+        "wspr-wd": _receipt("AC0G_B1_261217_1200.tbz")}
+
+
+def test_receipt_unconfirmed_reads_handoff_failed():
+    block = _uploads_block(
+        {"name": "wspr-wd",
+         "arrival": _receipt("T1.tbz", ["T2.tbz", "T3.tbz"])})
+    assert block["verdict"] == "VALID"
+    assert block["reason"] == (
+        "no backlog, no dead letters; arrival confirmed through T1.tbz "
+        "(wspr-wd); " + HANDOFF + "wspr-wd T2.tbz, T3.tbz")
+    assert LOST not in block["reason"]
+
+
+def test_receipt_plus_n_more_uses_unconfirmed_count():
+    block = _uploads_block(
+        {"name": "w", "arrival": _receipt(None, ["a", "b", "c", "d"], 57)})
+    assert block["reason"].endswith(HANDOFF + "w a, b, c, +54 more")
+
+
+def test_listing_plus_n_more_uses_unconfirmed_count():
+    arr = dict(_listing(None, ["d1", "d2", "d3", "d4"]), unconfirmed_count=30)
+    block = _uploads_block({"name": "g", "arrival": arr})
+    assert block["reason"].endswith(LOST + "g d1, d2, d3, +27 more")
+
+
+def test_bad_unconfirmed_count_falls_back_to_list_length():
+    for bad in ("57", None, -1, 2, True, 3.5):
+        arr = _receipt(None, ["a", "b", "c", "d"])
+        arr["unconfirmed_count"] = bad
+        block = _uploads_block({"name": "w", "arrival": arr})
+        assert block["reason"].endswith(HANDOFF + "w a, b, c, +1 more"), bad
+
+
+def test_listing_and_receipt_losses_both_shown_in_order():
+    block = _uploads_block(
+        {"name": "g", "arrival": _listing(None, ["D2"])},
+        {"name": "w", "arrival": _receipt(None, ["T2.tbz"])},
+        {"name": "n", "arrival": {"kind": "none"}})
+    assert block["verdict"] == "VALID"
+    assert block["reason"] == (
+        "no backlog, no dead letters; arrival not checkable: n; "
+        + LOST + "g D2; " + HANDOFF + "w T2.tbz")
+
+
+def test_receipt_never_touches_invalid_or_retrying():
+    block = _uploads_block(
+        {"name": "w", "deliverable_count": 9, "dead_letter_count": 0,
+         "arrival": _receipt("T1", ["T2"])})
+    assert block["reason"] == "9 deliverables retrying (w)"
+    assert "arrival" not in block["data"]
+
+
+def test_malformed_receipt_never_raises():
+    for bad in ({"kind": "receipt", "confirmed_through": None, "unconfirmed": 5},
+                {"kind": "receipt", "confirmed_through": None,
+                 "unconfirmed": "abc", "unconfirmed_count": "x"},
+                {"kind": "receipt", "confirmed_through": 7,
+                 "unconfirmed": [1, None], "unconfirmed_count": 99}):
+        block = _uploads_block({"name": "w", "arrival": bad})
+        assert block["verdict"] == "VALID", bad
+        assert block["reason"] == "no backlog, no dead letters", bad

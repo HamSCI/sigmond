@@ -936,22 +936,46 @@ def _map_uploads(raw) -> dict:
     # one with a recent dead letter or a retry, keeps its old text.
     # A loss after handoff is information, not a verdict (ruling R11): once
     # a day arrived, it belongs to the repository.
-    arrivals, lost, parts = _arrival_view(pipelines)
+    arrivals, lost, failed, parts = _arrival_view(pipelines)
     base = f"no backlog; {history}" if history else "no backlog, no dead letters"
     if arrivals:
         data["arrival"] = arrivals
     if lost:
         parts = parts + ["arrival lost after handoff (repository side): "
                          + "; ".join(lost)]
+    # kind "receipt": missing or corrupt at the gateway is our side of the
+    # boundary, so it reads as a failed handoff, not a repository loss.
+    if failed:
+        parts = parts + ["handoff to the gateway failed: " + "; ".join(failed)]
     return _block("VALID", "; ".join([base] + parts), data)
 
 
-def _arrival_view(pipelines):
-    """(arrivals, lost, texts) from the pipelines' optional `arrival`.
+def _unconfirmed_text(name, arr):
+    """"<name> a, b, c, +N more", or None when nothing is unconfirmed.
+    N counts from ``unconfirmed_count`` when it is a sane int."""
+    un = arr.get("unconfirmed")
+    miss = ([d for d in un if isinstance(d, str)]
+            if isinstance(un, (list, tuple)) else [])
+    if not miss:
+        return None
+    total = arr.get("unconfirmed_count")
+    if (not isinstance(total, int) or isinstance(total, bool)
+            or total < len(miss)):
+        total = len(miss)
+    shown = ", ".join(miss[:3])
+    if total > 3:
+        shown += f", +{total - 3} more"
+    return f"{name} {shown}"
 
-    Malformed input counts as absent; this never raises."""
+
+def _arrival_view(pipelines):
+    """(arrivals, lost, failed, texts) from the pipelines' optional `arrival`.
+
+    ``lost`` comes from kind "listing" (lost after handoff, repository
+    side); ``failed`` from kind "receipt" (the handoff to the gateway
+    failed).  Malformed input counts as absent; this never raises."""
     try:
-        arrivals, lost, confirmed, unchecked = {}, [], [], []
+        arrivals, lost, failed, confirmed, unchecked = {}, [], [], [], []
         for p in pipelines:
             arr = p.get("arrival") if isinstance(p, dict) else None
             if not isinstance(arr, dict):
@@ -961,16 +985,11 @@ def _arrival_view(pipelines):
             if kind == "none":
                 arrivals[name] = arr
                 unchecked.append(name)
-            elif kind == "listing":
+            elif kind in ("listing", "receipt"):
                 arrivals[name] = arr
-                un = arr.get("unconfirmed")
-                miss = ([d for d in un if isinstance(d, str)]
-                        if isinstance(un, (list, tuple)) else [])
-                if miss:
-                    shown = ", ".join(miss[:3])
-                    if len(miss) > 3:
-                        shown += f", +{len(miss) - 3} more"
-                    lost.append(f"{name} {shown}")
+                text = _unconfirmed_text(name, arr)
+                if text:
+                    (lost if kind == "listing" else failed).append(text)
                 through = arr.get("confirmed_through")
                 if isinstance(through, str) and through:
                     confirmed.append(
@@ -978,9 +997,9 @@ def _arrival_view(pipelines):
         texts = list(confirmed)
         if unchecked:
             texts.append("arrival not checkable: " + ", ".join(unchecked))
-        return arrivals, lost, texts
+        return arrivals, lost, failed, texts
     except Exception:
-        return {}, [], []
+        return {}, [], [], []
 
 
 def _policy_suffix(reason: str, disabled: bool) -> str:
