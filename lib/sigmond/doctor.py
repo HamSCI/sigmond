@@ -571,6 +571,11 @@ def manifest_drift_text(live: dict, text: str, ancestry=None) -> list:
 
     out = []
     for name, manifest_sha in manifest.items():
+        if name in RETIRED_CHECKOUTS:
+            # An image from before the retirement still lists it; the
+            # release dropped it on purpose, so its absence is not drift.
+            # A leftover checkout shows up as a stray instead.
+            continue
         live_sha = live.get(name)
         if live_sha is None:
             out.append({'component': name, 'status': 'manifest_only',

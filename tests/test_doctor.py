@@ -410,6 +410,23 @@ def test_manifest_drift_reports_component_missing_since_install(tmp_path):
     assert out[0]['live'] is None
 
 
+def test_manifest_drift_skips_a_retired_component_in_an_old_manifest(tmp_path):
+    """A station installed from v3.98 holds an image manifest that lists
+    onion.  v3.99 retired onion (RETIRED_CHECKOUTS), so the update leaves
+    it unplanned and the live read never reports it.  That absence follows
+    the release, not a failed install: it must not read as drift.  The
+    v3.99 update test failed on exactly this (onion:drift, 2026-12-17)."""
+    manifest = tmp_path / 'manifest.txt'
+    manifest.write_text(
+        "components (live):\n"
+        "    hf-timestd       aaaaaaa\n"
+        "    onion            124c28c\n"
+        + _filler_rows(MIN_COMPONENT_ROWS - 2)
+    )
+    live = {'hf-timestd': 'aaaaaaa', **_filler_live(MIN_COMPONENT_ROWS - 2)}
+    assert manifest_drift(live, str(manifest)) == []
+
+
 def test_manifest_drift_is_silent_when_nothing_moved(tmp_path):
     manifest = tmp_path / 'manifest.txt'
     manifest.write_text(
