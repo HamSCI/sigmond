@@ -187,6 +187,39 @@ class WriteSnapshotsTests(unittest.TestCase):
         self.assertEqual(self._read("check")["exit"], 0)
 
 
+class SetTests(unittest.TestCase):
+    """Which snapshot is written when."""
+
+    def test_static_items_are_the_ones_that_change_only_with_the_install(self):
+        self.assertEqual(set(snapshot.STATIC_NAMES),
+                         {"catalog", "docs", "cli-reference"})
+
+    def test_every_snapshot_is_static_or_on_demand_never_both(self):
+        self.assertEqual(set(snapshot.STATIC_NAMES) | set(snapshot.DEMAND_NAMES),
+                         set(snapshot.SNAPSHOT_COMMANDS))
+        self.assertFalse(set(snapshot.STATIC_NAMES) & set(snapshot.DEMAND_NAMES))
+
+    def test_static_write_runs_the_static_items_and_the_viewer_list(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp)
+            run = _fake_run()
+            with mock.patch.object(snapshot, "OUT_DIR", out), \
+                    mock.patch.object(snapshot.subprocess, "run", run), \
+                    contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(snapshot.cmd_write(static=True), 0)
+            self.assertEqual(sorted(p.stem for p in out.glob("*.json")),
+                             sorted(snapshot.STATIC_NAMES + ("viewers",)))
+
+    def test_snapshot_runs_ask_for_the_client_cache(self):
+        run = _fake_run()
+        with tempfile.TemporaryDirectory() as tmp:
+            snapshot.write_snapshots(["validate"], Path(tmp), run=run,
+                                     now=lambda: NOW, smd=SMD)
+        (cmd, kwargs), = run.calls
+        self.assertEqual(kwargs["env"]["SIGMOND_CLIENT_CACHE"], "1")
+        self.assertEqual(kwargs["env"]["OPENBLAS_NUM_THREADS"], "1")
+
+
 class RequestTests(unittest.TestCase):
 
     def setUp(self):
@@ -229,7 +262,7 @@ class RequestTests(unittest.TestCase):
         (self.req / "link-to-dir").symlink_to(outside)
         (self.req / "dangling").symlink_to(Path(self._tmp.name) / "nowhere")
         os.mkfifo(self.req / "fifo")
-        self.assertEqual(snapshot._consume_requests(self.req), 5)
+        self.assertEqual(len(snapshot._consume_requests(self.req)), 5)
         self.assertEqual(list(self.req.iterdir()), [])
         # The symlink went, not what it pointed at.
         self.assertTrue((outside / "keep").exists())
@@ -319,6 +352,24 @@ class WriteRequestedTests(unittest.TestCase):
         self.assertEqual(len(self.run.calls), 1)
         self.assertEqual(list(self.req.iterdir()), [])
 
+    def test_a_page_request_refreshes_the_demand_set_check_first(self):
+        self._ask(snapshot.PAGE_REQUEST)
+        written = self._answer()
+        self.assertEqual(list(written), list(snapshot.DEMAND_NAMES))
+        self.assertEqual(list(written)[0], "check")
+        self.assertEqual(list(self.req.iterdir()), [])
+
+    def test_page_and_check_now_together_refresh_the_demand_set_once(self):
+        self._ask(snapshot.PAGE_REQUEST)
+        self._ask(snapshot.CHECK_REQUEST)
+        written = self._answer()
+        self.assertEqual(list(written), list(snapshot.DEMAND_NAMES))
+        self.assertEqual(len(self.run.calls), len(snapshot.DEMAND_NAMES))
+
+    def test_check_now_alone_refreshes_check_only(self):
+        self._ask(snapshot.CHECK_REQUEST)
+        self.assertEqual(list(self._answer()), ["check"])
+
     def test_no_request_means_no_refresh(self):
         self.assertIsNone(self._answer())
         self.assertEqual(self.run.calls, [])
@@ -401,6 +452,7 @@ class CommandParityTests(unittest.TestCase):
         flags = parsers["admin snapshot write"]._option_string_actions
         self.assertIn("--only", flags)
         self.assertIn("--request", flags)
+        self.assertIn("--static", flags)
 
     def test_the_only_choices_are_the_snapshot_names(self):
         only = live_verb_parsers()["admin snapshot write"]._option_string_actions["--only"]

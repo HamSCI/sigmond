@@ -20,6 +20,8 @@ import tomllib
 from pathlib import Path
 from typing import Optional
 
+from .clients.cli import run_client
+
 
 GIT_BASE = Path('/opt/git/sigmond')
 
@@ -40,13 +42,7 @@ def find_deploy_toml(component: str) -> Optional[Path]:
     try:
         binary = shutil.which(component)
         if binary:
-            result = subprocess.run(
-                [binary, "inventory", "--json"],
-                capture_output=True,
-                text=True,
-                timeout=5.0,
-                check=False,
-            )
+            result = run_client(binary, ["inventory", "--json"], timeout=5.0)
             if result.returncode == 0:
                 data = json.loads(result.stdout)
                 if deploy_path := data.get('deploy_toml_path'):

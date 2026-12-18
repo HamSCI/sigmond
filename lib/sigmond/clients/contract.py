@@ -22,6 +22,7 @@ from pathlib import Path
 from typing import Optional
 
 from .base import ClientAdapter, ClientView, DataSink, DiskWrite, InstanceView
+from .cli import run_client
 
 
 # Tracks the CLIENT-CONTRACT.md version this sigmond build ships (see
@@ -72,11 +73,8 @@ class ContractAdapter(ClientAdapter):
             return view
 
         try:
-            proc = subprocess.run(
-                [binary, 'inventory', '--json'],
-                capture_output=True, text=True,
-                timeout=self.timeout_sec,
-            )
+            proc = run_client(binary, ['inventory', '--json'],
+                              timeout=self.timeout_sec)
         except subprocess.TimeoutExpired:
             view.issues.append(f"{binary} inventory: timed out after {self.timeout_sec}s")
             return view
@@ -142,11 +140,8 @@ class ContractAdapter(ClientAdapter):
             return []
         issues: list = []
         try:
-            proc = subprocess.run(
-                [binary, 'validate', '--json'],
-                capture_output=True, text=True,
-                timeout=self.timeout_sec,
-            )
+            proc = run_client(binary, ['validate', '--json'],
+                              timeout=self.timeout_sec)
             issues = list((json.loads(proc.stdout) or {}).get('issues', []))
         except (subprocess.TimeoutExpired, json.JSONDecodeError, OSError):
             issues = []
@@ -196,11 +191,8 @@ class ContractAdapter(ClientAdapter):
         if not binary:
             return None
         try:
-            proc = subprocess.run(
-                [binary, 'quality', '--json'],
-                capture_output=True, text=True,
-                timeout=self.timeout_sec,
-            )
+            proc = run_client(binary, ['quality', '--json'],
+                              timeout=self.timeout_sec)
         except (subprocess.TimeoutExpired, OSError):
             return None
         if proc.returncode != 0:

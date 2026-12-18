@@ -1097,10 +1097,12 @@ def _get_client_inventory(client_name: str, timeout: float = 5.0):
     if not binary:
         return None
     try:
-        r = subprocess.run(
-            [binary, 'inventory', '--json'],
-            capture_output=True, text=True, timeout=timeout,
-        )
+        if _HAS_SIGMOND_LIB:
+            from sigmond.clients.cli import run_client
+            r = run_client(binary, ['inventory', '--json'], timeout=timeout)
+        else:
+            r = subprocess.run([binary, 'inventory', '--json'],
+                               capture_output=True, text=True, timeout=timeout)
         if r.returncode != 0:
             return None
         return _json.loads(r.stdout)
@@ -1115,10 +1117,12 @@ def _get_client_validate(client_name: str, timeout: float = 5.0):
     if not binary:
         return None
     try:
-        r = subprocess.run(
-            [binary, 'validate', '--json'],
-            capture_output=True, text=True, timeout=timeout,
-        )
+        if _HAS_SIGMOND_LIB:
+            from sigmond.clients.cli import run_client
+            r = run_client(binary, ['validate', '--json'], timeout=timeout)
+        else:
+            r = subprocess.run([binary, 'validate', '--json'],
+                               capture_output=True, text=True, timeout=timeout)
         if r.returncode != 0:
             return None
         return _json.loads(r.stdout)
@@ -37073,7 +37077,7 @@ def _build_parser() -> argparse.ArgumentParser:
     p_snapshot = admin_sub.add_parser(
         'snapshot',
         help="write smd's read-only JSON to /run/sigmond/snapshot/ for "
-             'station-web (run by sigmond-snapshot.timer)')
+             'station-web (on request, and at boot for static items)')
     snapshot_sub = p_snapshot.add_subparsers(dest='snapshot_command')
     p_snap_write = snapshot_sub.add_parser(
         'write',
@@ -37082,8 +37086,13 @@ def _build_parser() -> argparse.ArgumentParser:
     snap_which.add_argument('--only', choices=_snap_names,
         help='write this one snapshot only')
     snap_which.add_argument('--request', action='store_true',
-        help='consume station-web refresh requests and write the check '
-             'snapshot once, at least 30 s after the last one')
+        help="consume station-web's refresh requests and answer them once, "
+             'at least 30 s after the last answer: a page request writes '
+             'the station-state snapshots, "Check now" the check alone')
+    snap_which.add_argument('--static', action='store_true',
+        help='write the snapshots that change only with the install '
+             '(catalog, docs, cli-reference) and the viewer list; run by '
+             'sigmond-snapshot.timer and install.sh')
 
     p_timing = admin_sub.add_parser('timing',
                               help='timing-chain reconciler (GPSDO/gpsd/chrony/hf-timestd)')
@@ -38385,7 +38394,8 @@ def main() -> int:
         if _need_root('admin snapshot write'):
             return 1
         from sigmond.snapshot import cmd_write
-        return cmd_write(only=args.only, request=args.request)
+        return cmd_write(only=args.only, request=args.request,
+                         static=getattr(args, 'static', False))
 
     if args.command == 'personalize':
         return cmd_personalize(args)

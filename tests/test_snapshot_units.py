@@ -29,15 +29,18 @@ class UnitFileTests(unittest.TestCase):
     def test_snapshot_service(self):
         self._assert_keys("sigmond-snapshot.service", "Service", {
             "Type": "oneshot", "User": "root", "Nice": "19", "IOWeight": "10",
-            "ExecStart": "/usr/local/bin/smd admin snapshot write",
+            "ExecStart": "/usr/local/bin/smd admin snapshot write --static",
             "SyslogIdentifier": "sigmond-snapshot",
         })
 
     def test_snapshot_timer(self):
+        # The static items, at boot and then as a safety net; the state
+        # items come only when station-web's page asks for them.
         self._assert_keys("sigmond-snapshot.timer", "Timer", {
-            "OnCalendar": "*:0/5", "RandomizedDelaySec": "30",
-            "Persistent": "false",
+            "OnActiveSec": "2min", "OnUnitActiveSec": "6h",
+            "RandomizedDelaySec": "300", "Persistent": "false",
         })
+        self.assertIsNone(_unit("sigmond-snapshot.timer")["Timer"].get("OnCalendar"))
         self._assert_keys("sigmond-snapshot.timer", "Install",
                           {"WantedBy": "timers.target"})
 
@@ -54,6 +57,15 @@ class UnitFileTests(unittest.TestCase):
             "ExecStart": "/usr/local/bin/smd admin snapshot write --request",
             "SyslogIdentifier": "sigmond-snapshot",
         })
+
+    def test_both_snapshot_services_run_clients_lean(self):
+        for name in ("sigmond-snapshot.service", "sigmond-snapshot-request.service"):
+            cp = _unit(name)
+            env = " ".join(v for k, v in cp["Service"].items() if k == "Environment")
+            for var in ("SIGMOND_CLIENT_CACHE=1", "OPENBLAS_NUM_THREADS=1",
+                        "OMP_NUM_THREADS=1"):
+                self.assertIn(var, env, name)
+            self.assertEqual(cp["Service"].get("CPUWeight"), "idle", name)
 
     def test_component_fetch_service(self):
         self._assert_keys("sigmond-component-fetch.service", "Service", {
@@ -104,6 +116,11 @@ class InstallShTests(unittest.TestCase):
     def test_the_group_exists_before_the_tmpfiles_conf_needs_it(self):
         self.assertLess(self.text.index("groupadd --system sigmond-status"),
                         self.text.index("systemd-tmpfiles --create /etc/tmpfiles.d/sigmond-snapshot.conf"))
+
+    def test_writes_the_static_snapshots_after_install(self):
+        enable = self.text.index("enable --now --no-reload sigmond-snapshot.timer")
+        start = self.text.index("systemctl start --no-block sigmond-snapshot.service")
+        self.assertLess(enable, start)
 
     def test_enables_the_three_units(self):
         for unit in ("sigmond-snapshot.timer", "sigmond-snapshot-request.path",
