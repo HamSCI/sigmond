@@ -28,6 +28,7 @@ Run `smd check` in the VM. Commands on these pages run in the VM.
 | `decode.meteor` | meteor scatter | decode.meteor.md |
 | `sink.grape` | GRAPE | sink.grape.md |
 | `upload.uploads` | uploads | upload.uploads.md |
+| `upload.wsprnet` | wsprnet | upload.wsprnet.md |
 | `platform.receiver-page` | receiver page | platform.receiver-page.md |
 | `platform.station-pages` | station pages | platform.station-pages.md |
 | `platform.magnetometer-page` | magnetometer page | platform.magnetometer-page.md |

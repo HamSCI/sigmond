@@ -64,6 +64,7 @@ CHECK_META = {
     'meteor scatter':    ('decode.meteor', 'decode', 'meteor-scatter'),
     'GRAPE':             ('sink.grape', 'sink', 'hamsci-physics'),
     'uploads':           ('upload.uploads', 'upload', 'hs-uploader'),
+    'wsprnet':           ('upload.wsprnet', 'upload', 'wspr-recorder'),
     'receiver page':     ('platform.receiver-page', 'platform', 'ka9q-web'),
     'station pages':     ('platform.station-pages', 'platform', 'station-web'),
     'magnetometer page': ('platform.magnetometer-page', 'platform', 'gmag-webui'),
@@ -173,6 +174,11 @@ class Env:
     radiod_status: Callable[[], dict] = None
     # True/False when the USB bus shows an SDR or not; None when unknown
     sdr_present: Callable[[], Optional[bool]] = None
+    # this station's WSPR reporter ids, as wsprnet spells them (AC0G/B4)
+    wspr_reporters: Callable[[], List[str]] = None
+    # {reporter: (newest spot on wsprdaemon.org, newest on wsprnet)}, epoch
+    # seconds or None; raises WsprnetUnanswered when no server answers
+    wsprnet: Callable[[Sequence[str]], Tuple[str, dict]] = None
 
 
 def _installed(name: str) -> bool:
@@ -210,7 +216,8 @@ def default_env() -> Env:
                mag_psws_id=lambda: read_mag_psws_id(reader), drift=_drift,
                decoder_note=_decoder_note,
                radiod_diagnose=_radiod_diagnose, radiod_serials=_radiod_serials,
-               present_serials=_present_serials, radiod_status=_radiod_status)
+               present_serials=_present_serials, radiod_status=_radiod_status,
+               wspr_reporters=_wspr_reporters, wsprnet=ask_wsprnet)
 
 
 def _decoder_note() -> Optional[str]:
@@ -1621,6 +1628,127 @@ def drift_line(env: Env, path: Optional[Path] = None) -> Optional[Line]:
 
 
 # ---------------------------------------------------------------------------
+# wsprnet delivery
+# ---------------------------------------------------------------------------
+#
+# The station never posts to wsprnet itself: wd30 stores every spot and its
+# forwarder posts them on.  So "uploads ok" proves only that the gateway took
+# the tar.  Dec 17-18 2026 wd30's disk filled, it stored nothing for 16 h, and
+# every proxied station vanished from wsprnet while each one looked healthy;
+# its operators rebooted stations that had nothing wrong.  This line asks the
+# public read-only ClickHouse on the WD servers (port 80, no credentials) for
+# the reporter's newest spot on wsprdaemon.org and on wsprnet (wspr.rx), so a
+# delay shows here and is placed where it is.
+
+WSPRNET_SERVERS = ('wd30.wsprdaemon.org', 'wd20.wsprdaemon.org', 'wd10.wsprdaemon.org')
+WSPRNET_TIMEOUT_S = 10.0
+# wd30 posts every 5 min after a 2 min settle; an hour is far past normal.
+WSPRNET_LAG_S = 3600
+WSPRNET_WD_DAYS = 2
+WSPRNET_NET_DAYS = 7
+_REPORTER_RE = re.compile(r'[A-Z0-9/=-]{2,20}')
+
+
+class WsprnetUnanswered(Exception):
+    """No WD server answered the delivery query."""
+
+
+def _wspr_reporters() -> List[str]:
+    from ..instance import display_reporter_id, list_instances
+    return sorted({display_reporter_id(i.reporter_id)
+                   for i in list_instances(['wspr-recorder'])})
+
+
+def wsprnet_query(reporters: Sequence[str]) -> str:
+    """One query, both sides: the newest spot per reporter in wsprdaemon.spots
+    (what wd30 stored) and in wspr.rx (what wsprnet holds)."""
+    names = ', '.join("'%s'" % r for r in reporters if _REPORTER_RE.fullmatch(r))
+    if not names:
+        raise ValueError('no valid reporter id')
+    return ("SELECT r, maxIf(t, s = 'wd'), maxIf(t, s = 'net') FROM ("
+            f"SELECT rx_sign AS r, toUnixTimestamp(max(time)) AS t, 'wd' AS s "
+            f"FROM wsprdaemon.spots WHERE rx_sign IN ({names}) "
+            f"AND time > now() - INTERVAL {WSPRNET_WD_DAYS} DAY GROUP BY r "
+            f"UNION ALL SELECT rx_sign, toUnixTimestamp(max(time)), 'net' "
+            f"FROM wspr.rx WHERE rx_sign IN ({names}) "
+            f"AND time > now() - INTERVAL {WSPRNET_NET_DAYS} DAY GROUP BY rx_sign"
+            ") GROUP BY r FORMAT JSONCompact")
+
+
+def ask_wsprnet(reporters: Sequence[str], servers: Sequence[str] = WSPRNET_SERVERS,
+                urlopen=urllib.request.urlopen) -> Tuple[str, dict]:
+    """(server that answered, {reporter: (wd_epoch, net_epoch)}), 0 read as None.
+    wd30 first: it is the host that forwards, so its own table is the one
+    to compare with wsprnet."""
+    from urllib.parse import urlencode
+    sql = wsprnet_query(reporters)
+    why = []
+    for host in servers:
+        url = f'http://{host}/?' + urlencode({'query': sql})
+        try:
+            with urlopen(url, timeout=WSPRNET_TIMEOUT_S) as resp:
+                doc = json.loads(resp.read().decode('utf-8', 'replace'))
+        except Exception as exc:                 # noqa: BLE001 -- try the next server
+            why.append(f'{host.split(".")[0]}: {getattr(exc, "reason", None) or exc}')
+            continue
+        out = {}
+        for r, wd, net in doc.get('data', []):
+            out[r] = (int(wd) or None, int(net) or None)
+        return host, out
+    raise WsprnetUnanswered('; '.join(why))
+
+
+def _hm(t: float) -> str:
+    return datetime.fromtimestamp(t, timezone.utc).strftime('%H:%M UTC')
+
+
+def _hours(seconds: float) -> str:
+    h = seconds / 3600
+    return f'{h:.0f} h' if h >= 2 else f'{int(seconds // 60)} min'
+
+
+def wsprnet_line(env: Env) -> Optional[Line]:
+    label = 'wsprnet'
+    if not env.installed('wspr-recorder'):
+        return None
+    reporters = env.wspr_reporters()
+    if not reporters:
+        return None
+    try:
+        host, got = env.wsprnet(reporters)
+    except WsprnetUnanswered as exc:
+        return Line(WAIT, label, f'cannot ask wsprdaemon.org whether spots reach wsprnet '
+                                 f'({exc}); the internet path may be down')
+    unseen, behind, quiet = [], [], []
+    for r in reporters:
+        wd, net = got.get(r, (None, None))
+        if wd is None or env.now - wd > WSPRNET_LAG_S:
+            quiet.append((r, wd))
+        elif net is None:
+            unseen.append(r)
+        elif wd - net > WSPRNET_LAG_S:
+            behind.append((r, wd - net, net))
+    where = 'the delay is at wsprdaemon.org, not on this station; nothing to fix here'
+    if behind:
+        r, lag, net = max(behind, key=lambda x: x[1])
+        more = f' (and {_plural(len(behind) - 1, "other reporter")})' if len(behind) > 1 else ''
+        return Line(WAIT, label, f'wsprdaemon.org has the spots, but wsprnet is {_hours(lag)} '
+                                 f'behind for {r}{more}: its newest spot there is from '
+                                 f'{_hm(net)}; {where}')
+    if quiet:
+        r, wd = quiet[0]
+        seen = f'since {_hm(wd)}' if wd else f'in {WSPRNET_WD_DAYS} days'
+        return Line(WAIT, label, f'wsprdaemon.org has stored no spot from {r} {seen}.  '
+                                 f'If WSPR and uploads above are ok, {where}')
+    if unseen and len(unseen) == len(reporters):
+        return Line(ABSENT, label, f'not judged: wsprnet shows no spot under '
+                                   f'{", ".join(unseen)} in {WSPRNET_NET_DAYS} days '
+                                   f'(a merged site posts under its site name)')
+    return Line(OK, label, f'spots reach wsprnet via {host.split(".")[0]}, '
+                           f'under {_hours(WSPRNET_LAG_S)} behind')
+
+
+# ---------------------------------------------------------------------------
 # The lines, in the order the installer reads them (spec §2).  Each entry is
 # (label, function); a function returns a Line, or None for a line that does
 # not apply here at all.  Later tasks add their entries in place.
@@ -1639,6 +1767,7 @@ CHECKS: List[Tuple[str, Callable[[Env], Optional[Line]]]] = [
     ('topology', topology_line),
     ('drift', drift_line),
     ('uploads', uploads_line),
+    ('wsprnet', wsprnet_line),
     ('meteor scatter', meteor_line),
     *[(label, mag_page_line if label == MAG_PAGE else page_check(label, port, needs, radio=(label == RECEIVER_PAGE)))
       for label, port, needs in PAGES],
