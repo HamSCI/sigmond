@@ -1718,3 +1718,84 @@ def test_read_authority_carries_the_standard_timing_fields_to_the_label(tmp_path
     timing = env["blocks"]["timing"]
     assert timing["data"]["time_uncertainty_ns"] == 2017
     assert " · U " in timing["reason"], timing["reason"]
+
+
+# Arrival at the repository (hs-uploader's per-pipeline `arrival` key).
+# Absent key = an older hs-uploader: the text stays exactly as before.
+
+def _listing(through, unconfirmed=()):
+    return {"kind": "listing", "confirmed_through": through,
+            "unconfirmed": list(unconfirmed)}
+
+
+def test_uploads_valid_names_arrival_confirmed():
+    block = _uploads_block(
+        {"name": "grape-psws", "deliverable_count": 0, "dead_letter_count": 0,
+         "arrival": _listing("OBS2026-12-17T00-00")})
+    assert block["verdict"] == "VALID"
+    assert block["reason"] == (
+        "no backlog, no dead letters; "
+        "arrival confirmed through OBS2026-12-17T00-00 (grape-psws)")
+    assert block["data"]["arrival"] == {
+        "grape-psws": _listing("OBS2026-12-17T00-00")}
+
+
+def test_uploads_several_listing_pipelines_join_with_semicolons():
+    block = _uploads_block(
+        {"name": "a", "arrival": _listing("D1")},
+        {"name": "b", "arrival": _listing("D2")},
+        {"name": "c", "arrival": _listing(None)})
+    assert block["reason"].endswith(
+        "; arrival confirmed through D1 (a); arrival confirmed through D2 (b)")
+
+
+def test_uploads_names_not_checkable():
+    block = _uploads_block(
+        {"name": "wspr-wsprdaemon", "deliverable_count": 0,
+         "dead_letter_count": 0, "arrival": {"kind": "none"}},
+        {"name": "other", "arrival": {"kind": "none"}})
+    assert block["verdict"] == "VALID"
+    assert block["reason"].endswith(
+        "; arrival not checkable: wspr-wsprdaemon, other")
+    assert block["data"]["arrival"]["wspr-wsprdaemon"] == {"kind": "none"}
+
+
+def test_unconfirmed_dataset_is_inconclusive_with_name():
+    block = _uploads_block(
+        {"name": "grape-psws", "deliverable_count": 0, "dead_letter_count": 0,
+         "arrival": _listing("OBS2026-12-16T00-00", ["OBS2026-12-17T00-00"])})
+    assert block["verdict"] == "INCONCLUSIVE"
+    assert ("arrival lost after handoff: grape-psws OBS2026-12-17T00-00"
+            in block["reason"])
+
+
+def test_unconfirmed_list_caps_at_three_then_plus_n_more():
+    block = _uploads_block(
+        {"name": "grape-psws",
+         "arrival": _listing(None, ["d1", "d2", "d3", "d4", "d5"])})
+    assert block["verdict"] == "INCONCLUSIVE"
+    assert ("arrival lost after handoff: grape-psws d1, d2, d3, +2 more"
+            in block["reason"])
+
+
+def test_arrival_never_overrides_invalid_or_retrying():
+    inv = _uploads_block(
+        {"name": "heartbeat", "dead_letter_recent_count": 2,
+         "dead_letter_count": 2, "arrival": _listing("D1", ["D2"])})
+    assert inv["verdict"] == "INVALID"
+    assert inv["reason"].startswith("dead letters in heartbeat(2)")
+    assert "arrival lost after handoff: heartbeat D2" in inv["reason"]
+    retry = _uploads_block(
+        {"name": "p", "deliverable_count": 9, "dead_letter_count": 0,
+         "arrival": _listing("D1")})
+    assert retry["verdict"] == "INCONCLUSIVE"
+    assert retry["reason"] == (
+        "9 deliverables retrying (p); arrival confirmed through D1 (p)")
+
+
+def test_older_hs_uploader_without_arrival_unchanged():
+    block = _uploads_block(
+        {"name": "grape-psws", "deliverable_count": 0, "dead_letter_count": 0})
+    assert block["verdict"] == "VALID"
+    assert block["reason"] == "no backlog, no dead letters"
+    assert "arrival" not in block["data"]

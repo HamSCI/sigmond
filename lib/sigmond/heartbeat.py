@@ -883,6 +883,43 @@ def _map_uploads(raw) -> dict:
     orphans = _as_int(raw.get("orphaned_dead_letters"))
     if orphans is not None:
         data["orphaned_dead_letters"] = orphans
+    # Arrival at the repository.  Each pipeline MAY carry hs-uploader's
+    # `arrival`; an older hs-uploader sends none, and then nothing changes.
+    arrivals = {str(p.get("name")): p["arrival"] for p in pipelines
+                if isinstance(p.get("arrival"), dict)}
+    if arrivals:
+        data["arrival"] = arrivals
+    lost, confirmed, unchecked = [], [], []
+    for name, arr in arrivals.items():
+        if arr.get("kind") == "none":
+            unchecked.append(name)
+        elif arr.get("kind") == "listing":
+            miss = [str(d) for d in arr.get("unconfirmed") or []]
+            if miss:
+                shown = ", ".join(miss[:3])
+                if len(miss) > 3:
+                    shown += f", +{len(miss) - 3} more"
+                lost.append(f"{name} {shown}")
+            if arr.get("confirmed_through"):
+                confirmed.append(
+                    f"arrival confirmed through {arr['confirmed_through']}"
+                    f" ({name})")
+    arrival_parts = []
+    if lost:
+        arrival_parts.append("arrival lost after handoff: " + "; ".join(lost))
+    arrival_parts += confirmed
+    if unchecked:
+        arrival_parts.append("arrival not checkable: " + ", ".join(unchecked))
+
+    def _done(verdict, reason, payload=None):
+        # Arrival adds its text to whichever block results.  Lost arrival
+        # lowers a VALID verdict to INCONCLUSIVE; it never lifts a worse one.
+        if arrival_parts:
+            reason = "; ".join([reason] + arrival_parts)
+        if lost and verdict == "VALID":
+            verdict = "INCONCLUSIVE"
+        return _block(verdict, reason, payload)
+
     # sigmond#53: the site's outbound-uploads policy rides beside the
     # backlog (default_readers merges it in).  Policy never hides a real
     # backlog — it rewords the idle case and annotates the others.
@@ -903,7 +940,7 @@ def _map_uploads(raw) -> dict:
     dead = [p for p in pipelines if _recent(p) or 0]
     if dead:
         named = ", ".join(f"{p.get('name')}({_recent(p)})" for p in dead)
-        return _block("INVALID", _policy_suffix(
+        return _done("INVALID", _policy_suffix(
             f"dead letters in {named}", disabled), data)
     old = [p for p in pipelines if _as_int(p.get("dead_letter_count")) or 0]
     history = "; ".join(
@@ -915,26 +952,26 @@ def _map_uploads(raw) -> dict:
     if retrying:
         total = sum(_as_int(p.get("deliverable_count")) or 0 for p in retrying)
         named = ", ".join(str(p.get("name")) for p in retrying)
-        return _block("INCONCLUSIVE", _policy_suffix(
+        return _done("INCONCLUSIVE", _policy_suffix(
             f"{total} deliverables retrying ({named})", disabled), data)
     # No pipeline holds a recent dead letter or a retry.  `pipelines` may
     # still list idle ones: hs-uploader now lists every pipeline the daemon
     # knew at its last start (pipeline_state), with zero counts.
     if disabled and policy.get("mode") == "discard":
         why = str(policy.get("reason") or "").strip()
-        return _block("VALID",
+        return _done("VALID",
                       f"discard mode ({why}) — data acked locally, nothing shipped"
                       if why else "discard mode — data acked locally, nothing shipped",
                       data)
     if disabled:
         why = str(policy.get("reason") or "").strip()
-        return _block("VALID",
+        return _done("VALID",
                       f"uploads disabled by policy ({why}) — heartbeat only"
                       if why else "uploads disabled by policy — heartbeat only",
                       data)
     if history:
-        return _block("VALID", f"no backlog; {history}", data)
-    return _block("VALID", "no backlog, no dead letters", data)
+        return _done("VALID", f"no backlog; {history}", data)
+    return _done("VALID", "no backlog, no dead letters", data)
 
 
 def _policy_suffix(reason: str, disabled: bool) -> str:
