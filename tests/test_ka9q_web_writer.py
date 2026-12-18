@@ -503,6 +503,50 @@ def test_native_deps_gate_ignores_gnutls_and_gcrypt(smd_mod, monkeypatch):
     assert "libssl-dev" in smd_mod._NATIVE_BUILD_DEPS
 
 
+_KA9Q_WEB_HEADER_PKGS = [
+    ("/usr/include/iniparser/iniparser.h", "libiniparser-dev"),
+    ("/usr/include/fftw3.h", "libfftw3-dev"),
+    ("/usr/include/opus/opus.h", "libopus-dev"),
+]
+
+
+@pytest.mark.parametrize("header,pkg", _KA9Q_WEB_HEADER_PKGS)
+def test_native_deps_carry_each_ka9q_web_header_package(smd_mod, header, pkg):
+    # ka9q-web 2.91 includes iniparser, fftw3 and opus headers.  On a fresh
+    # host with no SDR, radiod's build (and its dep pass) is deferred, so
+    # ka9q-web cannot borrow them from it: v3.99 bare metal, 2026-12-18.
+    assert pkg in smd_mod._NATIVE_BUILD_DEPS
+    assert smd_mod.Path(header) in smd_mod._KA9Q_WEB_HEADERS
+
+
+def _gate(smd_mod, monkeypatch, present):
+    monkeypatch.setattr(smd_mod.subprocess, "run", lambda argv, **kw:
+                        types.SimpleNamespace(returncode=0, stdout="", stderr=""))
+    monkeypatch.setattr(smd_mod.shutil, "which", lambda n, *a, **k: "/usr/bin/" + n)
+    monkeypatch.setattr(smd_mod.Path, "exists",
+                        lambda self: str(self) in present)
+    installs = []
+    monkeypatch.setattr(smd_mod, "_apt",
+                        lambda *a, **k: installs.append(a) or
+                        types.SimpleNamespace(returncode=0, stderr=""))
+    assert smd_mod._ensure_native_build_deps() is True
+    return [a for a in installs if a[:1] == ("install",)]
+
+
+@pytest.mark.parametrize("missing,pkg", _KA9Q_WEB_HEADER_PKGS)
+def test_native_deps_gate_installs_when_a_ka9q_web_header_is_missing(
+        smd_mod, monkeypatch, missing, pkg):
+    present = {h for h, _ in _KA9Q_WEB_HEADER_PKGS} - {missing}
+    installs = _gate(smd_mod, monkeypatch, present)
+    assert installs and pkg in installs[0]
+
+
+def test_native_deps_gate_runs_no_apt_when_every_header_is_present(
+        smd_mod, monkeypatch):
+    present = {h for h, _ in _KA9Q_WEB_HEADER_PKGS}
+    assert _gate(smd_mod, monkeypatch, present) == []
+
+
 def test_install_native_orders_build_nginx_units(smd_mod, monkeypatch):
     order = []
     monkeypatch.setattr(smd_mod, "get_entry", lambda *a, **k: object())

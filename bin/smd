@@ -1333,8 +1333,21 @@ def _build_ka9q_radio(src_dir: Path, force: bool = False) -> bool:
 # web build must not borrow it from the radiod recipe.
 # libssl-dev stays: the wsjtx decoder build is not proven free of it.
 # ka9q-web 2.91 links only -lbsd -lm (no libonion, so no gnutls/gcrypt).
+# libiniparser-dev, libfftw3-dev, libopus-dev: ka9q-web 2.91 includes
+# <iniparser/iniparser.h> (config.h, radio.h), <fftw3.h> (filter.h) and
+# <opus/opus.h> (radio.h, rtp.c) -- headers only; it links just -lbsd -lm.
+# Same trap as libbsd-dev: on a fresh host with no SDR, radiod's build and its
+# dep pass are deferred, so ka9q-web built without them (v3.99 bare metal,
+# 2026-12-18; fftw3 and opus found by rob's Claude).
 _NATIVE_BUILD_DEPS = ['cmake', 'build-essential', 'libssl-dev',
-                      'pkg-config', 'libbsd-dev']
+                      'pkg-config', 'libbsd-dev', 'libiniparser-dev',
+                      'libfftw3-dev', 'libopus-dev']
+
+# The headers ka9q-web's build includes; the gate installs the deps when any
+# is missing (a header check, since iniparser ships no pkg-config file).
+_KA9Q_WEB_HEADERS = (Path('/usr/include/iniparser/iniparser.h'),
+                     Path('/usr/include/fftw3.h'),
+                     Path('/usr/include/opus/opus.h'))
 
 
 # How long an apt call will WAIT for the dpkg lock before giving up.
@@ -1397,7 +1410,7 @@ def _ensure_native_build_deps(label: str = 'build') -> bool:
                                capture_output=True)
             if r.returncode != 0:
                 return False
-        return True
+        return all(h.exists() for h in _KA9Q_WEB_HEADERS)
     if (shutil.which('cmake') and shutil.which('pkg-config')
             and (shutil.which('cc') or shutil.which('gcc'))
             and _have_build_headers()):
