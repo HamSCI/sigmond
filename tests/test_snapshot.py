@@ -7,6 +7,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -481,3 +482,91 @@ class AffinityTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ForkedRunTests(unittest.TestCase):
+    """forked_run: each command in a fork of the already-loaded smd, with the
+    same contract as subprocess.run."""
+
+    def _run(self, entry, cmd=("smd", "x", "--json"), **kw):
+        run = snapshot.forked_run(entry)
+        kw.setdefault("timeout", 10)
+        return run(list(cmd), stdin=subprocess.DEVNULL, capture_output=True,
+                   text=True, errors="replace", **kw)
+
+    def test_stdout_stderr_and_exit_code(self):
+        def entry():
+            print(json.dumps({"argv": sys.argv[1:]}))
+            print("warned", file=sys.stderr)
+            return 3
+        proc = self._run(entry)
+        self.assertEqual(proc.returncode, 3)
+        self.assertEqual(json.loads(proc.stdout), {"argv": ["x", "--json"]})
+        self.assertIn("warned", proc.stderr)
+        self.assertEqual(proc.args, ["smd", "x", "--json"])
+
+    def test_system_exit_sets_the_code(self):
+        def entry():
+            sys.exit(2)
+        self.assertEqual(self._run(entry).returncode, 2)
+
+    def test_an_exception_is_exit_one_with_the_traceback(self):
+        def entry():
+            raise ValueError("boom")
+        proc = self._run(entry)
+        self.assertEqual(proc.returncode, 1)
+        self.assertIn("ValueError: boom", proc.stderr)
+
+    def test_a_hung_command_times_out_and_is_killed(self):
+        def entry():
+            time.sleep(30)
+        with self.assertRaises(subprocess.TimeoutExpired):
+            self._run(entry, timeout=0.5)
+
+    def test_the_environment_reaches_the_command(self):
+        def entry():
+            print(os.environ.get("SIGMOND_CLIENT_CACHE"))
+            return 0
+        proc = self._run(entry, env=dict(os.environ, SIGMOND_CLIENT_CACHE="1"))
+        self.assertEqual(proc.stdout.strip(), "1")
+
+    def test_a_childs_own_subprocess_output_is_captured(self):
+        def entry():
+            sys.stdout.flush()
+            subprocess.run(["echo", "from-grandchild"])
+            return 0
+        self.assertIn("from-grandchild", self._run(entry).stdout)
+
+    def test_the_parents_unflushed_output_is_not_repeated(self):
+        print("parent-pending", end="")      # sits in the buffer at fork time
+        try:
+            proc = self._run(lambda: 0)
+        finally:
+            sys.stdout.flush()
+        self.assertNotIn("parent-pending", proc.stdout)
+
+    def test_large_output_on_both_streams_does_not_deadlock(self):
+        def entry():
+            sys.stdout.write("o" * 300_000)
+            sys.stderr.write("e" * 300_000)
+            return 0
+        proc = self._run(entry)
+        self.assertEqual(len(proc.stdout), 300_000)
+        self.assertEqual(len(proc.stderr), 300_000)
+
+    def test_cmd_write_runs_every_command_through_the_entry(self):
+        seen = []
+
+        def entry():
+            seen.append(tuple(sys.argv[1:]))       # in the fork; not visible here
+            print(json.dumps({"argv": sys.argv[1:]}))
+            return 0
+        with tempfile.TemporaryDirectory() as tmp, \
+                mock.patch.object(snapshot, "OUT_DIR", Path(tmp)), \
+                mock.patch.object(snapshot.subprocess, "run",
+                                  side_effect=AssertionError("no subprocess")), \
+                contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(snapshot.cmd_write(static=True, entry=entry), 0)
+            env = json.loads((Path(tmp) / "catalog.json").read_text())
+        self.assertEqual(env["data"], {"argv": list(snapshot.SNAPSHOT_COMMANDS["catalog"])})
+        self.assertEqual(env["exit"], 0)

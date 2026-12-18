@@ -38207,8 +38207,9 @@ def main() -> int:
         if _need_root('admin snapshot write'):
             return 1
         from sigmond.snapshot import cmd_write
+        # entry=main: each command runs in a fork of this smd, not a new one.
         return cmd_write(only=args.only, request=args.request,
-                         static=getattr(args, 'static', False))
+                         static=getattr(args, 'static', False), entry=main)
 
     if args.command == 'personalize':
         return cmd_personalize(args)
