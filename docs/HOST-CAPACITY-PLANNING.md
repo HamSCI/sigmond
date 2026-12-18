@@ -2,15 +2,15 @@
 
 > **Audience:** contributor, operator
 > **Status:** draft (for Rob and Michael to review; the limits in section 5 are proposals, except loss)
-> **Verified against:** sigmond ffb232a on 2026-12-17 — code, and live read-only measurements on nine stations
+> **Verified against:** sigmond a970764 on 2026-12-18 — code, and a day of live read-only measurements on ten machines
 > **Canonical for:** matching a station's work to the machines that carry it
 
 We have built stations from the computers at hand.  When a computer fell behind, data went missing, and we learned to
 ask less of it or to ask more cleverly.  Both skills still matter.  But they start from the machine.  This page starts
 from the job: what must the station do, what does that take, and which machine, or which set of machines, supplies it?
 
-[CAPACITY-MEASUREMENT-PLAN.md](CAPACITY-MEASUREMENT-PLAN.md) says how to measure what this page needs.  It dates from
-August and waits for its own rewrite.
+[CAPACITY-MEASUREMENT-PLAN.md](CAPACITY-MEASUREMENT-PLAN.md) says how to measure what this page needs: a test that finds
+which parts of a computer matter.
 
 ## 1. One comparison, three questions
 
@@ -97,34 +97,71 @@ table holds the numbers until they do.
 
 ## 4. What the machines supply: the machine cards
 
-These come from 10 minutes of read-only sampling at 14:33Z on 2026-12-17, with each station doing its normal work.
+These come from a day of read-only sampling: 10 minutes every 2 hours, twelve times, from 14:33Z on 2026-12-17 to
+12:33Z on 2026-12-18, with each station doing its normal work.  Two Firebat samples overlapped its own tests and stay
+out.  Every station ran at the full rate unless the row says otherwise.
 
-| Station | CPU | Cores | L3 | Memory | Clients on board | FFT, average % of a core | FFT, busy (p95) |
+| Station | CPU | Cores | L3 | Memory | Clients on board | FFT, average % of a core (lowest–highest sample) | FFT, busy (highest p95) |
 |---|---|---|---|---|---|---|---|
-| W0WWV | Ryzen 8745HS | 8 | 16 MB | DDR5-5600 | no CODAR or chirp | 32 | 35 |
-| N8UR | Ryzen 5825U | 8 | 16 MB | DDR4-3200 | no chirp | 52 | 63 |
-| B4 | Ryzen 5825U | 8 | 16 MB | DDR4-3200 | full set | 53 | 64 |
-| SIGMA | i5-1340P | 12, two kinds | 12 MB | LPDDR5-6000 | full set | 53 | 66 |
-| N0AX-S | Ryzen 5825U | 8 | 16 MB | DDR4-2933 | no HFDL, CODAR or chirp | 58 | 76 |
-| B1 | Ryzen 5700U | 8 | 2 x 4 MB | DDR4-3200 | none | 63 | 65 |
-| KPH2 | Ryzen 5560U | 6 | 8 MB | DDR4-3200 | no chirp | 65 | 82 |
-| Firebat | Intel N100 | 4 | 6 MB | LPDDR5-3200 | none; one remote trial | 70 | 77 |
+| KFS-SW and KFS-OMNI, half rate | Ryzen 5560U | 6 | 8 MB | DDR4-3200 | two receivers, light set | 26 and 28 | 32 and 35 |
+| W0WWV | Ryzen 8745HS | 8 | 16 MB | DDR5-5600 | no CODAR or chirp | 32 (32.0–32.3) | 37 |
+| N8UR | Ryzen 5825U | 8 | 16 MB | DDR4-3200 | no chirp | 51 (50.5–52.2) | 65 |
+| SIGMA | i5-1340P | 12, two kinds | 12 MB | LPDDR5-6000 | full set | 52 (46.6–65.0) | 83 |
+| B4 | Ryzen 5825U | 8 | 16 MB | DDR4-3200 | full set | 53 (51.5–53.8) | 65 |
+| N0AX-S | Ryzen 5825U | 8 | 16 MB | DDR4-2933 | no HFDL, CODAR or chirp | 53 (49.7–57.5) | 81 |
+| B1 | Ryzen 5700U | 8 | 2 x 4 MB | DDR4-3200 | none | 63 (62.6–62.8) | 65 |
+| KPH2 | Ryzen 5560U | 6 | 8 MB | DDR4-3200 | no chirp | 65 (61.5–68.9) | 83 |
+| Firebat | Intel N100 | 4 | 6 MB | LPDDR5-3200 | none; one remote trial | 71 (69.1–72.4) | 79 |
 
-The client sets differ, so compare the busy figures with care.  A low average leaves room.  A small gap between average and busy says the clients hardly disturb the FFT.  Both matter:
-the first second in which the FFT cannot keep up starts to eat the 76 ms.
+The FFT's own counters say why each machine lands where it does.  The busy share of a core equals the instructions the
+FFT needs each second, divided by the instructions the core finishes in each clock tick and by the ticks each second:
 
-What the cards suggest so far, from one morning:
+| Station | Instructions each second, billions | Instructions per tick | Clock, GHz | Cache misses, millions a second |
+|---|---|---|---|---|
+| KFS-SW and KFS-OMNI, half rate | 1.49 | 1.77 – 1.87 | 3.06 | 18 – 19 |
+| W0WWV | 1.76 | 1.73 | 3.16 | 25 |
+| N8UR, B4, N0AX-S | 3.00 | 1.67 – 1.94 | 3.11 | 35 – 43 |
+| B1 | 3.31 | 1.72 | 3.07 | 28 |
+| SIGMA | 3.35 | 2.13 – 2.37 | 2.42 – 3.06 | 41 – 45 |
+| KPH2 | 3.43 | 1.59 – 1.79 | 3.12 | 42 – 46 |
+| Firebat | 3.59 | 1.57 – 1.62 | 3.18 | 67 – 70 |
 
-- **The kind of instructions may matter most.**  W0WWV does the same FFT with about 40 % fewer instructions than a 5825U,
-  at about the same clock and the same instructions per clock tick.  Its CPU has AVX-512, which handles twice as much
-  data in one instruction.  None of the others has it.  Its faster memory may help too; we have not separated the two.
-- **The FFT plan matters.**  KPH2 runs 14 % more instructions than a 5825U for the same FFT.  Without a patient plan, the
-  N100 could not keep up at all.
-- **More memory speed or more cores on a data sheet proves little.**  On one 5560U, blocks garbled while total memory
-  traffic ran near a third of what its memory can carry in theory.  That assumes its memory matches KPH2's.
+What the full day shows:
 
-No card yet says how much client traffic a machine tolerates before blocks garble.  That number matters most, and it
-takes a bench test.  A card without it remains half empty.
+- **Each machine needs a fixed amount of FFT work.**  Within a machine, the instructions each second never moved by more
+  than 1.5 % all day.  Every change in the busy share came from the other two terms.
+- **AVX-512 cuts the work.**  W0WWV needs 1.76 billion instructions a second where a 5825U needs 3.0, and none of the
+  others has AVX-512.  Its DDR5 may also help; these readings cannot separate the two.
+- **Clients slow the FFT through memory on AMD, and through the clock on SIGMA.**  The AMD hosts held their clocks within
+  0.02 GHz all day.  When their clients moved more data, the FFT finished fewer instructions per tick.  On KPH2 that
+  cost 3.8 points of FFT for each extra GB/s; on B4, 1.5; on N8UR, 2.0.  On SIGMA the clock fell too, from 3.06 to
+  2.42 GHz, as the clients' busy cores rose from 5.6 to 8.6.  Its instructions per tick fell from 2.37 to 2.13 at the
+  same time, and its FFT rose from 47 to 65 %.
+- **KPH2 differs from the 5825U in two ways at once.**  Both use the same kind of core and the same memory.  KPH2 has half
+  the L3, needs 14 % more instructions, reacts about twice as strongly to client traffic, and carries a different
+  client set.  Its FFT plan may explain the instructions and its cache the sensitivity, but nothing here proves either.
+- **radiod alone runs steady.**  On B1, with no clients, the FFT stayed between 62.6 and 62.8 % all day.  The Firebat,
+  also without clients, moved between two levels about 3 points apart, and we don't know why.
+- **The Firebat misses cache most.**  It misses about 68 million cache reads a second, nearly twice the 5825U's figure, with no
+  client on board.  Its one 64-bit channel of memory at 3200 MT/s gives it the narrowest path to memory of any machine here.
+
+Read these figures with their limits:
+
+- The client sets differ, so a lower FFT figure may only mean fewer clients.
+- Memory traffic and busy client cores rose and fell together on every machine.  Passive readings cannot tell which of
+  them slows the FFT; the bench test in [CAPACITY-MEASUREMENT-PLAN.md](CAPACITY-MEASUREMENT-PLAN.md) can.
+- The AMD figures come from the Proxmox hosts' own memory counters, the Intel ones from the memory controller.  The two
+  methods count different things.
+- On N0AX-S, a guest, the FFT's timing goes wrong now and then: one sample averaged −25,038 %, and single readings
+  passed 200 %.  That sample stays out.  SIGMA, on bare metal, also gave three single readings above 150 %, so the
+  sampler can cause them too.  Averages and p95 figures barely feel them.  Its instructions per tick also rose from 1.67 to 1.94 between 18:33 and 20:33Z
+  on 12-17 with no change in its load that we could see.
+- Only the Firebat counted late FFT blocks all day: none, with the worst lag at 1.11 blocks of the 3.8 that garble.  SIGMA
+  gained the counter with v3.99 at 12:05Z on 12-18 and showed none in its last sample, worst lag 0.81.  For the others,
+  write "not counted".
+
+No card yet says how much client traffic a machine tolerates before blocks garble.  That number matters most, and only
+a bench test finds it.
 
 ## 5. The reserve: when do we call a machine full?
 
@@ -176,7 +213,8 @@ two for the system.  Then check the bursts, memory and FFT.  Three rough classes
 | radiod, hf-timestd and WSPR (about 2 cores on average) | 6 cores, with radiod's cache and memory protected |
 | radiod and the full set (about 6 to 7) | 8 cores, protected the same way, or two machines |
 
-If the early reading of W0WWV holds, prefer a CPU with AVX-512 and DDR5 for any machine that carries radiod.
+A full day confirmed that AVX-512 nearly halves the FFT's instructions, so prefer it for any machine that carries
+radiod.  Whether DDR5 matters as well, the bench test must show.
 
 **"One machine can't carry it.  How do I split it?"**  Put the work that cannot wait on one machine and the work that can
 on another.  The receiver machine then needs no protection from clients, because it has none.  The client machine needs
@@ -241,7 +279,8 @@ I propose this order.  None of it exists yet.
 
 - How much client traffic each machine tolerates before blocks garble.
 - Whether most stations lose blocks now.
-- Why W0WWV needs so little: instructions, memory, or both.
+- How much of W0WWV's lead comes from its memory, beyond what AVX-512 explains.
+- Whether memory traffic or busy cores slow the FFT; they moved together everywhere we looked.
 - What each client costs per channel, per band, and on a busy day.
 - How the full set behaves when it receives its channels over a wire.
 - Whether two logical CPUs on one core do 1.2 or 1.6 cores' worth of our decoding.
@@ -249,8 +288,8 @@ I propose this order.  None of it exists yet.
 ## Where the numbers come from
 
 Client costs, network and memory come from the report in hamsci-ops,
-`reviews/2026-12-17-rx888-radiod-requirements/`, with its data.  The machine cards come from the passive readings that run
-until 2026-12-18 14:00Z; this page should take the full day's figures when they arrive.  The AI6VN-1 figures come from
+`reviews/2026-12-17-rx888-radiod-requirements/`, with its data.  The machine cards come from twelve passive readings, 2026-12-17 14:33Z to 2026-12-18 12:33Z, summarised in the same folder's
+`data/arch-passive-24h.csv`.  The AI6VN-1 figures come from
 Rob's tests of 2026-12-16.  Memory traffic on AMD comes from the hosts' own counters.
 
 ## Lessons and course check consulted
