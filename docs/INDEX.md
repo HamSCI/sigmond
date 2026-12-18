@@ -2,7 +2,7 @@
 
 > **Audience:** all
 > **Status:** current
-> **Verified against:** sigmond 127fab9 on 2026-11-19
+> **Verified against:** sigmond a970764 on 2026-12-18
 > **Canonical for:** the map of sigmond/docs
 
 Reading-order map. ★ = canonical — when two docs disagree, the ★ one wins.
@@ -100,7 +100,7 @@ Front door for each audience: [docs/README.md](README.md).
 | [install-redesign.md](install-redesign.md) | Station patterns, hardware-aware install, install-implies-enable vocabulary, 3-step IA |
 | [install-orchestration-design.md](install-orchestration-design.md) | TUI-driven, contract-ordered bring-up design (phases A–C, shipped) |
 | [HOST-CAPACITY-PLANNING.md](HOST-CAPACITY-PLANNING.md) | Draft: matching a station's work to the machines that carry it — demand, supply and reserve, with a measured cost table |
-| [CAPACITY-MEASUREMENT-PLAN.md](CAPACITY-MEASUREMENT-PLAN.md) | Executable measurement plan that answers HOST-CAPACITY-PLANNING's open questions with numbers |
+| [CAPACITY-MEASUREMENT-PLAN.md](CAPACITY-MEASUREMENT-PLAN.md) | The machine test: which parts of a computer (AVX-512, memory, L3, cores, clock) let radiod keep up |
 | [PRODUCER-THREAT-MODEL.md](PRODUCER-THREAT-MODEL.md) ★ | What threatens radiod's core data production, what currently defends it, and what's still exposed |
 | [PACKET-LOSS-DIAGNOSTICS.md](PACKET-LOSS-DIAGNOSTICS.md) ★ | Six-layer diagnostic loop for tracking RTP sequence gaps from kernel UDP buffer to USB starvation |
 | [timing-chain-architecture.md](timing-chain-architecture.md) | GPSDO → gpsd → chrony → hf-timestd timing-stack failure analysis and the idempotent-recovery design |

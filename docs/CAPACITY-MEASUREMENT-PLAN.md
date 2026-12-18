@@ -1,363 +1,182 @@
-# Capacity measurement plan — how much headroom do we actually have?
+# The machine test: which parts of a computer let radiod keep up
 
-> **Audience:** contributor
-> **Status:** plan, not executed
-> **Verified against:** sigmond 4aec0c2 on 2026-08-23 — not re-verified (header only)
-> **Canonical for:** how to measure headroom (unexecuted)
-
-**Status:** action plan, ready to execute. Companion to
-[HOST-CAPACITY-PLANNING.md](HOST-CAPACITY-PLANNING.md), which frames the problem and
-asks the open questions; this document says how to answer them with measurements
-instead of debate.
+> **Audience:** contributor, operator
+> **Status:** plan, not started (for Rob and Michael to review)
+> **Verified against:** sigmond a970764 on 2026-12-18 — a day of read-only readings on ten machines, and the Firebat's own tests
+> **Canonical for:** how we measure what a machine supplies to radiod and its clients
 
-**Why now:** the 2026-08-12 eclipse showed we can stand up an ad-hoc client in about a
-day ([EVENT-CLIENT-PLAYBOOK.md](EVENT-CLIENT-PLAYBOOK.md)). That capability is only
-safe if adding a client is a *calculation* — "this costs X, we have Y left" — rather
-than a gamble that it won't tip radiod over. Today it is a gamble.
-
-## The working hypothesis, stated plainly
-
-**A Ryzen 5825U configured as DASI2 currently does is believed to be over capacity — it
-cannot carry even the existing client set without packet loss.** That is the operator's
-assessment from lived experience, and it is consistent with everything documented: the
-A/B-proven hf-timestd-vs-WSPR failure, the chronic output jitter, the recorder-side
-guards we have accumulated to *accommodate* loss rather than eliminate it.
-
-So this is not a headroom survey with a comfortable answer expected. It is a **deficit
-measurement**, and it carries a decision gate:
-
-> **Acceptance criterion: zero packet loss with the full intended client set.**
-> Not "low," not "tolerable," not "the guards catch it." Zero.
-
-If Phase 5 cannot reach that on this hardware, the plan has still succeeded — it will
-have produced the evidence that the all-in-one DASI2 assumption does not hold, and the
-justification for splitting acquisition from processing. Either outcome is a result.
-What we cannot keep doing is accommodating a loss whose cause we have not measured.
-
----
-
-## ⚡ 2026-08-13: the premise is wrong — it is memory, not the USB deadline
-
-Phase 2's first real baseline (2 h, privileged meter, production load) found
-the loss and it is not what this plan was built to look for.
-
-**The mechanism.** radiod's own log, at the one minute that carried 8.68 s of
-the run's 10.9 s deficit:
-
-    RX888 RTP<->GPS offset STEPPED +3.483 s over 3.5 s
-    (~451,340,000 samples missing; USB xfer failures +0)
-
-`USB xfer failures +0`. The drain was working. radiod could not get
-scheduled, because the kernel was OOM-killing `timestd-core-recorder` —
-**15 times on 2026-08-13 alone, roughly hourly**.
-
-**The shape.** Median per-minute deficit **0.0000 s**. Outside the stalls
-radiod is perfect. This is rare catastrophes, not the continuous 133-241 ppm
-drip the earlier runs appeared to show — and it retroactively puts those
-readings in doubt, since a handful of OOM stalls in a 2 h window looks
-exactly like a steady rate when you only measure the endpoints.
-
-**It is not a leak.** `timestd-core-recorder`'s 3.14 GB peak is its designed
-working set: 9 x 220 MB rings + ~1.3 GB baseline, documented in its unit
-file. A previous operator already tried `MemoryHigh=3G` and removed it —
-throttling made the recorder miss its 180 s watchdog. Do not re-try that.
-
-**The arithmetic.** Per-service cgroup peaks, measured:
-
-| | |
-|---|---|
-| Sum of service **peaks** | **10.73 GB** |
-| Dev tooling on the box (vscode-server + extension) | 1.15 GB |
-| **VM RAM** | **9.32 GB** |
-| Swap | none |
-| Sum of declared `MemoryMax` caps | ~28.6 GB |
-
-Current usage is only 4.72 GB, which is why it survives most hours. When
-several services peak together it does not. And the caps are individually
-sane but collectively meaningless: **nothing enforces a total**, which is
-this plan's own thesis arriving in the memory dimension instead of the CPU
-one.
-
-**No headroom above.** The Proxmox host (192.168.1.244) has 11 GB total,
-0 available, and hands 9831 MB to the single VM. The VM cannot be given
-more without more physical RAM.
-
-So Phase 5b's decision gate is reachable earlier and by a different route
-than expected: on this hardware the DASI2 client set does not fit in RAM,
-and no amount of URB depth, IRQ affinity or CAT partitioning changes that.
-Phases 2-5 below should be re-read with memory as a first-class axis.
-
----
-
-## The missing primitive
-
-Everything downstream — cost per client, admission control, tier policy — depends on
-one thing we cannot currently do: **measure how close radiod is to missing its
-deadline.**
+[HOST-CAPACITY-PLANNING.md](HOST-CAPACITY-PLANNING.md) starts from the job and asks which machine can do it.  This page
+says how to find out.  It does not grade machines.  It asks which parts of a machine decide whether radiod keeps up:
+AVX-512, the type and speed of memory, the size and layout of the L3 cache, the number of cores, and the clock.  Once
+we know which parts matter, we can name a machine for a job before we buy it.
 
-The constraint is hard and unforgiving. The RX888 runs at 129.6 Msps × 16 bit =
-**259 MB/s, continuously, with no flow control**. If radiod does not drain the xHCI
-ring in time, those samples are gone.
+## 1. What a day of readings already tells us
 
-| In-flight ring budget | Time to overrun at 259 MB/s |
-|---|---|
-| 1 MB | 3.9 ms |
-| 4 MB | 15.4 ms |
-| 16 MB | 61.7 ms |
+From 14:33Z on 2026-12-17 to 12:33Z on 2026-12-18 we read ten machines for 10 minutes every 2 hours, without changing
+anything.  Section 4 of the planning page holds the cards.  Three facts shape this plan.
 
-So the question "how much headroom is there?" is really "how much slack is there
-between radiod's worst-case scheduling latency and that budget?" Nobody has measured
-either number.
+First, the FFT's work stays fixed on each machine.  The share of a core it keeps busy equals
 
-**Worse, our existing instrumentation is blind to the failure.** On 2026-08-12 a 90 s
-passive RTP sequence-gap count on both bee1 and B4 returned **0.000000% loss** — while
-B4 carried 46 SSRCs and 310,501 packets. That result is real but says nothing about
-USB-layer loss, because samples dropped *before* radiod forms a packet produce a
-**continuous RTP sequence containing fewer real samples**. The signature is an RTP↔GPS
-*step*, not a gap. Any capacity work that measures sequence gaps will conclude
-everything is fine right up until it isn't.
+    instructions each second  /  (instructions per clock tick  x  clock ticks each second)
 
-**And the instrument itself can lie in the other direction.** On 2026-08-13 a
-second 2 h drain run reported deficits 132% worse than the first, with 35,236 RTP
-sequence losses where the first run had zero. It was not radiod. The per-channel
-losses were **5871, 5877, 5872, 5871, 5874, 5871** — six independent channels
-agreeing to 0.1%, which is the fingerprint of a *receiver-side* socket overflow
-discarding whatever arrives, not of a source dropping samples. (Genuine
-radiod-side deficits differ across channels by ~80%.) `Udp RcvbufErrors` on the
-host confirmed it, and the context sampler showed why: mean load 7.39 with
-wspr-recorder at 107% CPU, against ~11% when the run started. A 16 MB
-`SO_RCVBUF` was not enough under that load.
-
-So the measuring tool starves on exactly the load it exists to measure, and
-reports phantom loss when it does. **Both failure modes must be fixed before
-Phase 1 produces a number anyone should act on:**
-
-* a much larger `SO_RCVBUF`, and `SCHED_FIFO` on the listener
-* per-run `RcvbufErrors` deltas recorded beside the deficit, so a starved run
-  **declares itself** instead of masquerading as radiod loss
-* per-channel loss spread reported as a first-class output — uniformity across
-  channels is the tell that the reading is the instrument's, not the source's
-
-**Known recurring load events, which any measurement window must dodge or
-account for** (found 2026-08-13 while clearing the decks):
-
-* `grape-daily.service` — fires **01:01 UTC daily**, runs ~3.5 h wall for
-  **1 h 47 min CPU and a 2.6 GB memory peak**. It overlapped 72 of drain run
-  2's 120 minutes. Note the honest limit of that observation: load1 averaged
-  8.04 in the 53 minutes *before* it started and 7.01 after, so it is **not**
-  the dominant driver and does not by itself explain that run's starvation.
-  It is a confound to control, not a culprit to blame.
-* `mag-recorder-upload.timer` — 03:07 UTC daily; small.
-* B4's idle-ish baseline sits around **load 7–8** with radiod at ~112% and
-  hf-timestd at ~91–141% CPU. Understanding that floor is arguably Phase 2's
-  real question, ahead of measuring anything added on top.
-
-A corollary for Phase 3, which stops clients one at a time: any A/B taken hours
-apart is confounded by decode load that swings by an order of magnitude across
-the day. Either randomise and interleave the A and B conditions, or record the
-load alongside every measurement and discard runs that are not comparable. The
-2026-08-13 pair had to be discarded on exactly this ground — the fusion logging
-change it was meant to evaluate remains unmeasured.
-
----
-
-## Phase 1 — Build the margin meter
-
-*No configuration changes. Instrumentation only. Runs on any host.*
-
-Three instruments, combining into one scalar.
-
-**A. Scheduling latency** — the numerator of the margin.
-
-    cyclictest -p 99 -a <radiod-core> -t 1 -m -D 24h -h 400
-
-Gives max and p99.9 wake-up latency on radiod's isolated core. This is the closest
-proxy we have for "could the drain thread have been late?"
-
-**B. Drain health** — the endpoint that actually matters.
-
-* radiod's own overrun/drop counters (`rx888.c` step logging already exists in the fork)
-* **RTP↔GPS step events** per hour — the true USB-loss signature
-* *Not* RTP sequence gaps. Keep counting them, but as a network check only.
-
-**C. Cache pressure** — the mechanism rob identified (radiod is L1/L2-hit-rate bound,
-not core-count bound).
-
-* `perf stat -e LLC-loads,LLC-load-misses -p <radiod-pid>`
-* or resctrl MBM counters once `/sys/fs/resctrl` is mounted (`cat_l3`, `mba`, `rdt_a`
-  are present on both the 5700U and 5825U and currently unused)
-
-**Deliverable:** a `margin` scalar, published like any other health metric:
-
-    margin = (ring_budget_ms − p99.9_latency_ms) / ring_budget_ms
-
-**Exit criterion:** the meter runs unattended for 24 h on one host and produces a
-number.
-
----
-
-## Phase 2 — Baseline the floor
-
-*radiod only. Every client stopped.*
-
-Run the meter for 24 h with nothing else on the box. This is the best the host can
-ever do.
-
-**Exit criterion:** zero steps, zero overruns, and a recorded p99.9 latency. If the
-floor is not clean, stop — no capacity work is meaningful until it is.
-
-Run on **bee1 (bare metal, radiod-only)** and **B4 (KVM guest, full suite)**. The
-delta between them is the virtualization answer we currently only suspect. Note what
-2026-08-12 already ruled out on B4: vCPU steal (0.02%), ballooning, deep C-states, and
-USB emulation (it is proper VFIO passthrough of both xHCI controllers). Still open:
-AVIC is **disabled** while the passed-through controller generates 1,206 irq/s and
-2,537 irq_window_exits/s, and all of those interrupts land on host cpu3 — inside the
-range pinned to guest vCPUs.
-
----
-
-## Phase 3 — Cost per client, measured not declared
-
-Start clients **one at a time**, 2 h each, recording Δmargin, ΔLLC-miss-rate and
-Δstep-rate against the Phase 2 baseline.
-
-This produces the cost table [HOST-CAPACITY-PLANNING.md](HOST-CAPACITY-PLANNING.md)
-asks for, but observed rather than asserted — which also answers its open question 6
-("what we can measure vs what we have to declare") for everything except cache
-footprint.
-
-Suggested order, cheapest first: `mag-recorder` (non-radiod), `meteor-scatter`,
-`psk-recorder`, `wspr-recorder`, `hf-timestd` (expected worst — 9 channels, and the
-A/B-proven cause of the +2.0 s WSPR anchor corruption).
-
-**Exit criterion:** a table of `client → Δmargin, Δchannels, ΔLLC-misses`.
-
----
-
-## Phase 4 — Find the knee
-
-Add synthetic load until the first step or overrun appears. **That number is the
-capacity.**
-
-`event-recorder` is the natural load generator — it is a generic recorder that opens
-N channels with specified characteristics and does nothing else with them, so it adds
-radiod-side load without adding decode load. Ramp channels 1, 2, 4, 8, 16… and watch
-the margin fall.
-
-This separates two things that have always been conflated:
-
-* **radiod-side cost** — more channels to filter and emit (the hf-timestd failure mode)
-* **consumer-side cost** — decode bursts evicting cache (the jt9/WSPR failure mode)
-
-**Exit criterion:** "this host sustains N channels at the current configuration, and
-the first degradation appears at N+1." A number you can hand to anyone proposing a new
-client.
-
----
-
-## Phase 5 — Widen the margin, then re-measure
-
-Only after Phases 1–4 give a before-number. Ordered by expected value:
-
-1. **Increase URB depth.** The single highest-value change: it widens the deadline
-   linearly and costs only RAM. There are no buffer/URB knobs in bee1's radiod config
-   today, so it runs whatever `rx888.c` defaults to. Find that number; raise it. 4 ms
-   → 62 ms of tolerance changes the problem's character.
-2. **`irqaffinity=`** on the kernel cmdline — **absent on bee1 today.** `isolcpus`
-   stops tasks, *not* interrupts; every xHCI IRQ is currently affine to `0-15`. Push
-   general IRQs to the non-radiod CCX and pin each controller's IRQs to the CCX that
-   consumes its samples.
-3. **`libusb_event` thread priority.** Observed on bee1: `proc_rx888` is SCHED_FIFO
-   prio 2 and `fft` is prio 1, but **`libusb_event` is SCHED_OTHER** — the thread
-   closest to the hardware deadline is the only one not real-time. ⚠ This is inference
-   from a thread listing, not from reading `rx888.c`; confirm with Phil/rob before
-   changing it.
-4. **Mount resctrl and reserve L3** for radiod via CAT; throttle decoder groups with
-   MBA. The only *enforced* cache isolation available, and essential on a unified-L3
-   host like the 5825U where pinning alone cannot isolate.
-5. **`LimitMEMLOCK=infinity` + `mlockall()`** to remove major page faults from the
-   drain path.
-6. **On B4 specifically:** test `kvm_amd.avic=1`, and move the `vfio-msix` IRQs to host
-   cpu14/15 (outside the vCPU range). Both reversible; measure, don't assume.
-
-**Exit criterion:** Phase 4 re-run showing the new knee, and the improvement
-attributable to each change.
-
----
-
-## Phase 6 — Turn the number into admission control
-
-The durable answer to "adding a client must not clog the drain" is not knowledge, it
-is **enforcement**.
-
-* Extend the client contract so each client declares its cost — the fields
-  [HOST-CAPACITY-PLANNING.md](HOST-CAPACITY-PLANNING.md) proposes (`tier`,
-  `cpu_sustained`, `cpu_burst`, `cache_footprint`, `instances_per_cycle`) plus the one
-  the measurements show matters most: **`ka9q_channels`**, which `inventory --json`
-  already reports.
-* Add `smd admin diag capacity`: tally declared costs against the host's *measured*
-  capacity from Phase 4, and warn — or refuse — when a new client would exceed it.
-* Add the check to `smd apply` and to bring-up, so it is on the forward path rather
-  than an audit someone remembers to run.
-
-That closes HOST-CAPACITY-PLANNING.md's open question 5 (contract vs catalog) in favour
-of the contract, because Phase 3 will have shown that costs are measurable per client
-and change when clients change.
-
----
-
-## Phase 5b — The decision gate
-
-After Phase 5's fixes are measured, re-run Phase 3 with the **full intended client
-set** — including headroom for one ad-hoc event client, since that capability is a
-requirement, not a bonus.
-
-**If margin holds and steps are zero:** the all-in-one DASI2 shape works, and Phase 6
-turns the measured capacity into enforcement.
-
-**If it does not:** we have quantitative evidence that a single 5825U cannot carry
-acquisition plus the client suite at zero loss, and the answer is architectural:
-
-* **Split acquisition from processing.** A radiod-only host does nothing that can
-  burst — no decode spike, no packaging job, no upload — which removes the interference
-  classes rather than scheduling around them. bee1 already runs this way (`ttl = 1`,
-  "no local decode here", `isolcpus=0-7`), so the pattern is proven, only unformalised.
-* The 5700U's **split L3 (2 × 4 MiB)** suits a two-radiod acquisition node — one per
-  CCX, one RX888 per xHCI controller — while the 5825U's **unified 16 MiB L3** suits a
-  client host, where a large shared cache helps decoders and there is no drain loop to
-  protect.
-* Cost of the trade, stated honestly: this **relocates** loss risk from the cache
-  domain to the network domain — IGMP snooping/querier, switch buffers, client
-  `rcvbuf`, and the timing anchor now travelling over the wire in the status stream.
-  Good trade, because the network is measurable and has headroom, but not free.
-
-This is exactly the "when do tactical fixes stop and architectural change start"
-question that [HOST-CAPACITY-PLANNING.md](HOST-CAPACITY-PLANNING.md) leaves open —
-answered with a measurement instead of a judgement call.
-
----
-
-## What each phase buys
-
-| Phase | Answers |
-|---|---|
-| 1 | Can we see the problem at all? |
-| 2 | Is the floor clean, and does virtualization cost us? |
-| 3 | What does each existing client cost? |
-| 4 | **What is our capacity?** |
-| 5 | How much can we buy back? |
-| 5b | **Can this hardware reach zero loss — or must the architecture change?** |
-| 6 | How do we stop anyone spending more than we have? |
-
-Phases 1–2 are pure instrumentation and can run during normal operation. Phase 3
-requires stopping clients one at a time. Phase 4 adds synthetic load and should run in
-a quiet period. Phase 5 changes host configuration. Phase 6 is code.
-
-**Do not start before the Perseid peak has passed** — Phases 3–5 all perturb a
-production station.
-
----
-
-*Written 2026-08-12 after the eclipse capture, from measurements taken that day on
-bee1 and B4. See [`project_post_freeze_queue`] in operator memory for the tracked
-work items.*
+and the first term never moved by more than 1.5 % on any machine all day.  So each test below asks what changes the
+second and third terms, and what changes the first from one machine to the next.
+
+Second, the machines differ in the first term.  W0WWV, the only one with AVX-512, needs 1.76 billion instructions a
+second.  The 5825Us need 3.0, KPH2's 5560U 3.43 and the Firebat's N100 3.59.
+
+Third, clients hurt the FFT in two ways.  On the AMD hosts the clock held still, and the instructions per tick fell as
+client memory traffic rose: by up to 11 % on KPH2.  On SIGMA's Intel chip the clock itself fell, from 3.06 to 2.42 GHz,
+as more client cores ran.  But on every machine memory traffic and busy cores rose together, so passive readings cannot
+say which one does the harm.  A test must move them apart.
+
+The Firebat has already given us two answers:
+
+| Firebat, radiod alone | FFT average / p95, % of a core | Memory traffic average / p95, GB/s | Busy cores, p95 |
+|---|---|---|---|
+| As it runs, radiod up 31 h | 69.8 / 76.2 | 9.08 / 11.46 | 2.08 |
+| `cached = false`, fresh start | 71.5 / 77.4 | 8.39 / 10.76 | not read |
+| Cached stores, sigmond's 5-minute snapshot off | 71.7 / 73.0 | 8.94 / 9.57 | 1.20 |
+
+Both later rows followed a fresh start of radiod, so compare them with each other first.  Turning off cached stores
+cut memory traffic by 8 % and did not speed the FFT, so the default suits the N100.  Stopping
+one housekeeping job cut the FFT's busy figure by 3 points and its memory peaks by a sixth, on a machine with no clients.
+None of the three garbled a block or lost a USB transfer.  The snapshot job has since become on-demand (sigmond branch
+`snapshot-on-demand`).
+
+## 2. What we measure, every time
+
+Each step records, for each 10-minute stretch:
+
+- the FFT thread's busy share of a core, average and p95;
+- its instructions each second, instructions per tick, clock and cache misses, from its own counters;
+- radiod's late-FFT counter and its worst lag, in blocks; a block garbles at about 3.8;
+- USB transfer failures;
+- memory traffic, from the memory controller on Intel and from resctrl on AMD;
+- busy cores outside radiod.
+
+The late-FFT counter decides pass or fail.  A machine without it cannot take part in steps 2 to 4, because it cannot
+tell us when it fails.  Today the Firebat, AI6VN-1, KJ6MKI and SIGMA have it; v3.99 brings it to the rest.
+
+The sampler that took the day's readings (`passive.py`, in hamsci-ops `reviews/2026-12-17-rx888-radiod-requirements/data/`)
+already records all of these.  Single readings above 100 % appeared on N0AX-S and on SIGMA.  Use averages and p95
+figures, and treat a single reading as a hint.
+
+## 3. The machines, and what each can test
+
+Only a bench machine may lose data on purpose.  Everything else gets read, never pushed.
+
+| Machine | CPU | What it offers the test | What we may do |
+|---|---|---|---|
+| Firebat | N100, 4 cores, 6 MB L3, one channel LPDDR5 | the smallest machine that keeps up; no cache controls | anything; Michael's bench |
+| B1 | 5700U, 8 cores, L3 in two 4 MB halves, DDR4-3200 | two cache halves, cache and traffic controls; ran two receivers until 12-17 | steps 2 and 3 only in a window Michael approves, because B1A's data goes to Zenodo |
+| B4 | 5825U, 8 cores, 16 MB L3, DDR4-3200 | the commonest station type, with cache and traffic controls | only with Rob's yes; B4 already carries Rob's own tests |
+| SIGMA | i5-1340P, two kinds of core, LPDDR5-6000 | the falling clock | read only; it carries the v3.99 canary and the GPS-absent timing test |
+| W0WWV | 8745HS, AVX-512, DDR5-5600 | the only AVX-512 machine | read only, unless its operator agrees to step 2 |
+| KPH2 | 5560U, 8 MB L3 | the 5825U's core with half the cache | read only without Rob's OK |
+| AC1SN | 7735U | a newer core without AVX-512 that takes DDR5 | read only, and frozen until after 12-19 |
+| AC0G-ND, N8UR, N0AX-S, KFS | 5800H, 5825U, 5560U | more cards | read only |
+
+AC1SN matters more than its size suggests.  If it carries DDR5, it lets us weigh DDR5 against AVX-512, the two things
+that W0WWV has together.  Check its memory first.
+
+## 4. The steps
+
+**Step 1: radiod alone.**  Run radiod with no clients for 24 hours and record its floor: the FFT's instructions, ticks
+and clock, its worst lag, and its own memory traffic.  B1 and the Firebat have already done this, passively.  On B4 it needs Rob's
+yes.  Stations skip it, because their clients must keep running.  Then repeat with each knob below set
+one way at a time, an hour each, to see what each knob does to the floor.
+
+**Step 2: memory traffic in steps, up to the point where blocks garble.**  On the cores radiod does not use, run a
+program that only copies memory, at a rate we raise in steps of about 2 GB/s, 10 minutes a step.  Stop at the first
+late block, or when the worst lag passes 3 blocks.  Read the traffic from the counters, never from the program's own
+setting.  The answer for each machine and setting has two parts: how many points of FFT each GB/s costs, and the level
+at which blocks start to garble.  Because the copy program keeps few cores busy, this step measures memory traffic
+apart from busy cores.
+
+**Step 3: CPU bursts on the clients' schedule.**  Our clients start together in the first seconds of each minute.  On
+the same spare cores, start a burst at second 0 of each minute that keeps 2, 4, 6, then 8 cores busy for 15 seconds.
+Run each size twice: once with arithmetic that stays in each core's own cache, and once with a burst that also moves
+memory.  The first kind shows what busy cores do by themselves, as through SIGMA's falling clock.  The second shows what the two do together.  An hour at each size.
+
+**Step 4: the real clients, to check the prediction.**  From steps 1 to 3, predict the FFT's busy figure and worst lag
+for a client set, using the cost table on the planning page.  Then run that set on the machine for seven days, the
+pass mark Michael set, and compare.  If the measured figure lands well off the prediction, the model misses something,
+and we fix the model before we trust it on another machine.
+
+**Step 5: only on bench machines.**  Steps 2 and 3 garble blocks on purpose, so they run only on the Firebat, on B1 in
+an approved window, and on B4 with Rob's yes.  Post a LOCK on the bus before each window, and mark the data a step may
+spoil.
+
+## 5. The knobs: one part at a time, on one machine
+
+Comparing two machines changes many parts at once.  On one machine we can change one part and hold the rest:
+
+| Part | How to change it on a bench machine | Where it works |
+|---|---|---|
+| Clock | cap the highest frequency with `cpupower` | all three bench machines |
+| Cores for clients | take client cores offline | all |
+| Cores for radiod | give radiod one core or two; the one-core rule never had a test | B1 |
+| L3 for radiod | reserve or shrink radiod's share of L3 with resctrl | B1 and B4; the N100 offers no such control |
+| Memory traffic | cap the other programs' traffic with resctrl | B1 and B4 |
+| Memory speed | lower it in the firmware settings | wherever someone can reach the machine; needs a restart |
+| Memory channels | run with one memory module instead of two | B1, by hand; the Firebat has only one |
+| FFT plan | make a new plan, or borrow another machine's | all; only on a machine of the same type |
+| AVX-512 | start the kernel with AVX-512 hidden, so radiod falls back to AVX2 | only W0WWV, and only if its operator agrees |
+
+Shrinking radiod's L3 share on B4 from 16 MB toward 8 MB asks the question that KPH2 raises without the other
+differences.  The AVX-512 test asks W0WWV's question without the memory difference.  We have no bench machine with
+AVX-512; until we do, AC1SN's passive reading gives the nearest answer.
+
+## 6. What the results will decide
+
+- **Which part to pay for.**  If the copy program in step 2 garbles blocks at a level that tracks memory speed, buy
+  memory.  If it tracks L3, buy cache.  If the bursts in step 3 matter more than traffic, buy cores or split the
+  machine.
+- **The limits on the planning page.**  Step 2's garbling point fills the empty cell, "client memory traffic below the
+  level that garbles blocks on that machine".  Step 3 tests whether "FFT busy at or below 80 %" leaves enough room.
+- **When to split.**  If no knob on a 5825U leaves room for the full set at zero loss, the answer becomes two machines,
+  and the planning page says how.
+
+## 7. Looking ahead: more than one receiver
+
+phase-engine may one day combine several receivers that share a clock.  We don't plan for it here, but the test should
+not assume one receiver.  Record every figure per receiver.  When B1 can spare a window, run step 2 with two receivers,
+one in each half of its L3, to see whether a split cache suits a machine that carries two.
+
+## 8. What became of the August plan
+
+This page replaces a plan written on 2026-08-12.  Three of its findings carry forward.  The margin meter it asked for now
+exists: radiod's late-FFT counter and worst lag.  Its discovery that memory ran out before CPU did lives on in the memory
+budget of the planning page.  And its warning about the instrument holds: a listener that starves under load reports
+loss that radiod never caused, the same on every channel.  Read the loss counters inside radiod, not only at a client.
+Its proposals for USB buffers, interrupts and cache reservation moved to the planning page's section 7, and its
+admission control to section 8.
+
+## 9. What we don't know yet
+
+- Which machines garble blocks today.  Most have not had the counter long enough to say.
+- Why the Firebat's FFT moves between two levels 3 points apart, with no clients on board.
+- Why N0AX-S's instructions per tick rose by a sixth on the evening of 12-17.
+- Whether a copy program's traffic hurts the FFT the way client traffic does.  Step 4 checks.
+- What memory AC1SN carries.
+
+## Where the numbers come from
+
+The day's readings, their summary `data/arch-passive-24h.csv` and the scripts sit in hamsci-ops
+`reviews/2026-12-17-rx888-radiod-requirements/`.  The Firebat results come from its tests early on 2026-12-18,
+recorded in ledger `radiod-dedicated-box-bench`.
+
+## Lessons and course check consulted
+
+From hamsci-ops `lessons/`:
+
+- Timing lesson 6, find the regime before blaming the obvious cause: memory traffic and busy cores moved together, so
+  steps 2 and 3 move them apart before we blame either.
+- Timing lesson 3, an average of noise can look like a measurement: section 2 trusts averages and p95 figures, never a
+  single reading.
+- Fault classes 6 and 8, success reported without proof and samples counted wrong: a machine without the late-FFT counter
+  takes no part in steps 2 to 4.
+- Course check 2026-12-15, D1 (memory budget), D3 (each loss ruler has its own floor), D4 (B4 carries two benches) and
+  D7 (the one-core fence never had an A/B): D1 sets section 8; D3 sets section 2; D4 keeps B4 to Rob's yes; the "cores for
+  radiod" knob gives D7 its A/B on B1.

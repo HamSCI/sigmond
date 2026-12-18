@@ -2,7 +2,7 @@
 
 > **Audience:** contributor
 > **Status:** shipped
-> **Verified against:** sigmond 4aec0c2 on 2026-08-23 — not re-verified (header only)
+> **Verified against:** sigmond a970764 on 2026-12-18 — not re-verified (one reference line changed)
 > **Canonical for:** what threatens radiod data production
 
 What threatens radiod's core data production, what currently defends it,
@@ -330,7 +330,7 @@ the amplification factor at the top of this document matters so much.
 
 - `docs/PACKET-LOSS-DIAGNOSTICS.md` — diagnosing loss after the fact
 - `docs/HOST-CAPACITY-PLANNING.md` — workload tiers and capacity levers
-- `docs/CAPACITY-MEASUREMENT-PLAN.md` — the CAT analysis this finally acted on
+- `docs/CAPACITY-MEASUREMENT-PLAN.md` — the machine test; its August 2026 version, in git history, held the CAT analysis this finally acted on
 - `etc/environment.example.toml` — thresholds that make drift visible
 - hf-timestd `docs/T6-BLOCK-SLIP-ROOT-CAUSE-2026-08-10.md` — why the RX888
   IRQ belongs *on* radiod's cores
