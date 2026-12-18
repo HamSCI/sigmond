@@ -25,7 +25,9 @@ The work happens when someone looks, and not otherwise:
 Until 2026-12-18 a timer wrote all eleven every 5 minutes whether anyone
 looked or not: about 37 s of CPU a run on AC0G-SIGMA, most of it each
 client's `inventory` and `validate` run by `smd admin validate`.  Those
-runs now carry SIGMOND_CLIENT_CACHE=1 (see sigmond.clients.cli).
+runs now carry SIGMOND_CLIENT_CACHE=1 (see sigmond.clients.cli), and each
+command runs in a fork of the smd that writes the snapshots
+(forked_run), which skips smd's start-up of about 0.7 s of CPU each.
 
 The files are 0640 root:sigmond-status; station-web's user joins that
 group.  SNAPSHOT_COMMANDS names every command station-web relies on.
@@ -37,11 +39,14 @@ import grp
 import json
 import os
 import re
+import selectors
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
 import time
+import traceback
 from pathlib import Path
 from typing import Callable, Dict, Iterable, List, Optional
 
@@ -183,6 +188,100 @@ def _run_one(name: str, args: List[str], run: Callable, now: Callable,
     return envelope
 
 
+def _exit_code(code) -> int:
+    """SystemExit's code as a process exit status."""
+    if code is None:
+        return 0
+    if isinstance(code, int):
+        return code & 0xFF
+    print(code, file=sys.stderr)
+    return 1
+
+
+def forked_run(entry: Callable[[], int]) -> Callable:
+    """A stand-in for subprocess.run that runs `smd <args>` in a fork of the
+    smd already running, through `entry` (bin/smd's main), instead of
+    starting smd again.
+
+    A fresh smd costs about 0.7 s of CPU on SIGMA before it does anything:
+    two interpreter starts (the venv re-exec) and compiling bin/smd.  A fork
+    skips both.  Each command still gets its own process, so one that hangs,
+    exits or crashes leaves the others alone, the timeout still kills it,
+    and anything it starts writes to the captured pipes.  Takes and returns
+    what _run_one passes to and expects from subprocess.run.
+    """
+    def run(cmd, stdin=None, capture_output=True, text=True, errors="strict",
+            timeout=None, env=None):
+        cmd = list(cmd)
+        # Buffered output would otherwise reach the fork and print twice.
+        sys.stdout.flush()
+        sys.stderr.flush()
+        out_r, out_w = os.pipe()
+        err_r, err_w = os.pipe()
+        pid = os.fork()
+        if pid == 0:                                   # the command
+            code = 1
+            try:
+                os.close(out_r)
+                os.close(err_r)
+                null = os.open(os.devnull, os.O_RDONLY)
+                os.dup2(null, 0)
+                os.dup2(out_w, 1)
+                os.dup2(err_w, 2)
+                sys.stdin = open(0, "r", closefd=False)
+                sys.stdout = open(1, "w", closefd=False)
+                sys.stderr = open(2, "w", closefd=False)
+                signal.signal(signal.SIGINT, signal.SIG_DFL)
+                if env is not None:
+                    os.environ.clear()
+                    os.environ.update(env)
+                sys.argv = cmd
+                try:
+                    code = _exit_code(entry())
+                except SystemExit as exc:
+                    code = _exit_code(exc.code)
+                except BaseException:
+                    traceback.print_exc()
+                    code = 1
+            finally:
+                try:
+                    sys.stdout.flush()
+                    sys.stderr.flush()
+                finally:
+                    os._exit(code)
+        os.close(out_w)
+        os.close(err_w)
+        chunks = {out_r: [], err_r: []}
+        deadline = None if timeout is None else time.monotonic() + timeout
+        sel = selectors.DefaultSelector()
+        for fd in chunks:
+            sel.register(fd, selectors.EVENT_READ)
+        try:
+            while sel.get_map():
+                left = None if deadline is None else deadline - time.monotonic()
+                if left is not None and left <= 0:
+                    os.kill(pid, signal.SIGKILL)
+                    os.waitpid(pid, 0)
+                    raise subprocess.TimeoutExpired(cmd, timeout)
+                for key, _ in sel.select(left):
+                    data = os.read(key.fd, 65536)
+                    if data:
+                        chunks[key.fd].append(data)
+                    else:
+                        sel.unregister(key.fd)
+        finally:
+            sel.close()
+            os.close(out_r)
+            os.close(err_r)
+        _, status = os.waitpid(pid, 0)
+        out, err = b"".join(chunks[out_r]), b"".join(chunks[err_r])
+        if text:
+            out, err = out.decode(errors=errors), err.decode(errors=errors)
+        return subprocess.CompletedProcess(cmd, os.waitstatus_to_exitcode(status),
+                                           stdout=out, stderr=err)
+    return run
+
+
 def write_snapshots(names: Iterable[str], out_dir: Path,
                     run: Optional[Callable] = None,
                     now: Optional[Callable] = None,
@@ -314,16 +413,21 @@ def _print_written(names: List[str], written: Dict[str, dict]) -> int:
 
 
 def cmd_write(only: Optional[str] = None, request: bool = False,
-              static: bool = False) -> int:
+              static: bool = False,
+              entry: Optional[Callable[[], int]] = None) -> int:
     """`smd admin snapshot write [--only NAME | --request | --static]`.
 
     Exits 0 once every envelope is written, whatever the commands
     returned (each envelope records its own command's failure), and 1
     when any snapshot file could not be written.
+
+    `entry`, bin/smd's main, runs each command in a fork of this smd
+    (forked_run); without it each command starts smd afresh.
     """
+    run = forked_run(entry) if entry is not None else None
     if request:
         names: List[str] = []
-        written = write_requested(REQUEST_DIR, OUT_DIR, names_out=names)
+        written = write_requested(REQUEST_DIR, OUT_DIR, run=run, names_out=names)
         if written is None:
             print("no refresh: no request waiting")
             return 0
@@ -332,4 +436,4 @@ def cmd_write(only: Optional[str] = None, request: bool = False,
         names = list(TIMER_NAMES)
     else:
         names = [only] if only else list(SNAPSHOT_COMMANDS)
-    return _print_written(names, write_snapshots(names, OUT_DIR))
+    return _print_written(names, write_snapshots(names, OUT_DIR, run=run))
