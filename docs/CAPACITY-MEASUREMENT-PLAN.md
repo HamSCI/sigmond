@@ -53,13 +53,19 @@ Each step records, for each 10-minute stretch:
 - radiod's late-FFT counter and its worst lag, in blocks; a block garbles at about 3.8;
 - USB transfer failures;
 - memory traffic, from the memory controller on Intel and from resctrl on AMD;
-- busy cores outside radiod.
+- busy cores outside radiod, and the clock those cores actually reach;
+- each client socket's dropped packets, from `/proc/net/udp`;
+- the kernel's page-migration and compaction counters (`pgmigrate_*`, `compact_*` in `/proc/vmstat`), which Rob tied to
+  some FFT input stalls on 2026-12-19.
 
 The late-FFT counter decides pass or fail.  A machine without it cannot take part in steps 2 to 4, because it cannot
 tell us when it fails.  Today the Firebat, AI6VN-1, KJ6MKI and SIGMA have it; v3.99 brings it to the rest.
 
 The sampler that took the day's readings (`passive.py`, in hamsci-ops `reviews/2026-12-17-rx888-radiod-requirements/data/`)
-already records all of these.  Single readings above 100 % appeared on N0AX-S and on SIGMA.  Use averages and p95
+already records the first six, apart from the clock.  The clock, the drops and the kernel counters come new on 2026-12-19
+and need adding.  [HOST-CAPACITY-PLANNING.md](HOST-CAPACITY-PLANNING.md)
+sections 4 and 5 say why: B2 lost packets unnoticed because its client cores ran at 1.4 GHz, and nothing we read
+counted the loss.  Single readings above 100 % appeared on N0AX-S and on SIGMA.  Use averages and p95
 figures, and treat a single reading as a hint.
 
 ## 3. The machines, and what each can test
