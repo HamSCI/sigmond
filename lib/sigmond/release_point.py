@@ -36,6 +36,10 @@ MAX_MOVED = 2
 # install.sh: each moves only with its owner, in a full release.
 FIXED_ROWS = frozenset({PROXMOX_ROW, "ka9q-radio", "ft8_lib", *NATIVE_CONSTANTS})
 
+# The fixed rows an exception may move: those bless-point.sh checks against
+# their owner (ka9q-radio against ka9q-python's compat pin, gate 3).
+EXCEPTION_ROWS = frozenset({"ka9q-radio"})
+
 # Preamble lines that name the image.  The point Release ships none.
 _IMAGE_LINES = ("image_sha256:",)
 
@@ -69,8 +73,9 @@ def moved_rows(base: ReleaseList, point: ReleaseList, *, exception: bool = False
     Refuses a list that does not follow the base, one that adds or drops a
     row, one that moves a fixed row, and one that moves none or more than
     MAX_MOVED.  ``exception`` (bless-point.sh --exception, a reason a person
-    gave) lifts the fixed-row rule and the cap, but never lets a point move
-    the image: a point release has none (v3.99.1, radiod's memory lock)."""
+    gave) lifts the cap and frees the fixed rows in EXCEPTION_ROWS, whose
+    owner bless-point.sh checks; the image and the rest stay fixed
+    (v3.99.1, radiod's memory lock)."""
     if prev_of(point.version) != base.version:
         raise PointError(f"list version {point.version} does not follow {base.version} "
                          f"(it follows {prev_of(point.version)})")
@@ -85,7 +90,7 @@ def moved_rows(base: ReleaseList, point: ReleaseList, *, exception: bool = False
              for n in sorted(base.components) if base.components[n] != point.components[n]}
     if not moved:
         raise PointError(f"{point.version} moves no pin from {base.version}")
-    fixed = sorted(set(moved) & (frozenset({PROXMOX_ROW}) if exception else FIXED_ROWS))
+    fixed = sorted(set(moved) & (FIXED_ROWS - EXCEPTION_ROWS if exception else FIXED_ROWS))
     if fixed:
         raise PointError(f"a point release cannot move {', '.join(fixed)} "
                          "(the image, or a pin derived from another row)")

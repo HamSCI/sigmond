@@ -29,7 +29,7 @@
 # --exception "<reason>" (Michael, 2026-12-19, for v3.99.1: radiod's memory
 # lock) lifts three rules for one release, and only when a person names why:
 # the branch may change sigmond's code as well as the list (gate 1), and the
-# list may move a fixed row other than the image and more than two pins
+# list may move ka9q-radio (the one fixed row with an owner check) and more than two pins
 # (gate 2).  A moved ka9q-radio must then equal the ka9q_radio_compat that the
 # list's ka9q-python commit holds, its one owner (gate 3).  The reason goes
 # into the Release notes.

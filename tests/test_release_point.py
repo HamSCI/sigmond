@@ -260,3 +260,12 @@ def test_cli_manifest_takes_exception(tmp_path, capsys):
     assert "point_of: v3.95" in out
     assert {r: s for r, s in _parse_manifest_components(out).items()}["ka9q-radio"] \
         .startswith(FIX[:7])
+
+
+@pytest.mark.parametrize("row", ["ft8_lib", "wsjtx", "ubersdr_wsprd"])
+def test_exception_lifts_only_rows_with_an_owner_check(row):
+    # bless-point.sh checks a moved ka9q-radio against ka9q-python's compat
+    # pin; no gate checks the others against their owners, so they stay fixed.
+    comps = dict(BASE.components, **{row: FIX})
+    with pytest.raises(rp.PointError, match="cannot move " + row):
+        rp.moved_rows(BASE, ReleaseList("v3.95.1", comps), exception=True)
