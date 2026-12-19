@@ -1122,6 +1122,9 @@ if compgen -G "/etc/systemd/system/radiod@*.service" >/dev/null 2>&1 || \
     # Wait (at most 30 s) for the instance's RX888 before radiod starts.
     $SUDO install -m 0644 "$REPO_DIR/systemd/radiod-rx888-wait.conf" \
         /etc/systemd/system/radiod@.service.d/20-sigmond-rx888-wait.conf
+    # Let radiod mlock itself (no compaction stalls of its USB buffers).
+    $SUDO install -m 0644 "$REPO_DIR/systemd/radiod-memlock.conf" \
+        /etc/systemd/system/radiod@.service.d/55-sigmond-memlock.conf
     $SUDO systemctl daemon-reload
     ok "radiod drop-in installed (thread-parker + consumer-restart companions wired)"
 fi

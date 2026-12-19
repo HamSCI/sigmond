@@ -7099,7 +7099,8 @@ _PRELOAD_MODULES = {
                'sigmond.receivers', 'sigmond.bringup', 'sigmond.sources',
                'sigmond.environment', 'sigmond.paths', 'sigmond.safe_write',
                'sigmond.station_role'),
-    'align': ('sigmond.unit_load', 'sigmond.radiod_confs', 'sigmond.align', 'sigmond.sysctl_rmem', 'sigmond.service_events',
+    'align': ('sigmond.unit_load', 'sigmond.radiod_confs', 'sigmond.align', 'sigmond.sysctl_rmem',
+              'sigmond.compaction_tuning', 'sigmond.service_events',
               # coordination.write_host_identity's grid check
               'sigmond.client_identity',
               # _align_units_started_at's systemd 249 fallback
@@ -10973,6 +10974,12 @@ def _align_apply(args) -> int:
             steps = steps + _align_sysctl_rmem(True)
         except Exception as exc:  # never blocks the run
             steps = steps + [align_apply.Step('sysctl-rmem', 'left', str(exc))]
+        # Compaction must not migrate radiod's locked memory (v3.99.1).
+        # Restarts nothing; radiod's restart below takes its new drop-in.
+        try:
+            steps = steps + _align_compaction(True)
+        except Exception as exc:  # never blocks the run
+            steps = steps + [align_apply.Step('compaction', 'left', str(exc))]
         # Every pin comes from the release (v3.94 Task 9): the station pin
         # file goes, and the operator catalog keeps only what differs.
         pins_failed = (_align_station_pins(True)
@@ -12056,6 +12063,10 @@ def cmd_align(args) -> int:
     except Exception as exc:
         print(f'  socket buffers: could not read sysctl.d ({exc})')
         rmem_due = False
+    try:
+        rmem_due = bool(_align_compaction(False)) or rmem_due
+    except Exception as exc:
+        print(f'  memory compaction: could not read the settings ({exc})')
     # A candidate has no tag on GitHub yet: read its files at its commit.
     files = align.image_file_drift(rel.appliance_commit if rel.candidate else rel.tag)
     from sigmond import align_apply as _aa
@@ -13086,6 +13097,9 @@ def collect_findings(base='/opt/git/sigmond', strict: bool = True) -> tuple:
         findings.extend(_rmem_findings())
 
     _guarded('rmem', _rmem)
+    # Compaction must not migrate radiod's memory, and radiod must have
+    # locked it (v3.99.1).  See _compaction_findings.
+    _guarded('compaction', lambda: findings.extend(_compaction_findings()))
     def _decoders() -> None:
         # Which decoder build is actually live, and does it match the one
         # asked for?  A station decodes happily with the wrong one.
@@ -18186,6 +18200,15 @@ def cmd_apply(args) -> int:
     # so they bind against the raised ceiling; harmonize.py checks it.
     something_changed |= _ensure_multicast_rcvbuf(dry_run=dry_run)
     something_changed |= _ensure_usbfs_memory(dry_run=dry_run)
+    # radiod's locked memory must not be migrated (v3.99.1).  Restarts nothing.
+    try:
+        for st in _align_compaction(not dry_run):
+            if isinstance(st, str):
+                continue                   # dry run: already printed
+            (_ok if st.outcome == 'installed' else _warn)(f'memory compaction: {st.detail}')
+            something_changed |= st.outcome == 'installed'
+    except Exception as exc:  # best-effort, like the steps around it
+        _warn(f'memory compaction: {exc}')
     # hf-timestd's old 99-timestd.conf beat sigmond's ceiling; move it as
     # its install.sh does (sigmond.sysctl_rmem).  Restarts nothing.
     try:
@@ -18729,6 +18752,11 @@ _RADIOD_DROPINS = (
     # logs no false RX888 loss (AC0G-B4, 2026-12-15; sigmond-rx888-wait).
     ('radiod-rx888-wait.conf',
      'radiod@.service.d/20-sigmond-rx888-wait.conf'),
+    # radiod mlocks itself so compaction can't migrate its USB buffers and
+    # stall the FFT input; the 8 MB default memlock limit refuses that
+    # (v3.99.1; sigmond.compaction_tuning sets the matching sysctls).
+    ('radiod-memlock.conf',
+     'radiod@.service.d/55-sigmond-memlock.conf'),
 )
 
 
@@ -18820,6 +18848,44 @@ def _align_sysctl_rmem(apply: bool, *, run=None) -> list:
     if r.changed:
         return [align_apply.Step('sysctl-rmem', 'installed', r.line())]
     return []
+
+
+def _align_compaction(apply: bool, *, run=None, paths=None) -> list:
+    """Keep the kernel from migrating radiod's memory
+    (sigmond.compaction_tuning): vm.compact_unevictable_allowed=0 and
+    compaction_proactiveness=0 in 99-sigmond-compaction.conf, THP defrag=never
+    at boot (sigmond-thp.conf), each applied live.  radiod mlocks itself; the
+    kernel still migrates locked pages without the first.  Skipped on a
+    Proxmox host.  Restarts nothing.
+
+    With ``apply`` False, print what --apply would do and change nothing;
+    return a truthy list when something is due.  With ``apply`` True, return
+    at most one align_apply.Step naming what changed."""
+    from sigmond import align_apply, compaction_tuning as ct
+    kw = {'paths': paths} if paths is not None else {}
+    r = ct.repair(apply=apply, run=run or _run, **kw)
+    if r.skipped:
+        return []
+    if not apply:
+        if r.pending:
+            print(f'  {r.line()}')
+            return [r.line()]
+        return []
+    if r.errors:
+        return [align_apply.Step('compaction', 'left',
+                                 f'{r.line()}; could not finish: {"; ".join(r.errors)}')]
+    if r.changed:
+        return [align_apply.Step('compaction', 'installed', r.line())]
+    return []
+
+
+def _compaction_findings(paths=None) -> list:
+    """smd doctor: each compaction setting not in force, and a running radiod
+    that locked nothing (sigmond.compaction_tuning.findings)."""
+    from sigmond import compaction_tuning as ct
+    from sigmond.doctor import Finding
+    kw = {'paths': paths} if paths is not None else {}
+    return [Finding('sigmond', kind, text) for kind, text in ct.findings(**kw)]
 
 
 def _rmem_findings() -> list:

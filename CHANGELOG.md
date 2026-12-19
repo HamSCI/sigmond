@@ -10,6 +10,28 @@ what has run on real hardware.  A release that no station has yet installed says
 
 ---
 
+## sigmond v3.99.1 (draft)
+
+### What moves, and why
+
+- **radiod's memory can no longer be moved out from under it.**  To build huge pages for the
+  Python clients, the kernel migrates memory, and now and then it migrated the buffer radiod
+  was receiving RX888 samples into.  radiod's reader then waited, and its FFT input stalled for
+  20 to 125 ms, about once an hour on KJ6MKI and also on AI6VN-1.  radiod now locks its memory
+  (ka9q-radio `radiod-mlock`); a new drop-in, `55-sigmond-memlock.conf`, lifts the memory-lock
+  limit it needs; and `99-sigmond-compaction.conf` plus `sigmond-thp.conf` stop the kernel
+  moving locked memory and compacting in the background.  `smd align` installs all three and
+  restarts radiod with the new build; `smd doctor` reports any setting not in force and any
+  radiod running unlocked.  Proxmox hosts are left alone: their guests' memory is already locked.
+
+### How it was proven
+
+- Test shim with the same lock and settings on KJ6MKI, AI6VN-1, KPH1 and KPH2, 12 h
+  (2026-12-19 00:18-12:46Z): zero reader stalls, zero sample loss.  Before, KJ6MKI stalled
+  19 times in 19.5 h.  The release build itself: not yet on a station.
+
+---
+
 ## sigmond v3.99 — blessed 2026-12-19
 
 ### What moves, and why

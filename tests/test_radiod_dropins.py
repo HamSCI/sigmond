@@ -49,6 +49,8 @@ _DROPIN_RELPATHS = [
     'sigmond-radiod-consumers@.service',
     'radiod@.service.d/50-sigmond-sdr-event.conf',
     'radiod@.service.d/20-sigmond-rx888-wait.conf',
+    # radiod mlocks itself; the default 8 MB memlock limit refuses it (v3.99.1).
+    'radiod@.service.d/55-sigmond-memlock.conf',
 ]
 
 
@@ -129,6 +131,7 @@ class RadiodDropinsWriterTests(unittest.TestCase):
             'sigmond-radiod-consumers@.service',
             'radiod-sdr-event.conf',
             'radiod-rx888-wait.conf',
+            'radiod-memlock.conf',
         ]
         for i, name in enumerate(self.src_names):
             (self.src_dir / name).write_bytes(f'content-{i}\n'.encode())
@@ -268,6 +271,7 @@ class RadiodDropinsMissingTests(unittest.TestCase):
             'sigmond-radiod-consumers@.service',
             'radiod-sdr-event.conf',
             'radiod-rx888-wait.conf',
+            'radiod-memlock.conf',
         ]
         for i, name in enumerate(self.src_names):
             (self.src_dir / name).write_bytes(f'content-{i}\n'.encode())

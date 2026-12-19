@@ -127,6 +127,22 @@ _HOST_BUILD_RECORDS = {'_DECODER_DIR': Path('/usr/local/libexec/sigmond/decoders
 
 
 @pytest.fixture(autouse=True)
+def _no_host_compaction(monkeypatch, tmp_path_factory):
+    """Keep align/apply/doctor off the host's own vm.* and THP settings and its
+    running radiods (sigmond.compaction_tuning, v3.99.1): its default paths
+    point at an empty root marked as a Proxmox host, which the tuning skips.
+    Tests of the tuning pass their own Paths and are unaffected."""
+    from sigmond import compaction_tuning as ct
+    root = tmp_path_factory.mktemp('no-host-compaction')
+    (root / 'pve').mkdir()
+    monkeypatch.setattr(ct, 'DEFAULT_PATHS', ct.Paths(
+        sysctl_conf=root / ct.SYSCTL_CONF_NAME,
+        tmpfiles_conf=root / ct.TMPFILES_CONF_NAME,
+        thp_defrag=root / 'defrag', proc_vm=root / 'vm',
+        pve_marker=root / 'pve', proc=root / 'proc'))
+
+
+@pytest.fixture(autouse=True)
 def _no_host_build_records(monkeypatch, tmp_path_factory):
     """Point every loaded copy of smd at empty decoder and build-manifest
     directories, so the native-build due check never reads the host's own
