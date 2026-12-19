@@ -42,6 +42,8 @@ git checkout v3.99
 ```
 
 `git checkout v3.99` puts the checkout on the blessed version this page was verified against.
+A point release that follows it, such as v3.99.1, has no checkout line here: after bring-up,
+`smd align --apply` (section 8) takes it.
 
 `install.sh` creates a `sigmond` system user, adds you to its group, builds sigmond's venv and
 puts `smd` on your PATH.  Open a new shell afterwards (or `newgrp sigmond`).
@@ -193,6 +195,13 @@ sigmond-site-timing --show-trust                     # what is accepted (/etc/si
 
 Servers wired before this record existed stay as they are.  A component you run ahead of the release stays where it is unless you add
 `--allow-rollback`.
+
+From v3.99.1, `smd align` also keeps radiod's memory where the kernel cannot move it.  It
+lets radiod lock its memory (a systemd drop-in, `55-sigmond-memlock.conf`), and it stops the
+kernel compacting memory behind radiod's back: `/etc/sysctl.d/99-sigmond-compaction.conf` sets
+`vm.compact_unevictable_allowed = 0` and `vm.compaction_proactiveness = 0`, and
+`/etc/tmpfiles.d/sigmond-thp.conf` sets transparent huge pages' defrag to `never`.  `smd doctor`
+reports any of these not in force.
 
 Debian itself stays yours.  Update it as you would any machine you run; sigmond pins none of its
 packages.  After a kernel update, reboot as usual; radiod and the clients start on their own.

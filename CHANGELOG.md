@@ -23,6 +23,20 @@ what has run on real hardware.  A release that no station has yet installed says
   moving locked memory and compacting in the background.  `smd align` installs all three and
   restarts radiod with the new build; `smd doctor` reports any setting not in force and any
   radiod running unlocked.  Proxmox hosts are left alone: their guests' memory is already locked.
+- **ka9q-python names the new radiod** (8aad914): its compatibility pin moves to 7f469ed3.
+  radiod's headers did not change, so the Python clients decode exactly as before.  Without
+  the move, `smd doctor` would warn on every radiod station, and an install without a named
+  version would build the old radiod.
+- **The storage trim never deletes held GRAPE data** (hf-timestd 6e551f7f).  The trim treated
+  any directory it did not know as data it could rebuild.  On KC4AAA-2 on 12-18 it deleted ten
+  packaged GRAPE days set aside by hand, whose raw data was already gone.  The same fate awaited
+  the packages `smd sink upload` parks in `upload-held/`; five stations hold 20 such days now.
+  A file in a `GRAPE@` package directory, or under a directory holding a `.hold` file, now
+  stays until a person removes it.
+- **An exception to the point-release rules.**  A point release may not move ka9q-radio or
+  change sigmond's own code; this one does both, by Michael's decision, because radiod lost
+  samples.  `bless-point.sh --exception "<reason>"` allows it for this release alone and
+  writes the reason into the Release notes.
 
 ### How it was proven
 

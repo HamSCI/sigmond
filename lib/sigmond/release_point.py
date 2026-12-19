@@ -62,13 +62,15 @@ def prev_of(version: str) -> str:
     return m.group(1) if p == 1 else f"{m.group(1)}.{p - 1}"
 
 
-def moved_rows(base: ReleaseList, point: ReleaseList) -> dict:
+def moved_rows(base: ReleaseList, point: ReleaseList, *, exception: bool = False) -> dict:
     """The rows ``point`` moves from ``base``, the release it follows
     (prev_of), as {name: (old, new)}.
 
     Refuses a list that does not follow the base, one that adds or drops a
     row, one that moves a fixed row, and one that moves none or more than
-    MAX_MOVED."""
+    MAX_MOVED.  ``exception`` (bless-point.sh --exception, a reason a person
+    gave) lifts the fixed-row rule and the cap, but never lets a point move
+    the image: a point release has none (v3.99.1, radiod's memory lock)."""
     if prev_of(point.version) != base.version:
         raise PointError(f"list version {point.version} does not follow {base.version} "
                          f"(it follows {prev_of(point.version)})")
@@ -83,11 +85,11 @@ def moved_rows(base: ReleaseList, point: ReleaseList) -> dict:
              for n in sorted(base.components) if base.components[n] != point.components[n]}
     if not moved:
         raise PointError(f"{point.version} moves no pin from {base.version}")
-    fixed = sorted(set(moved) & FIXED_ROWS)
+    fixed = sorted(set(moved) & (frozenset({PROXMOX_ROW}) if exception else FIXED_ROWS))
     if fixed:
         raise PointError(f"a point release cannot move {', '.join(fixed)} "
                          "(the image, or a pin derived from another row)")
-    if len(moved) > MAX_MOVED:
+    if len(moved) > MAX_MOVED and not exception:
         raise PointError(f"{point.version} moves {len(moved)} pins; a point release moves "
                          f"at most {MAX_MOVED} ({', '.join(moved)})")
     return moved
@@ -173,6 +175,8 @@ def main(argv: list) -> int:
     m = sub.add_parser("moved", help="print the rows the point list moves")
     m.add_argument("--base-list", required=True)
     m.add_argument("--point-list", required=True)
+    m.add_argument("--exception", action="store_true",
+                   help="a named exception: fixed rows (not the image) and more than two may move")
     w = sub.add_parser("manifest", help="write the point Release's manifest")
     w.add_argument("--base-list", required=True)
     w.add_argument("--point-list", required=True)
@@ -185,7 +189,7 @@ def main(argv: list) -> int:
             return 0
         base, point = load_list(args.base_list), load_list(args.point_list)
         if args.cmd == "moved":
-            for name, (old, new) in moved_rows(base, point).items():
+            for name, (old, new) in moved_rows(base, point, exception=args.exception).items():
                 print(f"{name} {old} {new}")
             return 0
         try:

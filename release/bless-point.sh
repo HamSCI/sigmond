@@ -26,12 +26,21 @@
 #   5. --canary names what ran the fix, and where
 #   6. no tag vN.M.P exists on sigmond or the image repo, and no Release
 #
+# --exception "<reason>" (Michael, 2026-12-19, for v3.99.1: radiod's memory
+# lock) lifts three rules for one release, and only when a person names why:
+# the branch may change sigmond's code as well as the list (gate 1), and the
+# list may move a fixed row other than the image and more than two pins
+# (gate 2).  A moved ka9q-radio must then equal the ka9q_radio_compat that the
+# list's ka9q-python commit holds, its one owner (gate 3).  The reason goes
+# into the Release notes.
+#
 # Dry-run by default.  --apply, after every gate passes and the operator types
 # the version, tags sigmond at the head (annotated), tags the image repo at
 # the appliance_commit vN.M's manifest names (align checks both), and publishes the Release on
 # HamSCI/sigmond as Latest, with the point manifest as its one asset.
 #
-# Usage: bless-point.sh <vN.M.P> --canary "<stations, hours, the check>" [--apply]
+# Usage: bless-point.sh <vN.M.P> --canary "<stations, hours, the check>"
+#                       [--exception "<why>"] [--apply]
 #
 # Env: SIGMOND_REPO (default: the checkout holding this script),
 #      GH_REPO_SLUG (default HamSCI/sigmond), GH_IMAGE_SLUG (default
@@ -41,12 +50,14 @@ set -uo pipefail
 say() { printf '%s\n' "$*"; }
 die() { say "REFUSED: $*"; exit 1; }
 
-VERSION="" CANARY="" APPLY=0
+VERSION="" CANARY="" EXCEPTION="" APPLY=0
 while [ $# -gt 0 ]; do
     case "$1" in
         --apply) APPLY=1 ;;
         --canary) shift; CANARY="${1:-}" ;;
-        -h|--help) sed -n '2,35p' "$0"; exit 0 ;;
+        --exception) shift; EXCEPTION="${1:-}"
+            [ -n "$EXCEPTION" ] || die "--exception needs the reason" ;;
+        -h|--help) sed -n '2,45p' "$0"; exit 0 ;;
         -*) die "unknown option $1" ;;
         *) [ -z "$VERSION" ] || die "one version only"; VERSION="$1" ;;
     esac
@@ -80,19 +91,35 @@ PREV_COMMIT=$(git -C "$REPO" rev-parse -q --verify "refs/tags/$PREV^{commit}") \
 git -C "$REPO" merge-base --is-ancestor "$PREV_COMMIT" "$HEAD" \
     || die "gate 1: origin/$BRANCH does not descend from $PREV"
 CHANGED=$(git -C "$REPO" diff --name-only "$PREV_COMMIT" "$HEAD")
-[ "$CHANGED" = "release/components.toml" ] \
-    || die "gate 1: $PREV..origin/$BRANCH changes more than release/components.toml: $(echo $CHANGED)"
-say "ok   1  origin/$BRANCH ${HEAD:0:12} changes release/components.toml alone since $PREV"
+echo "$CHANGED" | grep -qx "release/components.toml" \
+    || die "gate 1: $PREV..origin/$BRANCH does not change release/components.toml"
+if [ "$CHANGED" = "release/components.toml" ]; then
+    say "ok   1  origin/$BRANCH ${HEAD:0:12} changes release/components.toml alone since $PREV"
+elif [ -n "$EXCEPTION" ]; then
+    say "ok   1  origin/$BRANCH ${HEAD:0:12} changes, by exception, since $PREV: $(echo $CHANGED)"
+else
+    die "gate 1: $PREV..origin/$BRANCH changes more than release/components.toml: $(echo $CHANGED)"
+fi
 
 # 2. the list moves one or two pins, none fixed
 git -C "$REPO" show "$PREV_COMMIT:release/components.toml" > "$WORK/base.toml"
 git -C "$REPO" show "$HEAD:release/components.toml" > "$WORK/point.toml"
-MOVED=$(rp moved --base-list "$WORK/base.toml" --point-list "$WORK/point.toml" 2>&1) \
+MOVED=$(rp moved ${EXCEPTION:+--exception} --base-list "$WORK/base.toml" --point-list "$WORK/point.toml" 2>&1) \
     || die "gate 2: $MOVED"
 say "ok   2  moves:"; while read -r n old new; do say "           $n ${old:0:9} -> ${new:0:9}"; done <<< "$MOVED"
 
-# 3. each moved pin on its repo's origin/main
+# 3. each moved pin on its repo's origin/main; a moved ka9q-radio (exception
+#    only) is the compat commit its owner, ka9q-python, names at the list's pin
+KP=$(sed -n 's/^ka9q-python *= *"\([0-9a-f]*\)".*/\1/p' "$WORK/point.toml")
 while read -r n _old new; do
+    if [ "$n" = ka9q-radio ]; then
+        compat=$(gh api "repos/HamSCI/ka9q-python/contents/ka9q_radio_compat?ref=$KP" \
+                 --jq .content 2>/dev/null | base64 -d 2>/dev/null | grep -E '^[0-9a-f]{40}$' | head -1)
+        [ "$compat" = "$new" ] \
+            || die "gate 3: ka9q-radio ${new:0:9} is not ka9q-python ${KP:0:9}'s compat pin (${compat:0:9})"
+        say "ok   3  $n ${new:0:9} = ka9q-python ${KP:0:9}'s compat pin"
+        continue
+    fi
     url=$(PYTHONPATH="$REPO/lib" "$PY" -c '
 import sys
 from sigmond.catalog import load_catalog
@@ -151,6 +178,11 @@ rp manifest --base-list "$WORK/base.toml" --point-list "$WORK/point.toml" \
     cat "$WORK/section.md"
     say ""
     say "**Canary:** $CANARY"
+    if [ -n "$EXCEPTION" ]; then
+        say ""
+        say "**Exception to the point-release rules:** $EXCEPTION"
+        say "Changed on release/$BASE since $PREV: $(echo $CHANGED)"
+    fi
 } > "$WORK/notes.md"
 
 say ""

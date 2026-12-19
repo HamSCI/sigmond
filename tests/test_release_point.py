@@ -206,3 +206,41 @@ def test_second_point_manifest_from_the_first():
     assert rows["hfdl-recorder"] == sha(902)[:9]
     assert rows["meteor-scatter"] == FIX[:9]
     assert rows["sigmond"] == sha(502)[:9]
+
+
+# An exception (Michael, 2026-12-19, v3.99.1: radiod's memory lock) lifts the
+# fixed-row rule and the two-pin cap, never the image row, and only by name.
+
+def test_exception_allows_a_fixed_row_and_three_pins():
+    moved = rp.moved_rows(BASE, point(ka9q_radio=FIX, ka9q_python=sha(901),
+                                      hf_timestd=sha(902)), exception=True)
+    assert sorted(moved) == ["hf-timestd", "ka9q-python", "ka9q-radio"]
+
+
+def test_without_exception_the_same_list_still_refuses():
+    with pytest.raises(rp.PointError, match="cannot move ka9q-radio"):
+        rp.moved_rows(BASE, point(ka9q_radio=FIX, ka9q_python=sha(901),
+                                  hf_timestd=sha(902)))
+
+
+def test_exception_never_moves_the_image():
+    comps = dict(BASE.components, **{"sigmond-proxmox": FIX})
+    with pytest.raises(rp.PointError, match="cannot move sigmond-proxmox"):
+        rp.moved_rows(BASE, ReleaseList("v3.95.1", comps), exception=True)
+
+
+def test_exception_still_refuses_an_empty_point():
+    with pytest.raises(rp.PointError, match="moves no pin"):
+        rp.moved_rows(BASE, point(), exception=True)
+
+
+def test_cli_moved_takes_exception(tmp_path, capsys):
+    b, p = tmp_path / "b.toml", tmp_path / "p.toml"
+    b.write_text(format_list(BASE))
+    p.write_text(format_list(point(ka9q_radio=FIX)))
+    assert rp.main(["moved", "--base-list", str(b), "--point-list", str(p)]) == 1
+    assert "cannot move ka9q-radio" in capsys.readouterr().err
+    assert rp.main(["moved", "--exception", "--base-list", str(b),
+                    "--point-list", str(p)]) == 0
+    assert capsys.readouterr().out == (
+        f"ka9q-radio {BASE.components['ka9q-radio']} {FIX}\n")
