@@ -96,7 +96,7 @@ def moved_rows(base: ReleaseList, point: ReleaseList, *, exception: bool = False
 
 
 def point_manifest(base_text: str, base: ReleaseList, point: ReleaseList,
-                   sigmond_commit: str) -> str:
+                   sigmond_commit: str, *, exception: bool = False) -> str:
     """The manifest the point Release publishes, written from the base's.
 
     ``base`` is the release the point follows: vN.M or the previous point.
@@ -107,7 +107,7 @@ def point_manifest(base_text: str, base: ReleaseList, point: ReleaseList,
     Proxmox host's files do not change.  The components block takes the
     point's sigmond commit and moved pins.  The base's "what each is at"
     tail goes, since it describes the base's rows."""
-    moved = moved_rows(base, point)
+    moved = moved_rows(base, point, exception=exception)
     full = base_of(point.version)
     tag = _preamble(base_text, "appliance_tag") or _preamble(base_text, "image_version")
     if tag != base.version:
@@ -182,6 +182,8 @@ def main(argv: list) -> int:
     w.add_argument("--point-list", required=True)
     w.add_argument("--base-manifest", required=True)
     w.add_argument("--sigmond-commit", required=True)
+    w.add_argument("--exception", action="store_true",
+                   help="the same named exception as moved --exception")
     args = ap.parse_args(argv)
     try:
         if args.cmd in ("base", "prev"):
@@ -197,7 +199,8 @@ def main(argv: list) -> int:
                 text = f.read()
         except (OSError, UnicodeDecodeError) as e:
             raise PointError(f"cannot read manifest {args.base_manifest}: {e}")
-        sys.stdout.write(point_manifest(text, base, point, args.sigmond_commit))
+        sys.stdout.write(point_manifest(text, base, point, args.sigmond_commit,
+                                        exception=args.exception))
         return 0
     except (PointError, ReleaseListError) as e:
         print(f"release_point: {e}", file=sys.stderr)

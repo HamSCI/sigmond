@@ -165,7 +165,7 @@ say "ok   6  no tag or Release named $VERSION"
 APPLIANCE=$(sed -n 's/^appliance_commit: *//p' "$WORK/base.manifest" | head -1)
 [[ "$APPLIANCE" =~ ^[0-9a-f]{40}$ ]] || die "the $PREV manifest has no full appliance_commit"
 MANIFEST="$WORK/sigmond-$VERSION-$(date -u +%Y%m%d)-point.manifest.txt"
-rp manifest --base-list "$WORK/base.toml" --point-list "$WORK/point.toml" \
+rp manifest ${EXCEPTION:+--exception} --base-list "$WORK/base.toml" --point-list "$WORK/point.toml" \
     --base-manifest "$WORK/base.manifest" --sigmond-commit "$HEAD" > "$MANIFEST" \
     || die "the point manifest could not be written"
 {

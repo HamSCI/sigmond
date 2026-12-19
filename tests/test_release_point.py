@@ -244,3 +244,19 @@ def test_cli_moved_takes_exception(tmp_path, capsys):
                     "--point-list", str(p)]) == 0
     assert capsys.readouterr().out == (
         f"ka9q-radio {BASE.components['ka9q-radio']} {FIX}\n")
+
+
+def test_cli_manifest_takes_exception(tmp_path, capsys):
+    b, p, m = tmp_path / "b.toml", tmp_path / "p.toml", tmp_path / "m.txt"
+    b.write_text(format_list(BASE))
+    p.write_text(format_list(point(ka9q_radio=FIX)))
+    m.write_text(base_manifest())
+    args = ["--base-list", str(b), "--point-list", str(p),
+            "--base-manifest", str(m), "--sigmond-commit", SIGMOND_POINT]
+    assert rp.main(["manifest", *args]) == 1
+    assert "cannot move ka9q-radio" in capsys.readouterr().err
+    assert rp.main(["manifest", "--exception", *args]) == 0
+    out = capsys.readouterr().out
+    assert "point_of: v3.95" in out
+    assert {r: s for r, s in _parse_manifest_components(out).items()}["ka9q-radio"] \
+        .startswith(FIX[:7])
