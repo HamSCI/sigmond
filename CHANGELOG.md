@@ -10,7 +10,7 @@ what has run on real hardware.  A release that no station has yet installed says
 
 ---
 
-## sigmond v3.99 (draft)
+## sigmond v3.99 — blessed 2026-12-19
 
 ### What moves, and why
 
@@ -53,6 +53,44 @@ what has run on real hardware.  A release that no station has yet installed says
   station's own `[cpu_freq]` values still win.
 - **The spot database no longer locks its writers out during the 15-minute trim.**  The trim
   finds its rows first, then deletes them 500 at a time.
+- **Each clock pair carries its own receive time** (ka9q-python 3.32.0, hamsci-dsp 0.20.0),
+  and each radiod gets its own multicast group.  A station with two radiods, such as KFS-NW
+  and KFS-OMNI, no longer mixes their clocks.  hf-timestd reads the pair's age and its wrap.
+- **Recorders follow a radiod restart.**  psk-recorder, wspr-recorder and meteor-scatter take
+  the new radiod's clock when it comes back.  Before, a recorder that outlived a restart kept
+  the old clock: KJ6MKI stamped 218 spots 4 h 13 m ahead.
+- **hf-timestd carries T3 automatic admission** and reports chain delay in its snapshot.
+- **hf-tec arrives as code only.**  No station installs it until Michael says so.
+
+### How it was proven
+
+The rig built the release from sigmond c652764 (image repo 1f982c2,
+`sigmond-v3.99-20261218-release.img`, sha256 c5037e70).  Three faults stopped earlier
+candidates.  The update test from v3.98 tripped twice over onion, which v3.99 retires: first
+the drift check, then the manifest adopt and restore.  The bare-metal test then failed to
+build ka9q-web 2.91 on a fresh host without an RX888, for lack of its build libraries.
+Each fix went onto main, and the ladder started again.  Its final run passed every step by
+11:49Z on 12-18: the golden VM, the image, the nested test, the update test from v3.98 and
+the bare-metal test.  The sigmond suite passed 10,507 tests.
+
+Two stations ran the release before the bless.  AC0G-SIGMA (bare metal) finished its align
+at 12:10Z on 12-18 and ran for 27 hours.  AC0G-B4 (Proxmox, host included) finished at
+19:35Z and ran for 20 hours; Michael chose to bless then, four hours short of the planned
+day.  On each, align moved 17 components, installed one, rebuilt three, refused none and
+restarted radiod once.  Since then neither radiod restarted, no unit failed, and uploads
+left no backlog.  B4 lost no process to the out-of-memory killer.  The hourly gap count
+on B4 fell from 237 events in the 187 hours before the align to 8 in the 20 hours after.
+
+**Faults that remain:**
+- The storage trim can delete GRAPE packages held outside `upload/`, including those
+  `smd sink upload` parks in `upload-held/`.  It did so on KC4AAA-2 on 12-18.  The fix
+  (hf-timestd 6e551f7f) ships in v3.99.1.
+- Memory compaction can stall radiod's RX888 reader and lose samples.  The fix (radiod
+  locks its memory, ka9q-radio 7f469ed3, with host settings from sigmond) ships in v3.99.1.
+- `smd align` exits 1 when a unit from an earlier restart stays stopped on purpose.  Fixed on
+  main (5d87cc7); it waits for v3.100.
+- `smd align` can leave a component off its pin after a reconfigure.  Seen on DASI-014; the
+  cause remains open.
 
 ---
 
