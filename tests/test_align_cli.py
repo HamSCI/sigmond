@@ -2976,6 +2976,45 @@ class AlignMakeLiveApplyTests(unittest.TestCase):
                       " ".join(live["notes"]))
         m["checks"].assert_not_called()
 
+    # --- 2026-12-19 (Michael: "fix align's known defects"): a unit idle BY DESIGN is not
+    # a failure carried from an earlier run.  B2: six AC0G-B1B consumers disabled on purpose
+    # after B1B's radiod left; DASI-014: hamsci-physics-vtec, whose ConditionPathExists
+    # (gnss-vtec.toml) is absent on a station with no VTEC GNSS. ---
+
+    def _carry_run(self, active, show):
+        def fake_run(argv, **kw):
+            if argv[:2] == ["systemctl", "is-active"]:
+                return subprocess.CompletedProcess(argv, 0 if active == "active" else 3, active + "\n", "")
+            if argv[:2] == ["systemctl", "show"]:
+                return subprocess.CompletedProcess(argv, 0, show, "")
+            return subprocess.CompletedProcess(argv, 0, "", "")
+        prior = dict(_LIVE_PASSED, restarted=["hf-timestd"], failed=[], units_stable=False)
+        return self._quiet_run(prior, extra_patches=[mock.patch("subprocess.run", fake_run)])
+
+    def test_prior_restart_unit_disabled_by_operator_is_not_a_failure(self):
+        rc, out, m = self._carry_run("inactive", "UnitFileState=disabled\nConditionResult=yes\n")
+        live = m["record_live"].call_args[0][1]
+        self.assertNotIn("hf-timestd", live["failed"])
+        self.assertNotIn("is not running", " ".join(live["notes"]))
+        self.assertNotIn("failed to restart on an earlier run", out)
+
+    def test_prior_restart_unit_whose_condition_failed_is_not_a_failure(self):
+        rc, out, m = self._carry_run("inactive", "UnitFileState=enabled\nConditionResult=no\n")
+        live = m["record_live"].call_args[0][1]
+        self.assertNotIn("hf-timestd", live["failed"])
+        self.assertNotIn("failed to restart on an earlier run", out)
+
+    def test_prior_restart_unit_enabled_and_inactive_is_still_a_failure(self):
+        rc, out, m = self._carry_run("inactive", "UnitFileState=enabled\nConditionResult=yes\n")
+        self.assertEqual(rc, 1)
+        self.assertIn("hf-timestd", m["record_live"].call_args[0][1]["failed"])
+
+    def test_prior_restart_unit_failed_is_a_failure_even_when_disabled(self):
+        # a crash stays loud: only an idle unit may be idle by design
+        rc, out, m = self._carry_run("failed", "UnitFileState=disabled\nConditionResult=yes\n")
+        self.assertEqual(rc, 1)
+        self.assertIn("hf-timestd", m["record_live"].call_args[0][1]["failed"])
+
     def test_prior_restart_unit_now_active_and_stable_is_not_a_failure(self):
         def fake_run(argv, **kw):
             if argv[:2] == ["systemctl", "is-active"]:

@@ -8282,6 +8282,31 @@ def _align_is_active(unit, *, run, timeout=15) -> bool:
     return _align_active_state(unit, run=run, timeout=timeout) in _ALIGN_RUNNING_STATES
 
 
+def _align_idle_by_design(unit, *, run, timeout=15) -> bool:
+    """True when ``unit`` is not running and that is how it is meant to be:
+    inactive (never "failed" -- a crash stays loud) and either not enabled
+    (an operator stopped and disabled it) or its start condition did not
+    hold (``ConditionResult=no``).
+
+    2026-12-19 (Michael: "fix align's known defects"): the carried-forward
+    check called both kinds a failure of every later run.  B2: six AC0G-B1B
+    consumers disabled on purpose after B1B's radiod left B1.  DASI-014:
+    hamsci-physics-vtec, whose ConditionPathExists (gnss-vtec.toml) is absent
+    on a station with no VTEC GNSS.  Anything unreadable -- systemctl timed
+    out, no property line -- reads as NOT idle by design, so the unit still
+    counts as down."""
+    if _align_active_state(unit, run=run, timeout=timeout) != 'inactive':
+        return False
+    r = _align_run(['systemctl', 'show', unit, '-p', 'UnitFileState', '-p', 'ConditionResult'],
+                   run=run, timeout=timeout, action=f'systemctl show {unit}')
+    props = dict(line.split('=', 1) for line in (r.stdout or '').splitlines() if '=' in line)
+    state = props.get('UnitFileState', '').strip()
+    cond = props.get('ConditionResult', '').strip()
+    if cond == 'no':
+        return True
+    return state in ('disabled', 'masked')
+
+
 def _align_running_units(units, *, run, say) -> list:
     """The ``.service`` units in ``units`` that are meant to be running,
     naming each one left alone and each one caught mid-start.
@@ -11497,7 +11522,8 @@ def _align_make_live(args, rel, move_steps, *, base, catalog, now,
             if c in failed or c in restarted:
                 continue
             units = _align_component_units(c, services)
-            down_units = [u for u in units if not _align_is_active(u, run=subprocess.run)]
+            down_units = [u for u in units if not _align_is_active(u, run=subprocess.run)
+                          and not _align_idle_by_design(u, run=subprocess.run)]
             if not units or down_units:
                 still_down.append(c)
             for u in down_units:
