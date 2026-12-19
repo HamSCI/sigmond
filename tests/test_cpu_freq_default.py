@@ -240,3 +240,93 @@ class BelowNominalNote(unittest.TestCase):
         self.assertEqual(smd._cpufreq_lowest_nonlinear_khz(d), 1600000)
         (d / "scaling_driver").write_text("intel_pstate\n")
         self.assertEqual(smd._cpufreq_lowest_nonlinear_khz(d), 0)
+
+
+class NoRadiodHost(unittest.TestCase):
+    """v3.100 (Michael, 2026-12-19): the default clock cap is for radiod hosts.
+    B2 runs no radiod; the default 1400 MHz cap on all 16 cores starved its
+    clients (hfdl dropped ~40 % of its input; hf-timestd logged 13.5 s gaps)."""
+
+    def setUp(self):
+        self.root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.root, True)
+        (self.root / "cpu" / "cpu0" / "cpufreq").mkdir(parents=True)
+        for p in (mock.patch.object(smd, "_CPU_SYSFS", self.root / "cpu"),
+                  mock.patch.object(smd, "_PVE_DIR", self.root / "pve"),
+                  mock.patch.object(smd, "_run", return_value=mock.Mock(
+                      returncode=1, stdout="none\n", stderr=""))):
+            p.start(); self.addCleanup(p.stop)
+
+    def _load(self, text):
+        from sigmond.topology import load_topology
+        p = self.root / "topology.toml"
+        p.write_text(text)
+        return smd._load_topology(p)
+
+    def test_no_radiod_and_no_station_values_does_not_want_it(self):
+        topo = self._load("[component.ka9q-radio]\nenabled = false\n")
+        wanted, why = smd._cpu_freq_policy_wanted(topo)
+        self.assertFalse(wanted)
+        self.assertIn("no radiod", why)
+
+    def test_radiod_host_still_wants_it(self):
+        topo = self._load("[component.ka9q-radio]\nenabled = true\n")
+        self.assertTrue(smd._cpu_freq_policy_wanted(topo)[0])
+
+    def test_station_values_on_a_no_radiod_host_still_apply(self):
+        topo = self._load("[component.ka9q-radio]\nenabled = false\n"
+                          "[cpu_freq]\nother_max_mhz = 3200\n")
+        self.assertTrue(smd._cpu_freq_policy_wanted(topo)[0])
+
+    def test_limits_lift_to_hardware_on_a_no_radiod_host(self):
+        topo = self._load("[component.ka9q-radio]\nenabled = false\n")
+        self.assertTrue(smd._cpu_freq_no_radiod_default(topo))
+        r, o = smd._cpu_freq_target_mhz(topo)
+        self.assertGreaterEqual(min(r, o), 10_000)   # clamped to cpuinfo_max_freq per CPU
+
+    def test_limits_keep_policy_on_a_radiod_host(self):
+        topo = self._load("[component.ka9q-radio]\nenabled = true\n")
+        self.assertFalse(smd._cpu_freq_no_radiod_default(topo))
+        self.assertEqual(smd._cpu_freq_target_mhz(topo), (3200, 1400))
+
+
+class AlignLiftsAnOldCap(unittest.TestCase):
+    """A no-radiod host capped by an earlier default gets the cap lifted at its next align,
+    not only at its next reboot; an uncapped one is left alone."""
+
+    def setUp(self):
+        self.root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.root, True)
+        self.cpu = self.root / "cpu"
+        for p in (mock.patch.object(smd, "_CPU_SYSFS", self.cpu),
+                  mock.patch.object(smd, "_PVE_DIR", self.root / "pve"),
+                  mock.patch.object(smd, "_run", return_value=mock.Mock(
+                      returncode=1, stdout="none\n", stderr=""))):
+            p.start(); self.addCleanup(p.stop)
+        self.topo = {"components": {"ka9q-radio": {"enabled": False}}, "cpu_freq": {}}
+
+    def _cpu(self, n, cur, hw):
+        d = self.cpu / f"cpu{n}" / "cpufreq"
+        d.mkdir(parents=True)
+        (d / "scaling_max_freq").write_text(f"{cur}\n")
+        (d / "cpuinfo_max_freq").write_text(f"{hw}\n")
+
+    def test_capped_no_radiod_host_needs_the_lift(self):
+        self._cpu(0, 4372000, 4372000); self._cpu(1, 1400000, 4372000)
+        self.assertTrue(smd._align_cpu_freq_needed(self.topo, lambda: True))
+
+    def test_uncapped_no_radiod_host_needs_nothing(self):
+        self._cpu(0, 4372000, 4372000); self._cpu(1, 4372000, 4372000)
+        self.assertFalse(smd._align_cpu_freq_needed(self.topo, lambda: True))
+
+    def test_radiod_host_without_the_unit_needs_the_policy(self):
+        self._cpu(0, 4372000, 4372000)
+        topo = {"components": {"ka9q-radio": {"enabled": True}}, "cpu_freq": {}}
+        self.assertTrue(smd._align_cpu_freq_needed(topo, lambda: False))
+        self.assertFalse(smd._align_cpu_freq_needed(topo, lambda: True))
+
+    def test_guest_is_left_alone_even_when_capped(self):
+        self._cpu(0, 1400000, 4372000)
+        with mock.patch.object(smd, "_run", return_value=mock.Mock(
+                returncode=0, stdout="kvm\n", stderr="")):
+            self.assertFalse(smd._align_cpu_freq_needed(self.topo, lambda: True))

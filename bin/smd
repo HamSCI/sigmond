@@ -10624,8 +10624,7 @@ def _align_bringup(*, run=subprocess.run, say=print, site_timing_refreshed: bool
     # warning in its detail, not a failed bring-up.
     try:
         topo = _load_topology(TOPOLOGY_PATH) or {}
-        wanted, _why = _cpu_freq_policy_wanted(topo)
-        if wanted and (_zen3_clock_is_stale(topo) or not _cpu_freq_unit_enabled(
+        if _align_cpu_freq_needed(topo, lambda: _cpu_freq_unit_enabled(
                 run=lambda a: _align_run(a, run=run, timeout=15, action=' '.join(a),
                                          stdin=subprocess.DEVNULL))):
             r = _align_run([sys.executable, str(_SCRIPT), 'admin', 'diag', 'cpu-freq',
@@ -20652,6 +20651,59 @@ _PVE_DIR = Path('/etc/pve')
 _CPU_FREQ_UNIT = 'smd-cpu-freq.service'
 
 
+def _cpu_freq_no_radiod_default(topology) -> bool:
+    """True on a host whose ka9q-radio component is disabled and whose topology.toml sets no
+    [cpu_freq] values of its own.  Michael, 2026-12-19 (v3.100): the default clock cap serves
+    radiod hosts; on AC0G-B2 (no radiod) it held all 16 cores at 1400 MHz and its clients lost
+    packets (hfdl ~40 % of its input, hf-timestd gaps up to 13.5 s).  A topology without a
+    components table (older callers, tests) keeps the old behaviour."""
+    if not isinstance(topology, dict):
+        return False
+    comps = topology.get('components')
+    if not isinstance(comps, dict) or not comps:
+        return False
+    if (topology.get('cpu_freq') or {}).get('station_set'):
+        return False
+    radiod = comps.get('ka9q-radio') or {}
+    return not bool(radiod.get('enabled', False))
+
+
+def _cpu_freq_any_capped() -> bool:
+    """True when some CPU's scaling_max_freq sits below its cpuinfo_max_freq."""
+    for d in _CPU_SYSFS.glob('cpu[0-9]*/cpufreq'):
+        try:
+            if int((d / 'scaling_max_freq').read_text()) < int((d / 'cpuinfo_max_freq').read_text()):
+                return True
+        except (OSError, ValueError):
+            continue
+    return False
+
+
+def _align_cpu_freq_needed(topo, unit_enabled) -> bool:
+    """Should align run `admin diag cpu-freq --apply`?  On a radiod host: when the policy is
+    wanted and its boot unit is missing or the Zen 3 default went stale.  On a host with no
+    radiod (v3.100): when an earlier default left some CPU capped, so the cap lifts now rather
+    than at the next reboot.  `unit_enabled` is called only when needed."""
+    if _cpu_freq_no_radiod_default(topo):
+        return not _cpu_freq_not_bare_metal() and _cpu_freq_any_capped()
+    wanted, _why = _cpu_freq_policy_wanted(topo)
+    return bool(wanted and (_zen3_clock_is_stale(topo) or not unit_enabled()))
+
+
+_NO_RADIOD_MAX_MHZ = 100_000   # above any cpuinfo_max_freq: the apply loop clamps it per CPU
+
+
+def _cpu_freq_target_mhz(topology) -> tuple:
+    """(radiod_max_mhz, other_max_mhz) that `diag cpu-freq` applies: the policy limits, or on a
+    host with no radiod and no station values, each CPU's hardware maximum, so the boot unit an
+    earlier default installed lifts the cap instead of re-applying it."""
+    if _cpu_freq_no_radiod_default(topology):
+        return _NO_RADIOD_MAX_MHZ, _NO_RADIOD_MAX_MHZ
+    cfg = (topology.get('cpu_freq', {}) or {}) if isinstance(topology, dict) else {}
+    r, o, _why = _cpu_freq_limits(cfg, _radiod_rx888_nominals())
+    return r, o
+
+
 def _cpu_freq_policy_wanted(topology) -> tuple:
     """(wanted, reason): should this host carry the [cpu_freq] clock policy
     by default?
@@ -20665,17 +20717,26 @@ def _cpu_freq_policy_wanted(topology) -> tuple:
     cfg = (topology.get('cpu_freq', {}) or {}) if isinstance(topology, dict) else {}
     if cfg.get('enabled', True) is False:
         return False, '[cpu_freq] enabled = false'
+    if _cpu_freq_no_radiod_default(topology):
+        return False, ('no radiod on this host: the default cap is for radiod hosts and '
+                       'would only slow its clients (write [cpu_freq] values to set one)')
+    why = _cpu_freq_not_bare_metal()
+    return (False, why) if why else (True, '')
+
+
+def _cpu_freq_not_bare_metal() -> str:
+    """'' on bare metal that owns its clocks; else why smd leaves them alone."""
     if not (_CPU_SYSFS / 'cpu0' / 'cpufreq').exists():
-        return False, 'no cpufreq sysfs (a VM guest: the host sets clocks)'
+        return 'no cpufreq sysfs (a VM guest: the host sets clocks)'
     # Some hypervisors expose cpufreq to a guest; a guest's writes would not
     # reach the host's cores, so ask systemd explicitly.
     virt = _run(['systemd-detect-virt', '--vm'], capture=True)
     kind = (getattr(virt, 'stdout', '') or '').strip()
     if kind and kind != 'none':
-        return False, f'a {kind} guest: the host sets clocks'
+        return f'a {kind} guest: the host sets clocks'
     if _PVE_DIR.exists():
-        return False, 'Proxmox host: its hookscript sets clocks'
-    return True, ''
+        return 'Proxmox host: its hookscript sets clocks'
+    return ''
 
 
 def _cpu_freq_unit_enabled(run=None) -> bool:
@@ -20910,10 +20971,17 @@ def cmd_diag_cpu_freq(args) -> int:
     radiod_max_mhz, other_max_mhz, zen3_why = _cpu_freq_limits(cfg, _radiod_rx888_nominals())
     fast_mode = cfg.get('fast_mode', 'radiod')
     do_apply  = getattr(args, 'apply', False)
+    no_radiod = _cpu_freq_no_radiod_default(topology)
+    if no_radiod:
+        radiod_max_mhz, other_max_mhz = _cpu_freq_target_mhz(topology)
+        zen3_why = ''
 
     _heading('diag: CPU frequencies')
     if zen3_why:
         _info(zen3_why)
+    if no_radiod:
+        _info('No radiod on this host and no [cpu_freq] values in topology.toml: no clock cap; '
+              'every CPU runs to its hardware maximum (write [cpu_freq] values to set one)')
 
     # root already ensured at the top via _need_root auto-elevation
     radiod_by_unit, radiod_source = _radiod_cpus_for_clock_policy(topology)

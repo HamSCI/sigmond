@@ -215,6 +215,10 @@ def load_topology(path: Path = TOPOLOGY_PATH,
 
     cpu_freq = cpu_freq_defaults()
     cf = raw.get('cpu_freq', {})
+    # v3.100 (Michael, 2026-12-19): smd applies the default cap only on a radiod host;
+    # values the station wrote itself apply anywhere.  Mark that they exist.
+    if any(k in cf for k in ('enabled', 'radiod_max_mhz', 'other_max_mhz', 'fast_mode')):
+        cpu_freq['station_set'] = True
     # Rob 2026-11-16: the Zen 3 values hold only where they fit (every radiod at
     # <= 64.8 Msps); smd's cpu-freq decides that from the radiod confs, so mark where they came from.
     if (cpu_freq['radiod_max_mhz'], cpu_freq['other_max_mhz']) == tuple(_ZEN3_MOBILE_CPU_FREQ.values()) \
