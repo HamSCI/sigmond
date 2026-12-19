@@ -1,13 +1,23 @@
 # Planning a station's capacity: from the job to the machine
 
 > **Audience:** contributor, operator
-> **Status:** draft (for Rob and Michael to review; the limits in section 5 are proposals, except loss)
-> **Verified against:** sigmond 80bdfb4 on 2026-12-18 — code, a day of live read-only measurements on ten machines, and retail prices read that day
+> **Status:** draft for Rob and Michael.  Rob's answers of 2026-12-18 and 2026-12-19 sit in section 5.  The limits there,
+> other than loss, remain proposals.
+> **Verified against:** sigmond 80bdfb4 on 2026-12-18 and ka9q-radio 5766ec5c on 2026-12-19 — code, a day of live
+> read-only measurements on ten machines, B4's live channel list and B2's packet counters on 2026-12-19, and retail prices
+> read on 2026-12-18
 > **Canonical for:** matching a station's work to the machines that carry it
 
 We have built stations from the computers at hand.  When a computer fell behind, data went missing, and we learned to
 ask less of it or to ask more cleverly.  Both skills still matter.  But they start from the machine.  This page starts
 from the job: what must the station do, what does that take, and which machine, or which set of machines, supplies it?
+
+The job keeps changing.  The DASI kit came from the grant, and someone judged it fit for the work of its day.  Since then
+we have added chirp-recorder, hfdl-recorder, hf-tec and SuperDARN, and more will follow.  So no kit can serve as the
+measure.  The measure has to come from the work itself.  This page aims to let two questions answer each other: what
+should a Personal Space Weather Station do, and what must it have to do it?  Name the tasks, and section 2 turns them into
+demand that no particular machine colours.  The machine cards in section 4 then say which machines meet that demand, and
+section 7 prices them on the day.  The market will move.  The arithmetic will not.
 
 [CAPACITY-MEASUREMENT-PLAN.md](CAPACITY-MEASUREMENT-PLAN.md) says how to measure what this page needs: a test that finds
 which parts of a computer matter.
@@ -35,19 +45,44 @@ Two rules keep the comparison honest:
   late FFT.
 - **Keep work that cannot wait apart from work that can.**  Radiod must finish an FFT every 20 ms, always.  A decoder
   must finish before its next cycle, and nobody minds when within it.
+- **Count work in units that a change of machine leaves alone.**  "Cores" fails that test.  On 2026-12-19 hfdl-recorder
+  took 1.40 cores on B2 and 0.81 on AC0G-ND for nearly the same bands, because sigmond held B2's cores at 1.4 GHz.  Samples,
+  bytes, packets and arithmetic come from the job.  Clock cycles come close for client work.  Section 2 uses those.
 
-## 2. The work that cannot wait: one RX888 and radiod
+## 2. The work, computed from its parameters
+
+Much of a station's work follows from numbers we choose: the sample rate, radiod's block time, each channel's bandwidth
+and encoding.  Those numbers fix the work before any computer enters.  This section does that arithmetic.  What it
+cannot reach, chiefly each client's own processing, it names, so that measurement can fill it in.
+
+The arithmetic follows radiod's own sizing rules in ka9q-radio 5766ec5c.  [capacity/demand.py](capacity/demand.py) does
+it for any channel list, and [capacity/b4-channels-2026-12-19.json](capacity/b4-channels-2026-12-19.json) holds B4's
+full set, read live on 2026-12-19.
+
+### 2.1 The receiver: one RX888 and radiod's forward FFT
 
 Think of a conveyor belt that delivers a 13 MB crate every 20 ms.  Radiod must empty each crate before the fourth one
 after it arrives.  If it falls about 76 ms behind, new samples overwrite old ones it has not read.  We call that a
 garbled block.  Nothing in the USB counters shows it.
 
-At the full rate of 129.6 million samples a second, one receiver asks for:
+The crate's size follows from three settings:
+
+- The RX888 delivers Fs = 129.6 million real samples a second, two bytes each: 259 MB/s over USB, without a pause.
+- Radiod takes a block of L = Fs × 20 ms = 2,592,000 new samples.
+- To filter without seams, it keeps a quarter of the previous block (overlap 5): M − 1 = 648,000 samples.  Its forward FFT
+  therefore spans N = L + M − 1 = 3,240,000 points, fifty times a second.
+
+A real FFT of that size takes about 2.5 N log₂ N operations: 175 million a block, 8.8 billion a second.  That number
+belongs to the job.  It does not change with the channels, the clients or the computer.  The machine cards in section 4
+then say what it costs on each machine: 3.0 billion instructions a second on a 5825U with AVX2, 1.76 billion on an
+8745HS with AVX-512, about the same share of a core on each when the clock differs.
+
+At the full rate, one receiver asks for:
 
 | Resource | Demand | Where the number comes from |
 |---|---|---|
 | USB | 259 MB/s, without a pause | arithmetic: two bytes a sample |
-| FFT | one core that finishes 3,240,000 points in under 20 ms, every time | radiod's block and overlap |
+| FFT | 8.8 billion operations a second, on one core that finishes 3,240,000 points in under 20 ms, every time | arithmetic: radiod's block and overlap |
 | The rest of radiod | 0.4 to 0.5 core for a full set of channels | measured, four stations |
 | Each extra 12 kS/s channel | about 0.2 % of a core | measured on an N100, 20 to 200 channels |
 | Memory traffic | 4.9 to 5.2 GB/s on AMD hosts that reserve cache for radiod | measured, three hosts |
@@ -58,6 +93,84 @@ again.  When other programs crowd that path, the FFT slows down although it has 
 
 Halving the rate to 64.8 million samples a second halves all of this.  It also gives up 6 m, needs a 30 MHz low-pass
 filter, and moves the TS-1 pilot.  That changes the job, so treat it as a decision about science first.
+
+### 2.2 Each channel inside radiod
+
+For each channel, radiod copies the forward FFT's bins that cover the channel, multiplies them by the channel's filter,
+and runs an inverse FFT back to samples.  The inverse FFT spans N × R / Fs points, where R gives the channel's output
+rate:
+
+| Channel | Output rate | Inverse FFT, points a block |
+|---|---|---|
+| WSPR or FT8, one band | 12 kS/s | 300 |
+| hf-timestd, one time station | 24 kS/s | 600 |
+| TS-1 pilot (T6) | 96 kS/s | 2,400 |
+| chirp-recorder or CODAR | 128 kS/s | 3,200 |
+| HFDL5, the widest HFDL band | 277.2 kS/s | 6,930 |
+
+Then come the channel's own steps: demodulation for an audio channel, the pilot fold, radiod's dechirp, and packing the
+samples for the network.
+
+Here the arithmetic tells us something we did not expect.  B4's 55 channels together need 149 million FFT operations a
+second, 1.7 % of the forward FFT's 8.8 billion.  Yet each 12 kS/s channel costs the N100 about 0.2 % of a core, and 55
+channels would then cost about 11 %.  So a channel's FFT costs almost nothing.  Its cost lies elsewhere: copying its
+bins, running its own thread fifty times a second, and sending its packets.  Nobody has yet split that overhead into
+its parts.  Until someone does, count a channel's cost inside radiod by its count and its rate, measured, and not by its
+FFT.
+
+### 2.3 The network: each stream's bytes and packets
+
+Radiod sends each channel as its own stream.  Every stream we run sends 32-bit floats: eight bytes for each IQ sample,
+four for each audio sample.  Radiod packs at most 1,440 bytes into a packet (`BYTES_PER_PKT` in `src/audio.c`).  So:
+
+    bytes a second   = R × bytes per sample
+    packets a second = 50 × ⌈ R × 20 ms × bytes per sample / 1440 ⌉
+
+Each packet adds 58 bytes of headers, and 20 more of preamble and gap on the wire.  B4's full set, from its live channel
+list:
+
+| Client | Channels | kS/s | MB/s | Packets a second | Mb/s on the wire |
+|---|---|---|---|---|---|
+| hfdl-recorder | 5 | 949 | 7.59 | 5,400 | 64.1 |
+| chirp-recorder | 2 | 256 | 2.05 | 1,500 | 17.3 |
+| codar-sounder | 2 | 256 | 2.05 | 1,500 | 17.3 |
+| hf-timestd | 8 | 244 | 1.95 | 1,500 | 16.6 |
+| psk-recorder | 19 | 228 | 0.91 | 950 | 7.9 |
+| wspr-recorder | 17 | 204 | 0.82 | 850 | 7.1 |
+| meteor-scatter | 2 | 24 | 0.10 | 100 | 0.8 |
+| **all** | **55** | **2,161** | **15.47** | **11,800** | **131** |
+
+Three readings follow:
+
+- The arithmetic matches what we measured: 10 to 16 MB/s for our full sets (section 3).
+- One client sends half the traffic.  hfdl-recorder's five bands carry 49 % of the bytes and 46 % of the packets.  All
+  twelve HFDL bands would raise its share to 1.39 MS/s, 11.1 MB/s and 8,000 packets a second.
+- A gigabit link carries this easily.  The packets weigh more than the bytes: each one costs the receiving program a
+  wake-up, a copy and some bookkeeping, whatever its size.  A client that falls behind loses whole packets (section 5).
+
+### 2.4 The clients
+
+Arithmetic gives each client its input: the samples and packets above.  It also gives each client's deadline.  Some
+must keep up without pause (hf-timestd's recorder, hfdl-recorder, chirp-recorder).  Others must finish each cycle before
+the next: 15 s for FT8, 120 s for WSPR, 60 s for metrology.
+
+Arithmetic cannot give the work each client does with a sample.  dumphfdl's channelizer, jt9's decodes, chirp-recorder's
+correlation and hf-timestd's metrology each have their own cost.  That cost must be measured, and it should be measured
+in a unit that survives a change of machine.  Clock cycles come closest, though even a cycle buys more on a newer core
+and less when another program crowds the memory.
+
+hfdl-recorder on 2026-12-19 shows the difference the unit makes:
+
+| Station | Bands | MS/s in | Cores | Cores for each MS/s | Clock |
+|---|---|---|---|---|---|
+| AC0G-ND | 6 | 1.03 | 0.81 | 0.79 | a guest; host workers capped at 1.4 GHz, which a busy Zen 3 core overrides to about 2.4 |
+| SIGMA | 12 | 1.39 | 1.08 | 0.78 | up to 3.2 GHz |
+| B2, before the fix | 7 | 1.11 offered, about 0.67 kept | 1.40 | about 2.1 for each MS/s kept | held at 1.4 GHz, 1.3 measured |
+
+Counted in cores, B2 looks nearly three times as costly per sample.  Counted in cycles, the three land close together:
+roughly 2 to 3 billion cycles for each million samples a second.  The clocks here come from settings and spot readings,
+not from counters, so take the agreement as a sign rather than a result.  Section 3's table still counts cores;
+section 9 proposes that each client's `costs.toml` record cycles, the clock, and the code version.
 
 ## 3. The work that can wait: the cost table
 
@@ -77,6 +190,12 @@ will cost more.  "Busy second" means a level passed in only one second of a hund
 | meteor-scatter, 2 channels | 0.2 – 0.3 | 1.8 – 2.1 | 3 – 5 | 15 s | 0.1 |
 | grape-daily, a few hours a day | 0.06 – 0.4 | 0.6 | one daily job | a day | up to 0.9 |
 | sigmond's own timers, together | 0.2 – 0.3 | single jobs reach 3.8 | varies | minutes | small |
+| chirp-recorder, with radiod dechirping | about a ninth of the row above it, on synthetic sweeps | not measured | steady | always keeps up | not measured |
+| hf-tec | not measured | not measured | not measured | not measured | not measured |
+| superdarn-sounder | not measured | not measured | not measured | not measured | not measured |
+
+The last three rows mark work we have added or plan to add.  Their input follows from section 2 once their channels
+settle.  Their own work does not, and nobody has measured it on a station.
 
 "Work per cycle" multiplies the average by the cycle length, so it includes each client's steady work and errs high.
 The "must finish" column states the longest time that keeps up with the cycle.  A science goal may ask for less.
@@ -94,6 +213,11 @@ Four more costs belong to the station as a whole:
 channel, by code version and sample rate, with the station and date of the measurement.  I suggest the others follow
 that file and add the work per cycle.  Then the cost changes in the same commit as the code that changes it.  This
 table holds the numbers until they do.
+
+**These cores assume the clock each station ran at.**  SIGMA, B4, N8UR and KPH2 let their client cores run near 2.4 to
+3.1 GHz.  A machine that runs its clients slower needs more cores for the same work.  B2 showed how many more: at 1.4 GHz
+its hfdl-recorder needed nearly three times the cores per sample of SIGMA's (section 2.4).  So a `costs.toml` should
+record the clock beside the cores, or better, the cycles.
 
 ## 4. What the machines supply: the machine cards
 
@@ -160,31 +284,60 @@ Read these figures with their limits:
   gained the counter with v3.99 at 12:05Z on 12-18 and showed none in its last sample, worst lag 0.81.  For the others,
   write "not counted".
 
+**A card must say what the clients get, not only what the chip can do.**  sigmond tunes each machine, and the tuning
+decides how much of the chip reaches the clients.  Three cases from 2026-12-19:
+
+- **B2,** a Ryzen 7 5700U able to reach 4.37 GHz, runs only clients.  sigmond's default clock policy, written for
+  machines that run radiod, held all 16 of its logical CPUs at 1.4 GHz.  They averaged 1.3 GHz.  The clients fell behind
+  and lost packets (section 5).  Raising the limit to 3.2 GHz ended the loss within two minutes.
+- **The Firebat,** an N100 that runs only radiod, carries the policy meant for it: radiod's two cores at 3.2 GHz of 3.4,
+  the other two capped at 1.4.  Yet all four read about 2.9 GHz.  The N100's four cores most likely share one clock, so a
+  cap on two of them does little.  We have not confirmed that.
+- **Guests** on a Proxmox host get whatever the host's hookscript sets: radiod's cores at 3.2 GHz, the rest capped at 1.4,
+  which a busy Zen 3 core overrides to about 2.4 (its nominal clock).
+
+So the same chip can supply a third as much, or nearly all of itself, depending on a setting.  Each card should list
+the clock its client cores actually reach under its policy, measured with the work running.
+
 No card yet says how much client traffic a machine tolerates before blocks garble.  That number matters most, and only
 a bench test finds it.
 
 ## 5. The reserve: when do we call a machine full?
 
-**The standard is zero loss with the full set of clients.**  Michael confirmed it on 2026-12-17; Rob has yet to answer.
+**The standard is zero loss with the full set of clients.**  Michael confirmed it on 2026-12-17, and Rob agreed on
+2026-12-18: "zero loss is the goal."
 Zero covers all three places where samples vanish: USB, garbled blocks inside radiod, and packets that never reach a
 client.  To pass, a station must run clean for seven days.  Michael set that as a starting point; we may lengthen it
 once we see what seven days miss.
 
-The other limits serve that one.  They are proposals.  They fit what we have seen on a handful of stations, and nobody
+The other limits serve that one.  They are proposals, and Rob reads them the same way: reasonable starting points that
+stand in for the one limit we cannot yet state, the memory traffic each machine tolerates.  They fit what we have seen on a handful of stations, and nobody
 has tested them.  If a station meets them all and still loses data, the limits are wrong.
 
 | Resource | Proposed limit | Why |
 |---|---|---|
 | Loss | zero, with the full set of clients | the standard, above |
-| FFT | busy (p95) at or below 80 % of its core | memory may then slow it by a quarter before it falls behind |
+| FFT | busy (p95) at or below 80 % of its core | memory may then slow it by a quarter before it falls behind.  A proxy: it already flags SIGMA (83), KPH2 (83) and N0AX-S (81) before anyone has counted a loss there, so re-tune it once garbled-block counts exist |
 | Client CPUs, average | 60 % of the logical CPUs the clients may use | two logical CPUs share one core and do less than two |
 | Client bursts | each cycle's work done in two thirds of its time | leaves room for a busy band |
 | Client memory traffic | below the level that garbles blocks on that machine | unknown for every machine but AI6VN-1's |
 | Memory | a third free | our 12 GB guests run with 4.4 to 5.6 GB available |
 | Network | half the link | bursts and other traffic |
 
-Only a counter can say whether a station loses data.  USB failures catch one kind.  The garbled-block counter catches
-the other, and few stations have it yet.  Where it is missing, write "not counted", never "none".
+Only a counter can say whether a station loses data, and each place where samples vanish needs its own:
+
+- **USB:** radiod's failed and short transfers.  Every station counts them.
+- **Garbled blocks inside radiod:** the new counter.  Few stations have it yet.
+- **Packets that never reach a client:** the kernel counts these for each socket, as drops in `/proc/net/udp`.  Nothing of
+  ours reads them yet.  B2 shows why that matters.  After 82 days up, its kernel had counted 16.5 billion lost packets, and
+  every check we run called it healthy.  On 2026-12-19 two sockets held all of it: hfdl-recorder's, about 156,000 a minute, and
+  hf-timestd's, about 50,000.  Both receive queues sat full at about 100 MB, so the programs fell behind; the network
+  did not.  hf-timestd logged gaps of up to 13.5 s.  The cause lay in the clock (section 4).  At 3.2 GHz both counts read
+  zero.
+
+Where a station lacks a counter, write "not counted", never "none".  Rob proposes going one step further: a station that
+lacks a counter cannot pass the seven-day test at all, because "not counted" does not mean "clean".  That waits on
+Michael.
 
 **The rule against our own stations.**  Client average, divided by the CPUs the clients may use:
 
@@ -221,6 +374,14 @@ on another.  The receiver machine then needs no protection from clients, because
 cores and memory, and may be late now and then without losing a sample.  In exchange, you must keep a wire from losing
 packets, and the clients must handle time without sharing radiod's clock.  We have already found two faults of that
 second kind.
+
+**"We want to add a task.  What will it take?"**  Section 2 answers most of this before anyone installs anything.  Take
+all twelve HFDL bands on B4 in place of its five.  The channels rise from 949 to 1,391 kS/s.  The network carries 3.5 MB/s
+and 2,600 packets a second more.  Radiod adds seven channels: about 1.4 % of a core if each costs what a 12 kS/s channel costs the N100, more if width matters.  Its forward
+FFT does not change.  hfdl-recorder needs about 0.35 more cores at SIGMA's clock, from its measured 0.78 cores for each
+MS/s.  Then check the result against the reserve in section 5, resource by resource.  A task with no measured client
+cost, such as SuperDARN today, gets its radiod and network demand from the arithmetic and a "not measured" for the rest,
+which tells us what to measure first.
 
 **Looking ahead.**  Some day phase-engine may combine several receivers that share one clock.  Nothing here should stand
 in its way, so write plans that count receivers rather than assume one, and that can place each on its own machine.
@@ -276,9 +437,11 @@ What the table says so far:
 
 - **The full set on one 5825U costs least, if it holds.**  Whether it holds at zero loss, nobody has counted.  If the bench
   test says no, the two-machine option costs about $250 to $325 more than one 5825U, a modest sum beside one lost day of
-  data at a site that took a trip to install.
+  data at a site that took a trip to install.  Nobody has yet put a price on such a day; Rob suggests we do.
 - **AVX-512 buys room in the one place that cannot wait.**  The 8745HS needs about 40 % fewer FFT instructions than the
-  5825U, for about $110 to $360 more.  Whether that room protects against client bursts, the bench test must show.
+  5825U, for about $110 to $360 more.  Whether that room protects against client bursts, the bench test must show.  Rob
+  adds: the 7735HS on sale ($300 to $430) overlaps the cheapest 8745HS ($370) but lacks AVX-512, so where the prices meet,
+  the 8745HS needs about 40 % fewer FFT instructions for the same money.
 - **A two-machine site makes the receiver box small and cheap.**  The N100 needs nothing else on board and draws little.
   The client machine needs cores and memory, and it may fall behind for a moment without losing a sample.
 
@@ -318,6 +481,22 @@ Three different controls protect radiod, and one does not replace another:
 
 [PRODUCER-THREAT-MODEL.md](PRODUCER-THREAT-MODEL.md) explains the threats to radiod and what defends it now.
 
+**Tune each machine for the work it carries.**  Every control above protects radiod, and most of them cost the clients
+something.  Where radiod runs, that trade pays.  Where it does not, the same control only slows the clients, as B2's
+clock showed.  When radiod moves off a machine, its protections should leave with it.  By the role a machine plays:
+
+| Control | radiod only | clients only | both |
+|---|---|---|---|
+| Clock | radiod's cores fast; the rest may run slow | no cap, or a high one | radiod's cores fast; the clients' high enough for their deadlines |
+| Reserved cores | radiod gets most of them | none | radiod's core, fenced |
+| USB interrupts | kept off radiod's core | not relevant | kept off radiod's core |
+| Network receive | light: radiod only sends | spread across cores, with receive buffers sized to the packets of section 2.3 | both |
+| Cache share | radiod's | none | radiod's share reserved |
+| Memory traffic cap | not needed | not needed | on the clients |
+| Memory locked in RAM (radiod's mlockall, v3.99.1) | yes | not relevant | yes |
+
+sigmond does not yet choose by role.  Section 9 lists what it should do.
+
 ## 9. What sigmond checks today, and what it should
 
 `lib/sigmond/capacity.py` holds a capacity check.  It runs during bring-up, and only when a station serves two or more
@@ -338,11 +517,20 @@ band or changed code could each do it.  Find out before replacing the number.
 I propose this order.  None of it exists yet.
 
 1. Agree on the rest of the limits in section 5.
-2. Give each client a measured `costs.toml`.
-3. Run the bench test on machines we can spare, and finish their cards.
-4. Teach the check about bursts, memory traffic, memory and the network.  Then run it for every station, and let an
+2. Count the third kind of loss.  `smd doctor` should read each client socket's drops from `/proc/net/udp` and report any
+   client that keeps losing packets.  The read costs almost nothing, and it would have found B2 months ago.
+3. Choose tuning by role (section 8).  The clock comes first: for v3.100, sigmond stops applying its default clock cap on
+   a machine whose radiod it has disabled, and lifts a cap an earlier default left behind.  Written on main on
+   2026-12-19, with tests.  The other controls follow.
+4. Give each client a measured `costs.toml` that records cycles, or cores with the clock they ran at, and the code
+   version.
+5. Turn section 2 into the check's front half.  [capacity/demand.py](capacity/demand.py) already computes a station's
+   radiod and network demand from its channel list.  sigmond can build that list from the station's own radiod and client
+   configuration, or from a task someone proposes, and add each client's measured cost.
+6. Run the bench test on machines we can spare, and finish their cards, with the clock their client cores reach.
+7. Teach the check about bursts, memory traffic, memory and the network.  Then run it for every station, and let an
    operator ask: "what if I add this client?"
-5. Compare each answer with the loss counters afterwards.  When they disagree, believe the counters and fix the table.
+8. Compare each answer with the loss counters afterwards.  When they disagree, believe the counters and fix the table.
 
 ## 10. What we don't know
 
@@ -354,6 +542,15 @@ I propose this order.  None of it exists yet.
 - How the full set behaves when it receives its channels over a wire.
 - Whether two logical CPUs on one core do 1.2 or 1.6 cores' worth of our decoding.
 - What each of our machines draws at the wall.
+- What a channel costs inside radiod, part by part.  Its FFT costs almost nothing (section 2.2); copying, threads and
+  packets must account for the rest, in shares nobody has measured.
+- How much each client spends on each packet it receives, apart from what it does with the samples.
+- Whether the N100's four cores share one clock, as their readings suggest.
+- How much the kernel's memory housekeeping couples clients to radiod.  Rob found some FFT input stalls caused by the
+  kernel moving radiod's USB buffers to make room for large pages that Python clients asked for.  v3.99.1 locks radiod's
+  memory and turns that housekeeping down.  The bench should log the kernel's page-migration and compaction counters
+  beside memory traffic.
+- What hf-tec and SuperDARN will ask of radiod, the network and the clients.
 
 ## Where the numbers come from
 
@@ -362,10 +559,20 @@ Client costs, network and memory come from the report in hamsci-ops,
 `data/arch-passive-24h.csv`.  The AI6VN-1 figures come from
 Rob's tests of 2026-12-16.  Memory traffic on AMD comes from the hosts' own counters.
 
+Section 2's arithmetic follows ka9q-radio 5766ec5c: `src/radio.c` for the block and FFT sizes, `src/defaults.h` for
+the 20 ms block and overlap 5, and `src/audio.c` for the 1,440 bytes a packet.  B4's channel list came from its radiod,
+read-only, at about 22:45Z on 2026-12-19 ([capacity/b4-channels-2026-12-19.json](capacity/b4-channels-2026-12-19.json),
+with group labels in [capacity/b4-labels-2026-12-19.json](capacity/b4-labels-2026-12-19.json));
+[capacity/demand.py](capacity/demand.py) produced section 2.3's table from it.  hfdl-recorder's cores on AC0G-ND and SIGMA
+come from systemd's CPU accounting over 30 s on 2026-12-19, and B2's from its total CPU time over 17.8 h, ending
+21:48Z.  B2's packet drops come from `/proc/net/udp`, two minutes a step, 21:41 to 22:19Z on 2026-12-19.  Rob's answers
+come from the claude-bus: 20261218T221307Z, 20261218T221355Z and 20261219T044046Z.
+
 ## Lessons and course check consulted
 
 From hamsci-ops `lessons/`:
 
-- A setting no code reads (fault class 15): this page adds no data file, because nothing would read it yet.
+- A setting no code reads (fault class 15): the only data files this page adds, B4's channel list and its labels, feed
+  `capacity/demand.py`, which reads both.
 - Success claimed without proof (fault classes 6 and 7): "not counted" never becomes "no loss".
 - Course check 2026-12-15, D1 (memory budget), D2 (minute bursts) and D4 (load campaign): sections 3, 5 and 9 serve them.
