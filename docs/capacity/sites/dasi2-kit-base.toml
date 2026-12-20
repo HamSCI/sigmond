@@ -1,0 +1,41 @@
+# The DASI2 kit as the grant specified its job: radiod, timing, GRAPE and the magnetometer, on a 5825U guest like B4
+name = "dasi2-kit-base"
+
+[[machine]]
+name = "KIT"
+card = "b4-5825u"
+
+[[radiod]]
+name = "KIT"
+machine = "KIT"
+
+[[client]]
+name = "hf-timestd@KIT"
+kind = "hf-timestd"
+machine = "KIT"
+radiod = "KIT"
+
+[[client]]
+name = "hf-timestd-metrology@KIT"
+kind = "hf-timestd-metrology"
+machine = "KIT"
+
+[[client]]
+name = "hamsci-physics@KIT"
+kind = "hamsci-physics"
+machine = "KIT"
+
+[[client]]
+name = "grape-daily@KIT"
+kind = "grape-daily"
+machine = "KIT"
+
+[[client]]
+name = "mag-recorder@KIT"
+kind = "mag-recorder"
+machine = "KIT"
+
+[[client]]
+name = "sigmond@KIT"
+kind = "sigmond"
+machine = "KIT"

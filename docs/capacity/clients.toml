@@ -133,3 +133,31 @@ cores_avg = "not measured"
 busy_cores = "not measured"
 memory_gb = "not measured"
 measured_clock_ghz = 2.75
+
+[client.mag-recorder]
+# B4 and SIGMA, systemd's CPU and memory since the unit started (44-51 h), read 2026-12-20.
+# Its busy second was not read; the range runs from its average to 0.1 core.
+kind = "steady"
+cores_avg = [0.008, 0.010]
+busy_cores = [0.01, 0.1]
+memory_gb = [0.01, 0.03]
+measured_clock_ghz = 2.75
+
+[client.hamsci-physics]
+# fusion and vtec services, B4 and SIGMA, read as for mag-recorder; busy second not read
+kind = "steady"
+cores_avg = [0.011, 0.020]
+busy_cores = [0.02, 0.2]
+memory_gb = [0.15, 0.55]
+measured_clock_ghz = 2.75
+
+[client.grape-daily]
+# hamsci-physics's GRAPE decimation, once a day, a few hours (section 3): 0.06-0.4 core averaged
+# over the day, so its daily work is that times 86,400 s
+kind = "cycle"
+cycle_s = 86400
+cores_avg = [0.06, 0.4]
+busy_cores = 0.6
+work_per_cycle = [5184, 34560]
+memory_gb = [0.1, 0.9]
+measured_clock_ghz = 2.75
