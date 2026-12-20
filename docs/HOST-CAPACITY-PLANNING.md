@@ -660,51 +660,75 @@ radiod's status stream, so that no client reads a machine-wide file.
 
 ### 6.7 The DASI2 kit, with an add-on machine
 
-Michael, 2026-12-20: the grant's hardware was budgeted before memory and storage prices rose, and before the list of
-clients grew.  Suppose the DASI2 kit keeps the job its budget assumed.  A client-only machine beside it then takes the
-rest.  The add-on can be left out, or modest, or large, or provided by the host: a ham, or an institution such as a
-school, a library or a museum.  This applies the second arrangement of section 1 to a kit we have already shipped.
+Nathaniel wrote the DASI2 specification when the station ran five clients: hf-timestd, hamsci-physics (GRAPE),
+wspr-recorder, psk-recorder and mag-recorder.  Since then we have added meteor-scatter, hfdl-recorder, chirp-recorder
+(which replaces codar-sounder) and hf-tec, and SuperDARN will likely follow.  Short-lived test clients come and go as
+well, such as the Costas-array and 40 m noise experiments.  Memory and storage prices have risen meanwhile (section 7),
+and the grant's hardware budget did not foresee either change.
 
-The kit's job comes from section 6.6: radiod with hf-timestd (recorder and metrology), GRAPE (`hamsci-physics` and its
-daily decimation), the magnetometer, and sigmond.  `sites/dasi2-kit-base.toml` puts that on a 5825U guest like B4's:
+Michael proposed on 2026-12-20 that the kit keep the job its specification assumed.  A client-only machine beside it then
+takes the clients added since.  That machine can be left out, or modest, or large, or provided by the host: a ham, or an
+institution such as a school, a library or a museum.  This applies the second arrangement of section 1 to kits already
+in the field.
+
+**The kit, with the five clients of its specification.**  `sites/dasi2-kit-base.toml`, on a 5825U guest like B4's:
 
 | Check | Range | Answer |
 |---|---|---|
-| client CPU, average | 11–20 % of 12 CPUs | ok* |
-| client CPU, deadlines | 16–32 % | ok* |
-| memory | 24–38 % of 11.4 GB | ok |
-| FFT, p95 | 54–60 % | ok* |
-| FFT in the minute burst | 52–108 % | can't tell: metrology's minute work beside radiod |
+| client CPU, average | 23–39 % of 12 CPUs | ok* |
+| client CPU, deadlines | 35–61 % | ok* |
+| memory, 11.4 GB | 34–58 % | ok |
+| FFT, p95 | 57–63 % | ok* |
+| FFT in the minute burst | 52–108 % | can't tell |
 
-Its memory leaves room.  The model puts the base set at 34–53 % of 8 GB and 17–27 % of 16 GB.  The model omits the
-operating system and the disk cache.  On B4 it read 49–69 % against the 51–61 % B4 actually uses, so the omission looks
-small, but read 8 GB as the floor, not the plan.  A kit that runs as a Proxmox guest also gives memory to its host.
+Memory sets the kit's floor.  The model puts the five clients at 48–82 % of 8 GB, which it can't call, 32–55 % of
+12 GB, and 24–41 % of 16 GB.  It omits the operating system and the disk cache.  (On B4 it read 49–69 % against 51–61 %
+actually used, so the omission looks small.)  A kit that runs as a Proxmox guest also gives memory to its host.  So 12 GB
+for the guest marks the floor for the specified job.
 
-Which of the other clients fit on each kind of add-on, fed by the kit's radiod (`fit`, judging the add-on alone):
+The minute burst belongs to the specified job, not to the clients added since.  WSPR and FT8/FT4 decodes and hf-timestd's
+metrology all start work at the top of the minute, beside radiod.  So taking the later clients off the kit can't settle
+that doubt.  Spreading the specified clients' work across the minute can, as we already did with jt9's decodes (see
+"The numbers will move", below).
 
-| Add-on | Price | What fits |
+**The add-on, with the clients added since.**  `fit`, judging the add-on alone, fed by the kit's radiod:
+
+| Add-on | Price | What fits of meteor scatter, HFDL, chirp (and CODAR until it retires) |
 |---|---|---|
-| none | $0 | the kit's own job |
-| N100, 16 GB | $170 – $230 | about three of the six, such as WSPR, chirp and CODAR, or WSPR and HFDL; never FT8/FT4 with others |
-| a host's desktop: 4 cores, 8 threads, 8 GB (example card `operator-desktop`) | $0 to the grant | all but FT8/FT4, or FT8/FT4 with three others |
-| 5825U, 16 GB | $260 – $400 | all six: FT8/FT4, WSPR, HFDL, chirp, CODAR, meteor scatter |
-| 8745HS, 32 GB | $370 – $760 | all six |
+| none | $0 | the kit runs its specified job |
+| N100, 16 GB | $170 – $230 | meteor scatter with HFDL, or meteor scatter with chirp; all three together reads "can't tell" |
+| a host's desktop: 4 cores, 8 threads, 8 GB (example card `operator-desktop`) | $0 to the grant | all |
+| 5825U, 16 GB | $260 – $400 | all, using 11–15 % of its client CPUs on average |
 
-FT8/FT4 sets the size of the add-on: psk-recorder averages 1.3 to 2.0 cores and needs 19 to 30 core-seconds every
-15 seconds.  With all six, the kit sends 115 Mb/s and 10,400 packets a second to the add-on, about a ninth of a gigabit
-port (`sites/dasi2-kit-addon.toml`).
+With meteor scatter, HFDL and chirp on a 5825U add-on, the kit sends it 82 Mb/s and 7,100 packets a second
+(`sites/dasi2-kit-addon.toml`).
+
+The add-on's spare room matters more than what fits today.  hf-tec and SuperDARN have no cost readings yet, and more
+clients will follow.  A test client run on the add-on cannot touch radiod or the kit's timing, so experiments can come and
+go without risk to the specified job.  For that reason the add-on should be sized for growth, and the kit for its
+specification.
 
 Four things the planner does not yet weigh:
 
 - **The host's network.**  A school's or library's network may block multicast or flood it.  A short cable, or the
   kit's own small switch with IGMP snooping ($80 – $95, section 7), keeps the streams off the host's network
   altogether.  The site file says which: `multicast = "igmp"`, `"flood"` or `"none"`.
-- **Storage.**  Stations write 25 to 100 GB a day (section 3), and nobody has split that by client.  hf-timestd's IQ stays
-  on the kit; the decoders write little.  Storage belongs on the cards and costs next.
+- **Storage.**  Stations write 25 to 100 GB a day (section 3), and nobody has split that by client.  Storage belongs on
+  the cards and costs next.
 - **Timing on the add-on.**  Its clients must take the kit's timing (section 6.6), not a file of their own.
-- **Who looks after it.**  An add-on the host provides runs software we install on hardware we don't choose.  The
-  planner can check a card for any machine.  But someone must read the machine's numbers first, the same way we read
-  the Firebat's.
+- **Who looks after it.**  An add-on the host provides runs our software on hardware we don't choose.  Someone must
+  read its numbers first, as we read the Firebat's, before we promise what it carries.
+
+**The numbers will move.**  We keep improving the clients: fixing bugs, cutting their work, and spreading their peaks
+across the minute so they don't all land at once, as we did with jt9's decodes.  Every cost in `clients.toml` and every
+reading on a card is a snapshot of one code version on one date.  So:
+
+- Record with each cost the code version and the date it was read (section 9, item 4).  The planner then re-answers every
+  question the moment a number changes, with no further work.
+- Read the minute-burst factor again after any change to when clients start their work.  The burst check depends on that
+  factor alone.  The deadline check does not care when within the cycle the work falls.
+- A new client, or a test client, starts as a row of "not measured".  The planner then names what to measure before
+  anyone can say where it fits.
 
 ### 6.8 Adding a task
 
