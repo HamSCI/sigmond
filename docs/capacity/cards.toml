@@ -1,0 +1,190 @@
+# Machine cards: what each machine supplies, for planner.py.  HOST-CAPACITY-PLANNING.md section 4.
+#
+# threads             logical CPUs the station sees (a guest's vCPUs)
+# memory_gb           memory the station sees
+# client_clock_ghz    the clock its client cores reach under sigmond's policy, with the work running
+# ref_fs              the sample rate the FFT figures below were read at
+# fft_ref_avg/_p95    radiod's FFT, % of one core, in the reference condition the card names
+# ref_client_gbps     client memory traffic in that condition (plus any second radiod's), GB/s;
+#                     0 when radiod ran alone
+# contention_per_gbps FFT points added for each extra GB/s of client traffic (section 4)
+# burst_factor        how much the FFT's per-block time grows during the minute burst (section 8)
+# system_cpus         logical CPUs kept for the system: 1 on bare metal; 0 on a Proxmox guest, whose
+#                     host keeps its own core outside the guest (section 6 counts 12 for B4's clients)
+# assumed             keys that carry an estimate, not a reading of this machine; the planner marks
+#                     every check that rests on one with *
+# like                take every key from another card, then override
+#
+# Readings: section 4's day of sampling (14:33Z 12-17 to 12:33Z 12-18), section 8 (W2NAF 12-20),
+# nproc and free on each machine 2026-12-20.  Prices: section 7, read 2026-12-18.
+
+# --- machines we run ------------------------------------------------------------------------
+
+[card.firebat-n100]
+system_cpus = 1
+label = "Firebat, Intel N100, bare metal, radiod alone"
+threads = 4
+memory_gb = 16
+nic_mbps = 1000
+client_clock_ghz = 2.9
+ref_fs = 129.6e6
+fft_ref_avg = [69.1, 72.4]
+fft_ref_p95 = 79
+ref_client_gbps = 0
+contention_per_gbps = "not measured"
+burst_factor = "not measured"
+fft_note = "radiod alone; no client has ever run beside it"
+assumed = ["memory_gb", "nic_mbps"]
+
+[card.b4-5825u]
+system_cpus = 0
+label = "AC0G-B4, Ryzen 7 5825U guest, 9.8 of 15.8 GB host; full set"
+threads = 14
+memory_gb = 11.4
+nic_mbps = 1000
+client_clock_ghz = 2.75
+ref_fs = 129.6e6
+fft_ref_avg = [51.5, 53.8]
+fft_ref_p95 = 65
+ref_client_gbps = [5.6, 6.7]     # the full set's 5.6-6.7 busy cores x 1 GB/s each
+contention_per_gbps = [1.5, 2.0] # B4 1.5, N8UR 2.0 (same chip)
+burst_factor = [1.0, 2.0]        # B4 never fell behind; W2NAF, same chip and set, doubled
+burst_note = "B4 holds the minute burst, W2NAF (same chip, same set) does not; the cause is not known"
+assumed = ["client_clock_ghz", "ref_client_gbps"]
+
+[card.w2naf-5825u]
+like = "b4-5825u"
+label = "W2NAF, Ryzen 7 5825U guest, 9.3 GB"
+memory_gb = 9.3
+fft_ref_avg = 55                  # section 8: 55 % through most of a minute
+burst_factor = 2.0                # section 8: about twice the CPU per block for ~6 s at second 0
+burst_note = "W2NAF 2026-12-20: FFT at 100 % for 6 s each minute, 275 blocks behind"
+assumed = ["client_clock_ghz", "ref_client_gbps", "fft_ref_p95"]
+
+[card.sigma-1340p]
+system_cpus = 1
+label = "SIGMA, Intel i5-1340P, bare metal; full set"
+threads = 16
+memory_gb = 31
+nic_mbps = 1000
+client_clock_ghz = [2.42, 3.06]   # falls as the clients get busy (section 4)
+ref_fs = 129.6e6
+fft_ref_avg = 52
+fft_ref_p95 = 83
+ref_client_gbps = [5.6, 8.6]      # busy client cores 5.6-8.6
+contention_per_gbps = 6.0         # FFT 47 -> 65 % as busy client cores rose 5.6 -> 8.6, via the clock
+burst_factor = "not measured"
+fft_note = "SIGMA's p95 already passes 80 % with its full set; 0 garbled blocks in 17.4 h (12-19)"
+assumed = ["contention_per_gbps"]
+
+[card.b1-5700u]
+system_cpus = 1
+label = "AC0G-B1, Ryzen 7 5700U, bare metal, radiod only (two CCXs, 4 MB L3 each)"
+threads = 12
+memory_gb = 28
+nic_mbps = 1000
+client_clock_ghz = [1.3, 1.4]     # sigmond's default cap on a radiod machine; B2 averaged 1.3 under it
+ref_fs = 129.6e6
+fft_ref_avg = [62.6, 62.8]
+fft_ref_p95 = 65
+ref_client_gbps = 0
+contention_per_gbps = "not measured"
+burst_factor = "not measured"
+fft_note = "no clients; whether its second radiod ran during the 12-17 reading is not recorded here"
+assumed = ["client_clock_ghz"]
+
+[card.b2-5700u]
+system_cpus = 1
+label = "AC0G-B2, Ryzen 7 5700U, bare metal, clients only, cap 3.2 GHz since 12-19"
+threads = 16
+memory_gb = 28
+nic_mbps = 1000
+client_clock_ghz = [3.0, 3.2]
+ref_fs = 129.6e6
+fft_ref_avg = "not measured"
+fft_ref_p95 = "not measured"
+ref_client_gbps = "not measured"
+contention_per_gbps = "not measured"
+burst_factor = "not measured"
+assumed = ["client_clock_ghz"]
+
+[card.kfs-omni-5560u]
+system_cpus = 0
+label = "KFS-OMNI, Ryzen 5 5560U guest; radiods OMNI and SW at half rate, light client set"
+threads = 10
+memory_gb = 11.7
+nic_mbps = 1000
+client_clock_ghz = 2.75
+ref_fs = 64.8e6
+fft_ref_avg = [26, 28]
+fft_ref_p95 = [32, 35]
+ref_client_gbps = [4.1, 5.2]      # psk, wspr, meteor (~1.6-2.6 busy cores) + the other half-rate radiod
+contention_per_gbps = 3.8         # KPH2, same chip
+burst_factor = "not measured"
+assumed = ["client_clock_ghz", "ref_client_gbps", "contention_per_gbps"]
+
+[card.kfs-nw-5560u]
+like = "kfs-omni-5560u"
+label = "KFS-NW, Ryzen 5 5560U guest; radiods NW and SE at half rate"
+assumed = ["client_clock_ghz", "ref_client_gbps", "contention_per_gbps", "fft_ref_avg", "fft_ref_p95"]
+
+[card.kfs-main-5800h]
+system_cpus = 0
+label = "KFS-MAIN, Ryzen 7 5800H guest, clients only"
+threads = 14
+memory_gb = 11.7
+nic_mbps = 1000
+client_clock_ghz = 2.4            # host hookscript caps 1.4, a busy Zen 3 core runs ~2.4 (section 4)
+ref_fs = 129.6e6
+fft_ref_avg = "not measured"
+fft_ref_p95 = "not measured"
+ref_client_gbps = "not measured"
+contention_per_gbps = "not measured"
+burst_factor = "not measured"
+assumed = ["client_clock_ghz"]
+
+# --- machines to buy (section 7) -----------------------------------------------------------
+
+[card.buy-n100]
+like = "firebat-n100"
+label = "Intel N100, 16 GB"
+price_usd = [170, 230]
+
+[card.buy-5825u]
+system_cpus = 1
+like = "b4-5825u"
+label = "Ryzen 7 5825U, 16 GB DDR4, bare metal"
+threads = 16
+memory_gb = 16
+price_usd = [260, 400]
+assumed = ["client_clock_ghz", "ref_client_gbps", "fft_ref_avg", "fft_ref_p95"]
+
+[card.buy-7735hs]
+system_cpus = 1
+label = "Ryzen 7 7735HS, 16 GB DDR5"
+threads = 16
+memory_gb = 16
+nic_mbps = 1000
+client_clock_ghz = "not measured"
+fft_ref_avg = "not measured"
+fft_ref_p95 = "not measured"
+ref_client_gbps = "not measured"
+contention_per_gbps = "not measured"
+burst_factor = "not measured"
+price_usd = [300, 430]
+
+[card.buy-8745hs]
+system_cpus = 1
+label = "Ryzen 7 8745HS, 32 GB DDR5, AVX-512 (W0WWV's FFT readings)"
+threads = 16
+memory_gb = 32
+nic_mbps = 1000
+client_clock_ghz = 2.75
+ref_fs = 129.6e6
+fft_ref_avg = [32.0, 32.3]
+fft_ref_p95 = 37
+ref_client_gbps = [4.0, 5.5]      # W0WWV's set, no CODAR or chirp
+contention_per_gbps = "not measured"
+burst_factor = "not measured"
+price_usd = [370, 760]
+assumed = ["client_clock_ghz", "ref_client_gbps"]

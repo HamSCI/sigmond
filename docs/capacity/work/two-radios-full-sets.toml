@@ -1,0 +1,12 @@
+# Two RX888s at the full rate, each with the full set: a multi-radio site like AC0G or KFS.
+[[radiods]]
+name = "r1"
+fs = 129.6e6
+clients = ["psk-recorder", "wspr-recorder", "hf-timestd", "hf-timestd-metrology", "hfdl-recorder",
+           "chirp-recorder", "codar-sounder", "meteor-scatter", "sigmond"]
+
+[[radiods]]
+name = "r2"
+fs = 129.6e6
+clients = ["psk-recorder", "wspr-recorder", "hfdl-recorder", "chirp-recorder", "codar-sounder",
+           "meteor-scatter"]

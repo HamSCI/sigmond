@@ -1,0 +1,6 @@
+# One RX888 at the full rate with the full set of clients.  planner.py size work/one-radio-full-set.toml
+[[radiods]]
+name = "r1"
+fs = 129.6e6
+clients = ["psk-recorder", "wspr-recorder", "hf-timestd", "hf-timestd-metrology", "hfdl-recorder",
+           "chirp-recorder", "codar-sounder", "meteor-scatter", "sigmond"]

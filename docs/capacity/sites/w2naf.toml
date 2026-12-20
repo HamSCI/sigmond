@@ -1,0 +1,56 @@
+# W2NAF: one machine, radiod and the full set without chirp (2026-12-20)
+name = "w2naf"
+
+[[machine]]
+name = "W2NAF"
+card = "w2naf-5825u"
+
+[[radiod]]
+name = "W2NAF"
+machine = "W2NAF"
+
+[[client]]
+name = "psk-recorder@W2NAF"
+kind = "psk-recorder"
+machine = "W2NAF"
+radiod = "W2NAF"
+
+[[client]]
+name = "wspr-recorder@W2NAF"
+kind = "wspr-recorder"
+machine = "W2NAF"
+radiod = "W2NAF"
+
+[[client]]
+name = "hf-timestd@W2NAF"
+kind = "hf-timestd"
+machine = "W2NAF"
+radiod = "W2NAF"
+
+[[client]]
+name = "hfdl-recorder@W2NAF"
+kind = "hfdl-recorder"
+machine = "W2NAF"
+radiod = "W2NAF"
+
+[[client]]
+name = "codar-sounder@W2NAF"
+kind = "codar-sounder"
+machine = "W2NAF"
+radiod = "W2NAF"
+
+[[client]]
+name = "meteor-scatter@W2NAF"
+kind = "meteor-scatter"
+machine = "W2NAF"
+radiod = "W2NAF"
+
+[[client]]
+name = "hf-timestd-metrology@W2NAF"
+kind = "hf-timestd-metrology"
+machine = "W2NAF"
+
+[[client]]
+name = "sigmond@W2NAF"
+kind = "sigmond"
+machine = "W2NAF"

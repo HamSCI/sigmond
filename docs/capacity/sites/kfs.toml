@@ -1,0 +1,143 @@
+# KFS: four half-rate radiods on two 5560U guests (OMNI, NW), KFS-MAIN runs clients only; all joined by the radionet VXLAN (2026-12-20)
+name = "kfs"
+
+[[machine]]
+name = "OMNI"
+card = "kfs-omni-5560u"
+
+[[machine]]
+name = "NW"
+card = "kfs-nw-5560u"
+
+[[machine]]
+name = "MAIN"
+card = "kfs-main-5800h"
+
+[[radiod]]
+name = "OMNI"
+machine = "OMNI"
+fs = 64800000.0
+
+[[radiod]]
+name = "SW"
+machine = "OMNI"
+fs = 64800000.0
+
+[[radiod]]
+name = "NW"
+machine = "NW"
+fs = 64800000.0
+
+[[radiod]]
+name = "SE"
+machine = "NW"
+fs = 64800000.0
+
+[[client]]
+name = "psk-recorder@OMNI"
+kind = "psk-recorder"
+machine = "OMNI"
+radiod = "OMNI"
+
+[[client]]
+name = "wspr-recorder@OMNI"
+kind = "wspr-recorder"
+machine = "OMNI"
+radiod = "OMNI"
+
+[[client]]
+name = "meteor-scatter@OMNI"
+kind = "meteor-scatter"
+machine = "OMNI"
+radiod = "OMNI"
+
+[[client]]
+name = "psk-recorder@SE"
+kind = "psk-recorder"
+machine = "NW"
+radiod = "SE"
+
+[[client]]
+name = "wspr-recorder@SE"
+kind = "wspr-recorder"
+machine = "NW"
+radiod = "SE"
+
+[[client]]
+name = "hf-timestd@NW"
+kind = "hf-timestd"
+machine = "NW"
+radiod = "NW"
+
+[[client]]
+name = "hf-timestd-metrology@NW"
+kind = "hf-timestd-metrology"
+machine = "NW"
+
+[[client]]
+name = "codar-sounder@OMNI"
+kind = "codar-sounder"
+machine = "MAIN"
+radiod = "OMNI"
+
+[[client]]
+name = "hfdl-recorder@OMNI"
+kind = "hfdl-recorder"
+machine = "MAIN"
+radiod = "OMNI"
+
+[[client]]
+name = "hf-timestd@OMNI"
+kind = "hf-timestd"
+machine = "MAIN"
+radiod = "OMNI"
+
+[[client]]
+name = "psk-recorder@NW"
+kind = "psk-recorder"
+machine = "MAIN"
+radiod = "NW"
+
+[[client]]
+name = "wspr-recorder@NW"
+kind = "wspr-recorder"
+machine = "MAIN"
+radiod = "NW"
+
+[[client]]
+name = "psk-recorder@SW"
+kind = "psk-recorder"
+machine = "MAIN"
+radiod = "SW"
+
+[[client]]
+name = "wspr-recorder@SW"
+kind = "wspr-recorder"
+machine = "MAIN"
+radiod = "SW"
+
+[[client]]
+name = "hf-timestd-metrology@MAIN"
+kind = "hf-timestd-metrology"
+machine = "MAIN"
+
+[[client]]
+name = "sigmond@OMNI"
+kind = "sigmond"
+machine = "OMNI"
+
+[[client]]
+name = "sigmond@NW"
+kind = "sigmond"
+machine = "NW"
+
+[[client]]
+name = "sigmond@MAIN"
+kind = "sigmond"
+machine = "MAIN"
+
+[[segment]]
+name = "radionet"
+mtu = 1450
+multicast = "igmp"
+machines = ["OMNI", "NW", "MAIN"]
