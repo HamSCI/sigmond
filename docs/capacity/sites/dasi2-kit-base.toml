@@ -1,4 +1,4 @@
-# The DASI2 kit as the grant specified its job: radiod, timing, GRAPE and the magnetometer, on a 5825U guest like B4
+# The DASI2 kit with the clients its specification assumed (Nathaniel): hf-timestd, hamsci-physics (GRAPE), wspr-recorder, psk-recorder, mag-recorder; on a 5825U guest like B4
 name = "dasi2-kit-base"
 
 [[machine]]
@@ -29,6 +29,18 @@ machine = "KIT"
 name = "grape-daily@KIT"
 kind = "grape-daily"
 machine = "KIT"
+
+[[client]]
+name = "wspr-recorder@KIT"
+kind = "wspr-recorder"
+machine = "KIT"
+radiod = "KIT"
+
+[[client]]
+name = "psk-recorder@KIT"
+kind = "psk-recorder"
+machine = "KIT"
+radiod = "KIT"
 
 [[client]]
 name = "mag-recorder@KIT"

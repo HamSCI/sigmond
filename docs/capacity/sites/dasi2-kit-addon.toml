@@ -1,4 +1,4 @@
-# The DASI2 kit with an add-on client machine for the decoders and sounders; the add-on's card varies (modest, mid, large, host-provided)
+# The DASI2 kit with its specified clients, and an add-on client machine for those added since: meteor-scatter, hfdl-recorder, chirp-recorder (which replaces codar-sounder); hf-tec and SuperDARN not yet measured
 name = "dasi2-kit-addon"
 
 [[machine]]
@@ -31,6 +31,18 @@ kind = "grape-daily"
 machine = "KIT"
 
 [[client]]
+name = "wspr-recorder@KIT"
+kind = "wspr-recorder"
+machine = "KIT"
+radiod = "KIT"
+
+[[client]]
+name = "psk-recorder@KIT"
+kind = "psk-recorder"
+machine = "KIT"
+radiod = "KIT"
+
+[[client]]
 name = "mag-recorder@KIT"
 kind = "mag-recorder"
 machine = "KIT"
@@ -50,14 +62,8 @@ kind = "sigmond"
 machine = "ADDON"
 
 [[client]]
-name = "psk-recorder@ADDON"
-kind = "psk-recorder"
-machine = "ADDON"
-radiod = "KIT"
-
-[[client]]
-name = "wspr-recorder@ADDON"
-kind = "wspr-recorder"
+name = "meteor-scatter@ADDON"
+kind = "meteor-scatter"
 machine = "ADDON"
 radiod = "KIT"
 
@@ -70,18 +76,6 @@ radiod = "KIT"
 [[client]]
 name = "chirp-recorder@ADDON"
 kind = "chirp-recorder"
-machine = "ADDON"
-radiod = "KIT"
-
-[[client]]
-name = "codar-sounder@ADDON"
-kind = "codar-sounder"
-machine = "ADDON"
-radiod = "KIT"
-
-[[client]]
-name = "meteor-scatter@ADDON"
-kind = "meteor-scatter"
 machine = "ADDON"
 radiod = "KIT"
 
