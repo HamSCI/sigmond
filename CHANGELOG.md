@@ -23,6 +23,11 @@ what has run on real hardware.  A release that no station has yet installed says
   HFDL recorder, left over from a November rename, ran beside the configured one, and `smd stop`
   skipped it without a word.  A stop of everything now stops any such instance that is running
   and names the command that removes it for good.  A stop of named components is unchanged.
+- **The storage ledger checks every 10 minutes, at second 40, not every 2 minutes.**  At the
+  top of each minute the decoders, hf-timestd's metrology and radiod's FFT all peak together
+  (W2NAF, 2026-12-20), and the storage pass added its disk walks to that peak.  Disks fill over
+  hours, so a 10-minute pace misses nothing.  `sigmond-storage.timer` now fires at `*:0/10:40`
+  with at most 10 s of random delay and `AccuracySec=1s`, so it never drifts back onto :00.
 
 ---
 

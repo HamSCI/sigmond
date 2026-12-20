@@ -11,7 +11,7 @@ clients one at a time while its time budget lasts.  The state file keeps
 Each call starts one client process (one target, one database), which the
 client's permanent privilege drop relies on.
 
-The pass has its own lock, so the 2-minute ledger tick never waits on it.
+The pass has its own lock, so the 10-minute ledger tick never waits on it.
 Exit codes: 0 the pass ran; 75 another pass held the lock; 1 a file or
 directory the pass would not trust.
 
