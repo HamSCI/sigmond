@@ -5,7 +5,8 @@
 > other than loss, remain proposals.
 > **Verified against:** sigmond 80bdfb4 on 2026-12-18 and ka9q-radio 5766ec5c on 2026-12-19 — code, a day of live
 > read-only measurements on ten machines, B4's live channel list and B2's packet counters on 2026-12-19, retail prices
-> read on 2026-12-18, and loss readings at KFS, W2NAF and N0AX-S on 2026-12-20
+> read on 2026-12-18, loss readings at KFS, W2NAF and N0AX-S on 2026-12-20, and the planner's runs of 2026-12-20 on sites
+> read that day from each machine's running units and client configs
 > **Canonical for:** matching a station's work to the machines that carry it
 
 We have built stations from the computers at hand.  When a computer fell behind, data went missing, and we learned to
@@ -22,22 +23,27 @@ section 7 prices them on the day.  The market will move.  The arithmetic will no
 [CAPACITY-MEASUREMENT-PLAN.md](CAPACITY-MEASUREMENT-PLAN.md) says how to measure what this page needs: a test that finds
 which parts of a computer matter.
 
-## 1. One comparison, three questions
+## 1. One comparison, six questions
 
 Everything here rests on one comparison:
 
     what the work demands  +  a reserve  <=  what the machines supply
 
-Each question we ask holds two parts fixed and solves for the third.
+We ask it of three arrangements, and each arrangement can be asked from either end:
 
-| The question | We know | We look for |
+| Arrangement | Given the machines and the network, what can we expect to run? | Given what we want to run, what machines and network will do? |
 |---|---|---|
-| "I have a 5825U running one RX888.  Which clients can I add?" | the machine, the reserve | the work |
-| "I want these clients.  What should I buy?" | the work, the reserve | the machine |
-| "One machine can't carry it.  How do I split it?" | the work, the machines, the reserve | what runs where |
+| **One machine** carries radiod and its clients | "I have a 5825U with one RX888.  Which clients fit?" | "I want the full set on one box.  What should I buy?" |
+| **A receiver machine** feeds one or more **client machines** | "The Firebat runs radiod.  Can B2 take all its clients?" | "Radiod on a small box, clients elsewhere: which boxes, which switch?" |
+| **A site with several radios** shares machines and a network (AC0G, KFS) | "Can B2 carry the clients of both B1 and the Firebat?  Does the radionet carry KFS's streams?" | "Two RX888s, each with the full set: what hardware and networking?" |
 
-ka9q-radio sends its channels over the network, so the receiver and the clients need not share a computer.  That makes
-the third question a real one.
+ka9q-radio sends every channel over the network, so a client can run on any machine on the LAN.  A machine that carries
+radiod may keep a few clients and send the rest to one, two or three nearby stations.  The three arrangements therefore
+differ only in where each piece sits.  One description covers all of them: the machines, the radiods, each client
+instance and the radiod that feeds it, and the networks that join the machines.  One program,
+[capacity/planner.py](capacity/planner.py), reads that description and checks every machine, every radiod and every
+network, one resource at a time.  Section 6 explains how it works and answers the six questions for the machines we
+run.
 
 ### 1.1 Make the problem smaller: three pieces joined by one list
 
@@ -430,30 +436,228 @@ and still fell behind at the start of every minute.  Radiod's own "FFT margin" l
 minute, against the limit the input ring allows.  That reading answers the real question, so it should replace the
 busy share once every station logs it.
 
-## 6. The three questions, worked
+## 6. The six questions, worked
 
-**"I have a 5825U with one RX888.  What can I add?"**  Give radiod one core, which means two logical CPUs, with its share
-of cache and a cap on the clients' memory traffic.  In our virtual machines that leaves 12 logical CPUs, so plan for an
-average of about 7 cores.  The full set takes 5.6 to 6.7.  There is room for one more light client, such as a second
-chirp channel, and not for a second full set.  Spreading the bursts would do more than trimming averages.
+### 6.1 How the planner answers
 
-**"I want these clients.  What should I buy?"**  Add the averages, divide by 0.6, and add two logical CPUs for radiod and
-two for the system.  Then check the bursts, memory and FFT.  Three rough classes follow.  They are estimates.
+[capacity/planner.py](capacity/planner.py) needs four kinds of file, all in `docs/capacity/`:
 
-| The work | Where to start looking |
+- `cards.toml`: one card a machine.  It gives the logical CPUs, the memory, the network card, the clock the clients
+  actually get, and radiod's FFT as read on that machine (section 4).  A card that holds an estimate, not a reading,
+  lists the key under `assumed`.
+- `clients.toml`: what each client costs (section 3), the streams it takes (section 2.3), and whether it runs steadily
+  or in cycles.
+- `sites/*.toml`: an arrangement we run.  It lists the machines, each radiod and its machine, each client instance with
+  its machine and the radiod that feeds it, and the networks.  Today: `b4`, `w2naf`, `firebat-b2`, `ac0g` and `kfs`.
+- `work/*.toml`: work we want, with no machines named, for the second kind of question.
+
+Every number travels as a range, lowest to highest, because most of our readings come as ranges.  Each check compares
+its range with a limit from section 5 and gives one of four answers:
+
+- **ok:** the whole range meets the limit.
+- **over:** none of it does.
+- **can't tell:** the limit falls inside the range.
+- **not measured:** a reading the check needs does not exist.  The planner names the missing reading and never guesses
+  one.  So its "not measured" answers make a list of what to measure next (section 6.5).
+
+A `*` marks a check that rests on an estimate a card lists as assumed.
+
+What it checks:
+
+| Where | Check | Limit (section 5) | How the planner computes it |
+|---|---|---|---|
+| each radiod | FFT, p95 | 80 % of a core | the card's reading, scaled by the sample rate, plus the card's contention for each GB/s of client traffic beyond the card's reference |
+| each radiod beside a cycle client | FFT in the minute burst | 100 % of a core | the card's average, times how much the burst slows each block on that card |
+| each radiod | channel work | 1 core | 0.2 % to 0.9 % of a core for each channel it serves, wherever its clients run |
+| each machine | client CPU, average | 60 % | each client's cores at the clock measured for it, scaled to this machine's client clock |
+| each machine | client CPU, deadlines | 100 % | steady clients at their busy second, plus each cycle's work done in two thirds of the cycle |
+| each machine | memory | two thirds used | the clients' memory plus radiod's |
+| each machine | link in, link out | half the link | the bytes on the wire of each stream that crosses (section 2.3) |
+| each machine | packets in, packets out | none measured yet | reported, not judged |
+| each network | packet fits the MTU | radiod's 1,480-byte packets | a smaller MTU splits each packet in two (KFS) |
+| each client machine | a path to its radiod | some network carries the multicast | `igmp` or `flood`; `none` fails |
+| each machine | hf-timestd metrology beside its recorder | same machine | metrology reads the recorder's files |
+
+Three rules keep the model honest about what it knows:
+
+- **sigmond's own timers belong to every card's reading.**  They ran during each FFT sample, so they add no traffic
+  beyond the card's reference.
+- **A Proxmox guest keeps no CPU for the system**, because its host keeps a core of its own outside the guest.  Bare
+  metal keeps one.  Each radiod takes two logical CPUs, one physical core.
+- **A client's cost scales with its clock.**  A client measured at 2.75 GHz needs twice the cores at 1.375 GHz
+  (section 2.4).
+
+Four commands ask the questions, run from `docs/capacity/`:
+
+```
+python3 planner.py check sites/ac0g.toml                       # the site as written: does it hold?
+python3 planner.py fit SITE --machine M --radiod R --candidates psk-recorder,wspr-recorder,...
+                                                               # this machine: which client sets fit?
+python3 planner.py place SITE --machines B4,B2 --clients-to-move psk-recorder@B4,...
+                                                               # these machines: where should each client run?
+python3 planner.py size work/one-radio-full-set.toml           # this work: which machines, cheapest first?
+```
+
+`tests/test_capacity_planner.py` holds the rules as tests.
+
+### 6.2 One machine: radiod and its clients
+
+**Given the machine.**  `check sites/b4.toml` reads, for B4 with the full set:
+
+| Check | Range | Answer |
+|---|---|---|
+| client CPU, average | 37–57 % of 12 CPUs | ok* |
+| client CPU, deadlines | 59–88 % | ok* |
+| memory | 49–69 % | can't tell |
+| FFT, p95 | 60–67 % | ok* |
+| FFT in the minute burst | 52–108 % | can't tell |
+
+`fit` asks which sets of clients fit beside radiod on B4.  Only the steady clients pass outright: hf-timestd, hfdl-recorder
+and chirp-recorder.  Add any cycle client and the answer becomes "can't tell", because of one number: how much the minute
+burst slows radiod's FFT on that machine.  W2NAF, with the same chip and nearly the same set, doubles its time per block
+for six seconds a minute and falls behind (section 8).  B4 does not.  Its card therefore carries a factor of 1 to 2, and
+the range straddles the limit.  `check sites/w2naf.toml` fails on that check alone (110 %), but only because W2NAF's card
+holds W2NAF's own reading.  The planner cannot yet predict which 5825U will double.
+
+So for one machine the planner can answer for the steady clients now.  For the decoders it needs the burst factor of
+each machine, which only the bench test in [CAPACITY-MEASUREMENT-PLAN.md](CAPACITY-MEASUREMENT-PLAN.md) can supply.
+
+**Given the work.**  `size work/one-radio-full-set.toml`, shape "one":
+
+| Machine | Price | Answer |
+|---|---|---|
+| 5825U | $260 – $400 | can't tell: the minute burst |
+| 7735HS | $300 – $430 | not measured: no FFT reading of any kind |
+| 8745HS | $370 – $760 | not measured: its FFT reading exists (W0WWV), but not how clients slow it |
+
+No single machine answers "yes" yet.  The 8745HS may well hold: its FFT uses 32 % of a core where the 5825U uses 53 %.
+But no reading says how its clients slow it.
+
+### 6.3 A receiver machine and client machines
+
+**Given the machines.**  `check sites/firebat-b2.toml` passes, the only one of our arrangements that does:
+
+| Machine | Check | Range | Answer |
+|---|---|---|---|
+| Firebat | FFT, p95 | 79 % | ok, by one point |
+| Firebat | link out | 96 Mb/s, 10 % of a gigabit port; 8,800 packets a second | ok |
+| B2 | client CPU, average | 17–26 % of 15 CPUs | ok* |
+| B2 | client CPU, deadlines | 26–40 % | ok* |
+| shack LAN | packet fits the MTU | 1,480 of 1,500 bytes | ok |
+
+The Firebat has run that way since 2026-12-18 with no block overwritten, and B2's clients have counted no network loss
+since its clock cap rose (section 5).  The planner agrees with what we see.  Two things deserve watching.  The Firebat's
+FFT sits one point under the limit.  And nobody has measured how many packets a second either end can take, so the
+planner reports the 8,800 without judging them.
+
+**Given the work.**  `size work/one-radio-full-set.toml`, shape "split", cheapest first:
+
+| Receiver | Clients | Price, with an $80–95 switch | Answer |
+|---|---|---|---|
+| N100 | 5825U | $510 – $725 | pass |
+| 5825U | 5825U | $600 – $895 | pass |
+| N100 | 8745HS | $620 – $1,085 | pass |
+
+The split passes where one machine can't tell.  It moves the decoders' minute burst away from radiod.
+
+### 6.4 A site with several radios
+
+**AC0G, given the machines.**  `check sites/ac0g.toml` covers all five machines on the shack LAN:
+
+- **B1 and the Firebat run radiod alone, and pass.**  B1's FFT reads 65 % at p95.  B1 sends 114 Mb/s and 10,500 packets a
+  second; the Firebat sends 96 Mb/s and 8,800 packets a second.
+- **B2 carries the clients of both radios.**  It takes in 210 Mb/s and 19,300 packets a second, a fifth of its port.  Its
+  clients' average reads 38–62 % of 15 CPUs, so the planner can't tell.  Its deadlines read 59–95 %: ok, but close.
+  B2 holds room for little more.
+- **B4 and SIGMA each run everything on one machine.**  Each reads "can't tell": B4 on memory and the minute burst, SIGMA
+  on its FFT (55–94 % at p95; it already reads 83 %).
+
+`place` then asks where B4's decoders could go, on B4 or B2:
+
+| Moves | What changes |
 |---|---|
-| radiod alone | 4 fast cores.  The N100 does it with little to spare |
-| radiod, hf-timestd and WSPR (about 2 cores on average) | 6 cores, with radiod's cache and memory protected |
-| radiod and the full set (about 6 to 7) | 8 cores, protected the same way, or two machines |
+| none | B4: memory and burst can't tell; B2: average can't tell |
+| wspr-recorder to B2 | B4's memory becomes ok (0.9 GB less); the rest stays |
+| psk, wspr, codar and meteor to B2 | B4's burst still can't tell; B2's deadlines reach 77–125 %, can't tell |
 
-A full day confirmed that AVX-512 nearly halves the FFT's instructions, so prefer it for any machine that carries
-radiod.  Whether DDR5 matters as well, the bench test must show.
+The last row teaches the most.  Even with every decoder gone, hf-timestd's minute work keeps B4's burst in doubt.  Its
+metrology runs once a minute beside radiod and must stay beside its recorder.  And B2 has no room for B4's decoders.
+So a third client machine, or a 5825U in B2's place, would serve AC0G better than any shuffle among the machines it has.
 
-**"One machine can't carry it.  How do I split it?"**  Put the work that cannot wait on one machine and the work that can
-on another.  The receiver machine then needs no protection from clients, because it has none.  The client machine needs
-cores and memory, and may be late now and then without losing a sample.  In exchange, you must keep a wire from losing
-packets, and the clients must handle time without sharing radiod's clock.  We have already found two faults of that
-second kind.
+**KFS, given the machines.**  `check sites/kfs.toml` fails, and on the network first: the radionet's MTU of 1,450 bytes
+splits every one of radiod's 1,480-byte packets in two.  That matches what we measured on 2026-12-20 (section 1.1).
+With an MTU of 1,500 or more, the site reads "can't tell" instead.  NW's clients (45–72 % average) and MAIN's (43–67 %,
+memory 44–70 %) stand near their limits.  Both rest on clocks the cards assume, so the next readings belong to KFS's
+client clocks.
+
+**Given the work: two radios, each with the full set.**  `size work/two-radios-full-sets.toml`:
+
+| Shape | Machines | Price | Answer |
+|---|---|---|---|
+| shared receiver, two client machines | three 5825Us | $860 – $1,295 | pass* |
+| a receiver each, two client machines | two N100s and two 5825Us | $940 – $1,355 | pass |
+| shared receiver, one client machine | an N100 and a 5825U | $510 – $725 | can't tell |
+
+Read the first row with care.  It puts two radiods on one 5825U, and the 5825U card holds readings of one radiod only.
+The planner counts the second radiod's memory traffic against the first, but it knows nothing about two RX888s on one
+machine's USB.  B1 ran two radiods on a 5700U, and that reading needs recording before the first row means much.  The
+second row rests on readings we have.
+
+### 6.5 What the planner cannot answer yet
+
+Each "not measured" and each "can't tell" points at a missing reading.  In order of how many answers each would settle:
+
+1. **The minute-burst factor on each machine that carries radiod and decoders.**  It decides every one-machine question
+   with a decoder.  B4 against W2NAF first: same chip, opposite results.
+2. **Contention on the N100, the 5700U, the 8745HS and the 7735HS**: FFT points for each GB/s of client traffic.  Without
+   it, no client may run beside radiod on those machines.
+3. **Packets a second**, on radiod's send side and on a client machine's receive side.  Every split reports the number
+   with nothing to judge it against.
+4. **The clock the clients actually get on each guest**, and each client's cost in cycles rather than cores.  Most `*`
+   marks come from here.
+5. **Two radiods on one machine:** the second FFT's effect and the USB controllers.  B1 can supply both.
+6. **hf-tec and SuperDARN**: no cost readings at all.
+
+### 6.6 Should the receiver unit carry hf-timestd?
+
+Michael asked on 2026-12-20 whether the base unit should hold radiod and hf-timestd together.  Then every radiod would
+carry its own timing, and a client machine would never have to ask which hf-timestd speaks for the stream it takes.
+GRAPE's decimation already runs in hamsci-physics (`grape-daily`).  It reads the IQ that hf-timestd's recorder writes to
+`/var/lib/timestd/raw_buffer` on the same machine.
+
+Today only the one-machine stations work that way.  On the split arrangements hf-timestd runs on the client machine:
+
+- **B2** runs hf-timestd for B1A.  The Firebat runs none.
+- **KFS-MAIN** runs hf-timestd for OMNI's radiod.  KFS-NW runs one for its own radiod.
+
+Clients read the timing authority from one file on their own machine, `/run/hf-timestd/authority.json`.  On B2 that file
+names B1A's radiod, yet half of B2's clients take the Firebat's streams.  chirp-recorder correctly declines T6 for the
+Firebat's channels.  Whether hfdl-recorder applies B1A's timing to the Firebat's packets nobody has checked yet
+(2026-12-20).  psk-recorder already keeps one authority file for each radiod in its spool
+(`<spool>/<radiod_id>/timing-authority.json`), so a per-radiod form already exists.
+
+The planner prices the unit, radiod with hf-timestd's recorder and metrology, on four receiver cards:
+
+| Receiver | Client CPU, average | Deadlines | FFT | Answer |
+|---|---|---|---|---|
+| N100 | 114–190 % of the 1 CPU left | 175–284 % | not measured | over |
+| 5700U (B1, clients at 1.4 GHz) | 26–47 % of 9 | 40–71 % | not measured: no contention reading | not measured |
+| 5825U | 9–15 % of 13 | 14–23 % | p95 54–59 %; minute burst 52–108 % | can't tell |
+| 8745HS | 9–15 % of 13 | 14–23 % | not measured | not measured |
+
+Two things follow:
+
+- **The unit needs a bigger receiver box.**  An N100 runs radiod alone and has no room for hf-timestd.  The unit needs a
+  machine of the 5825U's class, with about two more cores and 2.4 GB of memory.
+- **The unit brings the minute burst back beside radiod.**  Metrology works once a minute, so the receiver box again
+  needs the burst factor that section 6.2 lacks.  The burst comes from metrology alone, though, not from every decoder.
+  So the unit makes a smaller, cleaner bench case than a full one-machine station.
+
+The binding it buys counts for more than the CPU it costs.  The planner can show the CPU; the binding is a design
+decision.  If we take the unit, each radiod's authority must reach the client machines, for example published beside
+radiod's status stream, so that no client reads a machine-wide file.
+
+### 6.7 Adding a task
 
 **"We want to add a task.  What will it take?"**  Section 2 answers most of this before anyone installs anything.  Take
 all twelve HFDL bands on B4 in place of its five.  The channels rise from 949 to 1,391 kS/s.  The network carries 3.5 MB/s
@@ -620,8 +824,10 @@ I propose this order.  None of it exists yet.
    radiod and network demand from its channel list.  sigmond can build that list from the station's own radiod and client
    configuration, or from a task someone proposes, and add each client's measured cost.
 6. Run the bench test on machines we can spare, and finish their cards, with the clock their client cores reach.
-7. Teach the check about bursts, memory traffic, memory and the network.  Then run it for every station, and let an
-   operator ask: "what if I add this client?"
+7. Teach the check about bursts, memory traffic, memory and the network.  [capacity/planner.py](capacity/planner.py)
+   (section 6) now does this for one site file at a time, from cards and costs kept by hand.  sigmond should build the
+   site file from the stations themselves and use the same model at bring-up and in `smd doctor`.  Then an operator can
+   ask "what if I add this client?" or "what if I move it to the next station?"
 8. Compare each answer with the loss counters afterwards.  When they disagree, believe the counters and fix the table.
 
 ## 10. What we don't know

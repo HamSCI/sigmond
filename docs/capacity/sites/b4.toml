@@ -1,0 +1,62 @@
+# AC0G-B4: one machine, radiod and the full set (2026-12-20)
+name = "b4"
+
+[[machine]]
+name = "B4"
+card = "b4-5825u"
+
+[[radiod]]
+name = "B4"
+machine = "B4"
+
+[[client]]
+name = "psk-recorder@B4"
+kind = "psk-recorder"
+machine = "B4"
+radiod = "B4"
+
+[[client]]
+name = "wspr-recorder@B4"
+kind = "wspr-recorder"
+machine = "B4"
+radiod = "B4"
+
+[[client]]
+name = "hf-timestd@B4"
+kind = "hf-timestd"
+machine = "B4"
+radiod = "B4"
+
+[[client]]
+name = "hfdl-recorder@B4"
+kind = "hfdl-recorder"
+machine = "B4"
+radiod = "B4"
+
+[[client]]
+name = "chirp-recorder@B4"
+kind = "chirp-recorder"
+machine = "B4"
+radiod = "B4"
+
+[[client]]
+name = "codar-sounder@B4"
+kind = "codar-sounder"
+machine = "B4"
+radiod = "B4"
+
+[[client]]
+name = "meteor-scatter@B4"
+kind = "meteor-scatter"
+machine = "B4"
+radiod = "B4"
+
+[[client]]
+name = "hf-timestd-metrology@B4"
+kind = "hf-timestd-metrology"
+machine = "B4"
+
+[[client]]
+name = "sigmond@B4"
+kind = "sigmond"
+machine = "B4"

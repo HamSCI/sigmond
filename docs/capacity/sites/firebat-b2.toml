@@ -1,0 +1,54 @@
+# The Firebat ladder: radiod alone on the Firebat, its clients on B2 (step 4, 2026-12-20)
+name = "firebat-b2"
+
+[[machine]]
+name = "Firebat"
+card = "firebat-n100"
+
+[[machine]]
+name = "B2"
+card = "b2-5700u"
+
+[[radiod]]
+name = "B1B"
+machine = "Firebat"
+
+[[client]]
+name = "wspr-recorder@B1B"
+kind = "wspr-recorder"
+machine = "B2"
+radiod = "B1B"
+
+[[client]]
+name = "psk-recorder@B1B"
+kind = "psk-recorder"
+machine = "B2"
+radiod = "B1B"
+
+[[client]]
+name = "hfdl-recorder@B1B"
+kind = "hfdl-recorder"
+machine = "B2"
+radiod = "B1B"
+
+[[client]]
+name = "chirp-recorder@B1B"
+kind = "chirp-recorder"
+machine = "B2"
+radiod = "B1B"
+
+[[client]]
+name = "sigmond@Firebat"
+kind = "sigmond"
+machine = "Firebat"
+
+[[client]]
+name = "sigmond@B2"
+kind = "sigmond"
+machine = "B2"
+
+[[segment]]
+name = "shack LAN"
+mtu = 1500
+multicast = "igmp"
+machines = ["Firebat", "B2"]

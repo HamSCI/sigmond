@@ -1,0 +1,228 @@
+# AC0G, the whole shack: B1 and the Firebat run radiod alone, B2 runs both their clients; B4 and SIGMA run everything on one machine each (2026-12-20)
+name = "ac0g"
+
+[[machine]]
+name = "B1"
+card = "b1-5700u"
+
+[[machine]]
+name = "Firebat"
+card = "firebat-n100"
+
+[[machine]]
+name = "B2"
+card = "b2-5700u"
+
+[[machine]]
+name = "B4"
+card = "b4-5825u"
+
+[[machine]]
+name = "SIGMA"
+card = "sigma-1340p"
+
+[[radiod]]
+name = "B1A"
+machine = "B1"
+
+[[radiod]]
+name = "B1B"
+machine = "Firebat"
+
+[[radiod]]
+name = "B4"
+machine = "B4"
+
+[[radiod]]
+name = "S"
+machine = "SIGMA"
+
+[[client]]
+name = "codar-sounder@B1A"
+kind = "codar-sounder"
+machine = "B2"
+radiod = "B1A"
+
+[[client]]
+name = "hfdl-recorder@B1A"
+kind = "hfdl-recorder"
+machine = "B2"
+radiod = "B1A"
+
+[[client]]
+name = "meteor-scatter@B1A"
+kind = "meteor-scatter"
+machine = "B2"
+radiod = "B1A"
+
+[[client]]
+name = "psk-recorder@B1A"
+kind = "psk-recorder"
+machine = "B2"
+radiod = "B1A"
+
+[[client]]
+name = "wspr-recorder@B1A"
+kind = "wspr-recorder"
+machine = "B2"
+radiod = "B1A"
+
+[[client]]
+name = "hf-timestd@B1A"
+kind = "hf-timestd"
+machine = "B2"
+radiod = "B1A"
+
+[[client]]
+name = "hf-timestd-metrology@B2"
+kind = "hf-timestd-metrology"
+machine = "B2"
+
+[[client]]
+name = "chirp-recorder@B1B"
+kind = "chirp-recorder"
+machine = "B2"
+radiod = "B1B"
+
+[[client]]
+name = "hfdl-recorder@B1B"
+kind = "hfdl-recorder"
+machine = "B2"
+radiod = "B1B"
+
+[[client]]
+name = "psk-recorder@B1B"
+kind = "psk-recorder"
+machine = "B2"
+radiod = "B1B"
+
+[[client]]
+name = "wspr-recorder@B1B"
+kind = "wspr-recorder"
+machine = "B2"
+radiod = "B1B"
+
+[[client]]
+name = "psk-recorder@B4"
+kind = "psk-recorder"
+machine = "B4"
+radiod = "B4"
+
+[[client]]
+name = "wspr-recorder@B4"
+kind = "wspr-recorder"
+machine = "B4"
+radiod = "B4"
+
+[[client]]
+name = "hf-timestd@B4"
+kind = "hf-timestd"
+machine = "B4"
+radiod = "B4"
+
+[[client]]
+name = "hfdl-recorder@B4"
+kind = "hfdl-recorder"
+machine = "B4"
+radiod = "B4"
+
+[[client]]
+name = "chirp-recorder@B4"
+kind = "chirp-recorder"
+machine = "B4"
+radiod = "B4"
+
+[[client]]
+name = "codar-sounder@B4"
+kind = "codar-sounder"
+machine = "B4"
+radiod = "B4"
+
+[[client]]
+name = "meteor-scatter@B4"
+kind = "meteor-scatter"
+machine = "B4"
+radiod = "B4"
+
+[[client]]
+name = "hf-timestd-metrology@B4"
+kind = "hf-timestd-metrology"
+machine = "B4"
+
+[[client]]
+name = "psk-recorder@S"
+kind = "psk-recorder"
+machine = "SIGMA"
+radiod = "S"
+
+[[client]]
+name = "wspr-recorder@S"
+kind = "wspr-recorder"
+machine = "SIGMA"
+radiod = "S"
+
+[[client]]
+name = "hf-timestd@S"
+kind = "hf-timestd"
+machine = "SIGMA"
+radiod = "S"
+
+[[client]]
+name = "hfdl-recorder@S"
+kind = "hfdl-recorder"
+machine = "SIGMA"
+radiod = "S"
+
+[[client]]
+name = "chirp-recorder@S"
+kind = "chirp-recorder"
+machine = "SIGMA"
+radiod = "S"
+
+[[client]]
+name = "codar-sounder@S"
+kind = "codar-sounder"
+machine = "SIGMA"
+radiod = "S"
+
+[[client]]
+name = "meteor-scatter@S"
+kind = "meteor-scatter"
+machine = "SIGMA"
+radiod = "S"
+
+[[client]]
+name = "hf-timestd-metrology@SIGMA"
+kind = "hf-timestd-metrology"
+machine = "SIGMA"
+
+[[client]]
+name = "sigmond@B1"
+kind = "sigmond"
+machine = "B1"
+
+[[client]]
+name = "sigmond@Firebat"
+kind = "sigmond"
+machine = "Firebat"
+
+[[client]]
+name = "sigmond@B2"
+kind = "sigmond"
+machine = "B2"
+
+[[client]]
+name = "sigmond@B4"
+kind = "sigmond"
+machine = "B4"
+
+[[client]]
+name = "sigmond@SIGMA"
+kind = "sigmond"
+machine = "SIGMA"
+
+[[segment]]
+name = "shack LAN"
+mtu = 1500
+multicast = "igmp"
+machines = ["B1", "Firebat", "B2", "B4", "SIGMA"]

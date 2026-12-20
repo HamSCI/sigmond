@@ -1,0 +1,135 @@
+# What each client costs: HOST-CAPACITY-PLANNING.md section 3, for planner.py.
+#
+# Source unless a line says otherwise: one 15-minute sample, 02:08-02:23Z 2026-12-17, on SIGMA, B4,
+# N8UR and KPH2.  A range [lo, hi] spans the lowest and highest station.  Their client cores ran
+# near 2.4-3.1 GHz; measured_clock_ghz = 2.75 stands for that, so a machine whose clients run
+# slower needs proportionally more cores (section 2.4).  Section 9 asks each client to carry its
+# own costs.toml with cycles and the clock; until then these rows hold the numbers.
+#
+# kind = "steady"  must keep up without pause; busy_cores is its busy second (1 in 100)
+# kind = "cycle"   must finish each cycle; work_per_cycle in core-seconds, done in 2/3 of cycle_s
+# streams          the channels the costs were measured with (B4, live list, 2026-12-19)
+# scale            how a different channel set scales the cost: "rate" (kS/s) or "channels"
+# A string value such as "not measured" means nobody has measured it; the planner says so.
+
+[client.psk-recorder]
+kind = "cycle"
+cycle_s = 15
+cores_avg = [1.3, 2.0]
+busy_cores = [4.1, 4.8]
+work_per_cycle = [19, 30]
+memory_gb = [0.3, 1.4]
+measured_clock_ghz = 2.75
+streams = { channels = 19, ksps = 228, bytes_per_sample = 4 }
+scale = "channels"
+
+[client.wspr-recorder]
+kind = "cycle"
+cycle_s = 120
+cores_avg = [0.2, 0.3]
+busy_cores = [2.2, 4.1]
+work_per_cycle = [26, 36]
+memory_gb = [0.8, 0.9]
+measured_clock_ghz = 2.75
+streams = { channels = 17, ksps = 204, bytes_per_sample = 4 }
+scale = "channels"
+
+[client.hf-timestd]
+# the core recorder; metrology runs as its own row
+kind = "steady"
+cores_avg = [0.8, 1.1]
+busy_cores = [1.2, 1.7]
+memory_gb = 0.8
+measured_clock_ghz = 2.75
+streams = { channels = 8, ksps = 244, bytes_per_sample = 8 }
+scale = "rate"
+
+[client.hf-timestd-metrology]
+# six processes; reads the recorder's files, takes no stream of its own
+kind = "cycle"
+needs_local = "hf-timestd"
+cycle_s = 60
+cores_avg = [0.2, 0.6]
+busy_cores = [2.5, 3.1]
+work_per_cycle = [14, 34]
+memory_gb = [1.5, 1.6]
+measured_clock_ghz = 2.75
+
+[client.hfdl-recorder]
+kind = "steady"
+cores_avg = [0.6, 1.1]
+busy_cores = [1.0, 1.6]
+# section 2.4, 2026-12-19: 2 to 3 billion cycles per MS/s on ND, SIGMA and B2; preferred over cores
+gcycles_per_msps = [2.0, 3.0]
+memory_gb = [0.2, 0.4]
+measured_clock_ghz = 2.75
+streams = { channels = 5, ksps = 949, bytes_per_sample = 8 }
+scale = "rate"
+
+[client.chirp-recorder]
+kind = "steady"
+cores_avg = [0.5, 0.6]
+busy_cores = 1.1
+memory_gb = [1.3, 1.8]
+measured_clock_ghz = 2.75
+streams = { channels = 2, ksps = 256, bytes_per_sample = 8 }
+scale = "rate"
+
+[client.chirp-recorder-dechirp]
+# radiod dechirps (chirp-recorder 3a35800, dechirp = true): about a ninth of the CPU on synthetic
+# sweeps (2026-12-17), 8 kS/s a channel; never run on a station
+kind = "steady"
+cores_avg = [0.055, 0.07]
+busy_cores = "not measured"
+memory_gb = "not measured"
+measured_clock_ghz = 2.75
+streams = { channels = 2, ksps = 16, bytes_per_sample = 8 }
+scale = "rate"
+
+[client.codar-sounder]
+kind = "cycle"
+cycle_s = 60
+cores_avg = [0.4, 0.6]
+busy_cores = [2.1, 2.3]
+work_per_cycle = [25, 36]
+memory_gb = [0.4, 0.5]
+measured_clock_ghz = 2.75
+streams = { channels = 2, ksps = 256, bytes_per_sample = 8 }
+scale = "rate"
+
+[client.meteor-scatter]
+kind = "cycle"
+cycle_s = 15
+cores_avg = [0.2, 0.3]
+busy_cores = [1.8, 2.1]
+work_per_cycle = [3, 5]
+memory_gb = 0.1
+measured_clock_ghz = 2.75
+streams = { channels = 2, ksps = 24, bytes_per_sample = 4 }
+scale = "channels"
+
+[client.sigmond]
+# sigmond's own timers on every machine; single jobs reach 3.8 cores; memory "small".
+# baseline: they ran during every FFT reading on the cards, so they add no traffic beyond the card's.
+kind = "cycle"
+baseline = true
+cycle_s = 60
+cores_avg = [0.2, 0.3]
+busy_cores = 3.8
+work_per_cycle = [12, 18]
+memory_gb = [0.1, 0.3]
+measured_clock_ghz = 2.75
+
+[client.hf-tec]
+kind = "steady"
+cores_avg = "not measured"
+busy_cores = "not measured"
+memory_gb = "not measured"
+measured_clock_ghz = 2.75
+
+[client.superdarn-sounder]
+kind = "steady"
+cores_avg = "not measured"
+busy_cores = "not measured"
+memory_gb = "not measured"
+measured_clock_ghz = 2.75
