@@ -37875,7 +37875,7 @@ def _build_parser() -> argparse.ArgumentParser:
         help='hands-off only: how long, e.g. 6h or 3d (default 24h, at most 14d)')
     st_dir.add_argument('--reason', help='hands-off only: why, shown in status')
     storage_sub.add_parser('tick',
-        help='run one ledger pass now (the 2-minute timer runs it as root)')
+        help='run one ledger pass now (the 10-minute timer runs it as root)')
     st_expire = storage_sub.add_parser('expire',
         help="ask each client to delete what lies past the retention the ledger sets "
              "(the hourly timer runs it as root)")

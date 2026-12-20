@@ -17,6 +17,7 @@ from __future__ import annotations
 import json
 import math
 import shutil
+import os
 import subprocess
 from pathlib import Path
 from typing import Optional
@@ -72,10 +73,10 @@ class ContractAdapter(ClientAdapter):
             return view
 
         try:
-            proc = subprocess.run(
-                [binary, 'inventory', '--json'],
-                capture_output=True, text=True,
-                timeout=self.timeout_sec,
+            from .. import inventory_cache
+            proc = inventory_cache.run_inventory(
+                binary, self.name or self.binary or os.path.basename(binary),
+                self.timeout_sec,
             )
         except subprocess.TimeoutExpired:
             view.issues.append(f"{binary} inventory: timed out after {self.timeout_sec}s")

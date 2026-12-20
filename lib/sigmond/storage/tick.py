@@ -1,4 +1,4 @@
-"""The storage tick: one pass of the capacity ledger, every 2 minutes.
+"""The storage tick: one pass of the capacity ledger, every 10 minutes (at second 40).
 
 The pass measures the stores and each client's holdings, lets the ladder
 decide, acts on the decision (trim and final calls, the stop lever,

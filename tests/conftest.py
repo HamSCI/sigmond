@@ -551,3 +551,11 @@ def _tmpdir_leak_guard(tmp_path_factory):
             pytest.fail(f"tests left {len(left)} entries in TMPDIR "
                         f"(first: {left[:5]}); clean up temp dirs",
                         pytrace=False)
+
+
+@pytest.fixture(autouse=True)
+def _private_inventory_cache(tmp_path_factory, monkeypatch):
+    """Each test gets its own inventory cache, never /run/sigmond/inventory."""
+    from sigmond import inventory_cache
+    monkeypatch.setattr(inventory_cache, "CACHE_DIR",
+                        tmp_path_factory.mktemp("inventory-cache"))

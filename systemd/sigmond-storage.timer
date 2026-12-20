@@ -1,11 +1,18 @@
 # /etc/systemd/system/sigmond-storage.timer
 [Unit]
-Description=Storage capacity ledger cadence (every 2 minutes)
+Description=Storage capacity ledger cadence (every 10 minutes, at second 40)
 Documentation=https://github.com/HamSCI/sigmond
 
 [Timer]
-OnCalendar=*:0/2
-RandomizedDelaySec=20
+# Every 10 minutes, at second 40: the quiet part of the minute.  At :00 the
+# decoders, hf-timestd's metrology and radiod's FFT peak together (W2NAF,
+# 2026-12-20).  Disks fill over hours, so 10 minutes loses nothing; the
+# pace was 2 minutes until 2026-12-20.
+OnCalendar=*:0/10:40
+# 40 s + 10 s + 1 s stays inside :55.  AccuracySec must stay set: systemd's
+# 1 min default may fire the timer up to a minute late, back onto :00.
+RandomizedDelaySec=10
+AccuracySec=1s
 # A missed pass needs no catch-up: the next one measures afresh.
 Persistent=false
 

@@ -162,10 +162,13 @@ def test_storage_service_runs_the_tick_as_root():
     assert s["Nice"] == "10" and s["IOSchedulingClass"] == "idle"   # its du walks yield
 
 
-def test_storage_timer_fires_every_two_minutes():
+def test_storage_timer_fires_every_ten_minutes_at_second_forty():
+    # 2026-12-20: was every 2 minutes; moved off the top of the minute
+    # (tests/test_storage_timer_schedule.py gives the reasons).
     cp = _unit("sigmond-storage.timer")
-    assert cp["Timer"]["OnCalendar"] == "*:0/2"
-    assert cp["Timer"]["RandomizedDelaySec"] == "20"
+    assert cp["Timer"]["OnCalendar"] == "*:0/10:40"
+    assert cp["Timer"]["RandomizedDelaySec"] == "10"
+    assert cp["Timer"]["AccuracySec"] == "1s"
     assert cp["Install"]["WantedBy"] == "timers.target"
 
 

@@ -1334,7 +1334,7 @@ ok "sigmond-storage-trim-all.timer enabled + started (15-min cadence)"
 # at FINAL may stop a client that fails to answer.  Safe on greenfield: with
 # no registered client it only measures and alarms.
 $SUDO systemctl enable --now --no-reload sigmond-storage.timer 2>/dev/null \
-    && ok "sigmond-storage.timer enabled + started (2-min cadence)" \
+    && ok "sigmond-storage.timer enabled + started (10-min cadence)" \
     || warn "could not enable sigmond-storage.timer"
 # The retention pass: hourly, asks each client to delete data past the
 # retention the ledger sets.  sigmond deletes nothing itself.
