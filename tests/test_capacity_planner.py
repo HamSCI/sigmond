@@ -403,3 +403,31 @@ kind = "reader"
 machine = "C"
 """, tmp_path)
     assert by(planner.evaluate(s), "C", "reader beside steady").verdict == "over"
+
+
+def test_fit_judges_the_machine_asked_about_not_doubts_elsewhere(lib, tmp_path):
+    cards, clients = lib
+    cards["edgy"] = dict(cards["big"], name="edgy", burst_factor=[1.0, 3.0])
+    s = site((cards, clients), """
+[[machine]]
+name = "R"
+card = "edgy"
+[[machine]]
+name = "C"
+card = "big"
+[[radiod]]
+name = "r1"
+machine = "R"
+[[client]]
+kind = "decoder"
+machine = "R"
+radiod = "r1"
+[[segment]]
+name = "lan"
+mtu = 1500
+multicast = "igmp"
+machines = ["R", "C"]
+""", tmp_path)
+    assert planner.overall(planner.evaluate(s)) == "uncertain"        # R's burst
+    sets = planner.fit(s, machine="C", radiod="r1", candidates=["steady"])
+    assert sets == [("pass", ("steady",))]

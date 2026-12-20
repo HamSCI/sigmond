@@ -1,0 +1,92 @@
+# The DASI2 kit with an add-on client machine for the decoders and sounders; the add-on's card varies (modest, mid, large, host-provided)
+name = "dasi2-kit-addon"
+
+[[machine]]
+name = "KIT"
+card = "b4-5825u"
+
+[[radiod]]
+name = "KIT"
+machine = "KIT"
+
+[[client]]
+name = "hf-timestd@KIT"
+kind = "hf-timestd"
+machine = "KIT"
+radiod = "KIT"
+
+[[client]]
+name = "hf-timestd-metrology@KIT"
+kind = "hf-timestd-metrology"
+machine = "KIT"
+
+[[client]]
+name = "hamsci-physics@KIT"
+kind = "hamsci-physics"
+machine = "KIT"
+
+[[client]]
+name = "grape-daily@KIT"
+kind = "grape-daily"
+machine = "KIT"
+
+[[client]]
+name = "mag-recorder@KIT"
+kind = "mag-recorder"
+machine = "KIT"
+
+[[client]]
+name = "sigmond@KIT"
+kind = "sigmond"
+machine = "KIT"
+
+[[machine]]
+name = "ADDON"
+card = "buy-5825u"
+
+[[client]]
+name = "sigmond@ADDON"
+kind = "sigmond"
+machine = "ADDON"
+
+[[client]]
+name = "psk-recorder@ADDON"
+kind = "psk-recorder"
+machine = "ADDON"
+radiod = "KIT"
+
+[[client]]
+name = "wspr-recorder@ADDON"
+kind = "wspr-recorder"
+machine = "ADDON"
+radiod = "KIT"
+
+[[client]]
+name = "hfdl-recorder@ADDON"
+kind = "hfdl-recorder"
+machine = "ADDON"
+radiod = "KIT"
+
+[[client]]
+name = "chirp-recorder@ADDON"
+kind = "chirp-recorder"
+machine = "ADDON"
+radiod = "KIT"
+
+[[client]]
+name = "codar-sounder@ADDON"
+kind = "codar-sounder"
+machine = "ADDON"
+radiod = "KIT"
+
+[[client]]
+name = "meteor-scatter@ADDON"
+kind = "meteor-scatter"
+machine = "ADDON"
+radiod = "KIT"
+
+[[segment]]
+name = "kit LAN"
+mtu = 1500
+multicast = "igmp"
+machines = ["KIT", "ADDON"]

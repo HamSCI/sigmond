@@ -448,7 +448,8 @@ busy share once every station logs it.
 - `clients.toml`: what each client costs (section 3), the streams it takes (section 2.3), and whether it runs steadily
   or in cycles.
 - `sites/*.toml`: an arrangement we run.  It lists the machines, each radiod and its machine, each client instance with
-  its machine and the radiod that feeds it, and the networks.  Today: `b4`, `w2naf`, `firebat-b2`, `ac0g` and `kfs`.
+  its machine and the radiod that feeds it, and the networks.  Today: `b4`, `w2naf`, `firebat-b2`, `ac0g` and `kfs`,
+  read from the stations, and `dasi2-kit-base` and `dasi2-kit-addon`, proposed (section 6.7).
 - `work/*.toml`: work we want, with no machines named, for the second kind of question.
 
 Every number travels as a range, lowest to highest, because most of our readings come as ranges.  Each check compares
@@ -657,7 +658,55 @@ The binding it buys counts for more than the CPU it costs.  The planner can show
 decision.  If we take the unit, each radiod's authority must reach the client machines, for example published beside
 radiod's status stream, so that no client reads a machine-wide file.
 
-### 6.7 Adding a task
+### 6.7 The DASI2 kit, with an add-on machine
+
+Michael, 2026-12-20: the grant's hardware was budgeted before memory and storage prices rose, and before the list of
+clients grew.  Suppose the DASI2 kit keeps the job its budget assumed.  A client-only machine beside it then takes the
+rest.  The add-on can be left out, or modest, or large, or provided by the host: a ham, or an institution such as a
+school, a library or a museum.  This applies the second arrangement of section 1 to a kit we have already shipped.
+
+The kit's job comes from section 6.6: radiod with hf-timestd (recorder and metrology), GRAPE (`hamsci-physics` and its
+daily decimation), the magnetometer, and sigmond.  `sites/dasi2-kit-base.toml` puts that on a 5825U guest like B4's:
+
+| Check | Range | Answer |
+|---|---|---|
+| client CPU, average | 11–20 % of 12 CPUs | ok* |
+| client CPU, deadlines | 16–32 % | ok* |
+| memory | 24–38 % of 11.4 GB | ok |
+| FFT, p95 | 54–60 % | ok* |
+| FFT in the minute burst | 52–108 % | can't tell: metrology's minute work beside radiod |
+
+Its memory leaves room.  The model puts the base set at 34–53 % of 8 GB and 17–27 % of 16 GB.  The model omits the
+operating system and the disk cache.  On B4 it read 49–69 % against the 51–61 % B4 actually uses, so the omission looks
+small, but read 8 GB as the floor, not the plan.  A kit that runs as a Proxmox guest also gives memory to its host.
+
+Which of the other clients fit on each kind of add-on, fed by the kit's radiod (`fit`, judging the add-on alone):
+
+| Add-on | Price | What fits |
+|---|---|---|
+| none | $0 | the kit's own job |
+| N100, 16 GB | $170 – $230 | about three of the six, such as WSPR, chirp and CODAR, or WSPR and HFDL; never FT8/FT4 with others |
+| a host's desktop: 4 cores, 8 threads, 8 GB (example card `operator-desktop`) | $0 to the grant | all but FT8/FT4, or FT8/FT4 with three others |
+| 5825U, 16 GB | $260 – $400 | all six: FT8/FT4, WSPR, HFDL, chirp, CODAR, meteor scatter |
+| 8745HS, 32 GB | $370 – $760 | all six |
+
+FT8/FT4 sets the size of the add-on: psk-recorder averages 1.3 to 2.0 cores and needs 19 to 30 core-seconds every
+15 seconds.  With all six, the kit sends 115 Mb/s and 10,400 packets a second to the add-on, about a ninth of a gigabit
+port (`sites/dasi2-kit-addon.toml`).
+
+Four things the planner does not yet weigh:
+
+- **The host's network.**  A school's or library's network may block multicast or flood it.  A short cable, or the
+  kit's own small switch with IGMP snooping ($80 – $95, section 7), keeps the streams off the host's network
+  altogether.  The site file says which: `multicast = "igmp"`, `"flood"` or `"none"`.
+- **Storage.**  Stations write 25 to 100 GB a day (section 3), and nobody has split that by client.  hf-timestd's IQ stays
+  on the kit; the decoders write little.  Storage belongs on the cards and costs next.
+- **Timing on the add-on.**  Its clients must take the kit's timing (section 6.6), not a file of their own.
+- **Who looks after it.**  An add-on the host provides runs software we install on hardware we don't choose.  The
+  planner can check a card for any machine.  But someone must read the machine's numbers first, the same way we read
+  the Firebat's.
+
+### 6.8 Adding a task
 
 **"We want to add a task.  What will it take?"**  Section 2 answers most of this before anyone installs anything.  Take
 all twelve HFDL bands on B4 in place of its five.  The channels rise from 949 to 1,391 kS/s.  The network carries 3.5 MB/s

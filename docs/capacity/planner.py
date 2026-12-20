@@ -474,9 +474,20 @@ def place(site, machines=None, movable=None, limit=None):
     return [(v, p) for *_, v, p in results[:limit]]
 
 
+def _bears_on(check, site, machine, radiod):
+    """Does this check judge what adding clients to `machine`, fed by `radiod`, changes?  The
+    machine itself, the networks, and the feeding radiod's channel work and outbound link."""
+    if check.where == machine or check.where in {s["name"] for s in site.segments}:
+        return True
+    src = site.radiods[radiod]["machine"]
+    return check.where == src and (check.what.startswith(f"radiod channel work, {radiod}")
+                                   or check.what.startswith(("link out", "packets/s out")))
+
+
 def fit(site, machine, radiod, candidates):
     """Every set of candidate client kinds placed on `machine`, fed by `radiod`, with its verdict;
-    largest sets first within each verdict."""
+    largest sets first within each verdict.  The verdict judges only what the added clients
+    bear on (_bears_on), so a doubt elsewhere on the site does not colour it."""
     out = []
     for n in range(len(candidates), 0, -1):
         for subset in itertools.combinations(candidates, n):
@@ -484,7 +495,7 @@ def fit(site, machine, radiod, candidates):
             s.clients = site.clients + [
                 {"name": f"{k}@{radiod}+", "kind": k, "machine": machine, "radiod": radiod,
                  "streams": site.costs[k].get("streams"), "cost": site.costs[k]} for k in subset]
-            out.append((overall(evaluate(s)), subset))
+            out.append((overall([c for c in evaluate(s) if _bears_on(c, site, machine, radiod)]), subset))
     out.sort(key=lambda x: (RANK[x[0]], -len(x[1])))
     return out
 

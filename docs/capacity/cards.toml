@@ -188,3 +188,18 @@ contention_per_gbps = "not measured"
 burst_factor = "not measured"
 price_usd = [370, 760]
 assumed = ["client_clock_ghz", "ref_client_gbps"]
+
+[card.operator-desktop]
+label = "a machine the host provides: a school's or library's 4-core, 8-thread desktop with 8 GB (example)"
+system_cpus = 1
+threads = 8
+memory_gb = 8
+nic_mbps = 1000
+client_clock_ghz = [2.5, 3.5]
+fft_ref_avg = "not measured"
+fft_ref_p95 = "not measured"
+ref_client_gbps = "not measured"
+contention_per_gbps = "not measured"
+burst_factor = "not measured"
+price_usd = 0
+assumed = ["client_clock_ghz"]
