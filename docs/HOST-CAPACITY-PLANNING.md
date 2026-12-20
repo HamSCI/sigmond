@@ -4,8 +4,8 @@
 > **Status:** draft for Rob and Michael.  Rob's answers of 2026-12-18 and 2026-12-19 sit in section 5.  The limits there,
 > other than loss, remain proposals.
 > **Verified against:** sigmond 80bdfb4 on 2026-12-18 and ka9q-radio 5766ec5c on 2026-12-19 — code, a day of live
-> read-only measurements on ten machines, B4's live channel list and B2's packet counters on 2026-12-19, and retail prices
-> read on 2026-12-18
+> read-only measurements on ten machines, B4's live channel list and B2's packet counters on 2026-12-19, retail prices
+> read on 2026-12-18, and loss readings at KFS, W2NAF and N0AX-S on 2026-12-20
 > **Canonical for:** matching a station's work to the machines that carry it
 
 We have built stations from the computers at hand.  When a computer fell behind, data went missing, and we learned to
@@ -38,6 +38,52 @@ Each question we ask holds two parts fixed and solves for the third.
 
 ka9q-radio sends its channels over the network, so the receiver and the clients need not share a computer.  That makes
 the third question a real one.
+
+### 1.1 Make the problem smaller: three pieces joined by one list
+
+On one machine that carries radiod and every client, the variables multiply faster than we can count them.  Each client
+takes CPU time.  It also fills the shared cache, gives the kernel memory to rearrange, and adds packets for the network
+card.  Radiod feels all of it.  Two days in December 2026 showed three ways the trouble travels:
+
+| Machine | What the clients saw | Where the samples vanished | What caused it |
+|---|---|---|---|
+| B2, clients only | hfdl-recorder and hf-timestd lost about 206,000 packets a minute | in the clients' own receive queues | a clock cap meant to protect radiod, on a machine with no radiod |
+| KFS-MAIN, clients only, fed by KFS-OMNI | gaps of 1 to 9 packets, every hour, for days | on KFS-OMNI before the packets left it, then in reassembly on KFS-MAIN | the shared radio network splits each radiod packet in two, and bursts overflow radiod's send buffer |
+| W2NAF, radiod and clients | gaps of whole 20 ms blocks, four times the old rate after a restart | inside the machine, before the recorder got the packets; no socket dropped any | the kernel stalled while rearranging fragmented memory for large pages.  With large pages off, the gaps fell from 48 to 0 per ten minutes |
+
+Load grew, and each machine failed at the stage with the least margin.  Only once did a fix cause the harm: the clock
+cap, applied to every machine, starved the one that ran only clients.  Each repair then showed us the next tightest
+stage, which can look like one fix breaking another.
+
+A dedicated receiver machine cuts most of the coupling.  The station then falls into three pieces, and we can size each
+one by itself:
+
+1. **The receiver machine.**  Its work follows from the sample rate and the channel list (sections 2.1 and 2.2).  No
+   client runs there to fill its cache, fragment its memory or slow its clock.  The Firebat, an N100 mini PC, has run one
+   RX888 at 129.6 MS/s this way since 2026-12-18, its FFT using about 70 % of one core, with no block overwritten and no
+   USB fault.  Its clients run on B2.
+2. **The wire.**  The channel list also fixes the network's load: bytes and packets per second for every stream
+   (section 2.3).  B4's full set needs 131 Mb/s, an eighth of a gigabit link.  Two things matter beyond the rate.  Each
+   packet must cross the path whole, without splitting (KFS).  And the switch must handle multicast.
+3. **The client machines.**  Each client's cost follows the streams it takes (section 2.4).  Clients still share their
+   machine with each other, but none of them carries radiod's 20 ms deadline.  A client that falls behind loses its own
+   data and no one else's, and its own socket counter shows it (section 5).  It must still keep up on average, with a
+   reserve.  B2 shows what happens when it can't.
+
+The channel list joins the three pieces.  Write it first, from the tasks.  It fixes the receiver's channel work, the
+wire's load, and what each client machine must take in.  When a task changes, the list says which piece must grow, and
+by how much.
+
+This does not make everything simple.  The receiver still sends every packet, so its send path needs sizing for packets
+per second, not only bits.  The client machines still need the clock, memory and receive buffers their clients ask for.
+A dedicated receiver costs a second computer and a cable at every site.  But each piece now holds a handful of
+variables, and we can measure them one at a time.
+
+**Have we reached the limit of one machine?**  For the full set of clients on a 5825U guest with 9.8 GB, the evidence
+points that way.  W2NAF and N0AX-S run that arrangement.  At the start of each minute, when the decoders start, radiod's
+FFT needs about twice its usual CPU for some six seconds, and it falls up to 59 blocks behind (section 8).  KPH2 runs
+short of CPU for the first ten seconds of most minutes (section 5).  B4 carries the same set on the same CPU without
+falling behind.  So tuning may still buy room, though we don't yet know which of B4's differences does it (section 10).
 
 Two rules keep the comparison honest:
 
@@ -306,8 +352,7 @@ a bench test finds it.
 
 **The standard is zero loss with the full set of clients.**  Michael confirmed it on 2026-12-17, and Rob agreed on
 2026-12-18: "zero loss is the goal."
-Zero covers all three places where samples vanish: USB, garbled blocks inside radiod, and packets that never reach a
-client.  To pass, a station must run clean for seven days.  Michael set that as a starting point; we may lengthen it
+Zero covers every stage where samples can vanish, listed below.  To pass, a station must run clean for seven days.  Michael set that as a starting point; we may lengthen it
 once we see what seven days miss.
 
 The other limits serve that one.  They are proposals, and Rob reads them the same way: reasonable starting points that
@@ -324,10 +369,19 @@ has tested them.  If a station meets them all and still loses data, the limits a
 | Memory | a third free | our 12 GB guests run with 4.4 to 5.6 GB available |
 | Network | half the link | bursts and other traffic |
 
-Only a counter can say whether a station loses data, and each place where samples vanish needs its own:
+Only a counter can say whether a station loses data, and each stage of the chain needs its own.  The recorder's gap
+count gives the sum at the end, but it never says where the samples went.  In December 2026 three faults each hid from
+the counter we happened to watch (section 1.1).  The stages, from antenna to client:
 
-- **USB:** radiod's failed and short transfers.  Every station counts them.
-- **Garbled blocks inside radiod:** the new counter.  Few stations have it yet.
+- **USB:** radiod's failed, short and zero-filled transfers.  Every station counts them.
+- **Garbled blocks inside radiod:** "FFT LATE" counts input blocks the front end overwrote before the FFT read them.
+  ka9q-radio 5766ec5c carries it, so the whole fleet has it now.  These blocks still go out, carrying newer samples
+  under an older block number.  So they cost correctness, not gaps, and need counting apart from gaps.  In six hours on
+  2026-12-20 only W2NAF (384 episodes) and N0AX-S (126) reported any.  N0AX-S shows no gaps at all.
+- **Sending:** the radiod machine's `Udp SndbufErrors` in `/proc/net/snmp`.  KFS-OMNI refused about 100,000 sends in
+  ten minutes, before any packet left it.  B4 and KFS-NW count none.
+- **The wire:** reassembly failures (`ReasmFails`, `ReasmTimeout`) on the receiving machine, and missed or dropped
+  frames on the network cards at both ends.
 - **Packets that never reach a client:** the kernel counts these for each socket, as drops in `/proc/net/udp`.  Nothing of
   ours reads them yet.  B2 shows why that matters.  After 82 days up, its kernel had counted 16.5 billion lost packets, and
   every check we run called it healthy.  On 2026-12-19 two sockets held all of it: hfdl-recorder's, about 156,000 a minute, and
@@ -335,7 +389,12 @@ Only a counter can say whether a station loses data, and each place where sample
   did not.  hf-timestd logged gaps of up to 13.5 s.  The cause lay in the clock (section 4).  At 3.2 GHz both counts read
   zero.
 
-Where a station lacks a counter, write "not counted", never "none".  Rob proposes going one step further: a station that
+One more counter names a cause rather than a stage: the kernel's memory stalls, `compact_stall`, `pgscan_direct` and
+`thp_fault_fallback` in `/proc/vmstat`.  On W2NAF they ran at thousands a second while the recorder lost whole blocks,
+and no stage counter above moved.  Two sister guests of the same size read zero.
+
+Where a station lacks a counter, write "not counted", never "none".  When the recorder's gaps exceed what the stage
+counters explain, the loss sits in a stage we don't yet count.  Rob proposes going one step further: a station that
 lacks a counter cannot pass the seven-day test at all, because "not counted" does not mean "clean".  That waits on
 Michael.
 
@@ -349,6 +408,11 @@ Michael.
 
 KPH2 does run out of CPU for the first ten seconds or so of most minutes.  The rule at least points at the right station.
 We don't know whether KPH2 loses blocks.
+
+The FFT limit reads a busy share over minutes, and that misses short bursts.  W2NAF's FFT averaged 55 % of its core
+and still fell behind at the start of every minute.  Radiod's own "FFT margin" line reports the worst lag in each
+minute, against the limit the input ring allows.  That reading answers the real question, so it should replace the
+busy share once every station logs it.
 
 ## 6. The three questions, worked
 
@@ -479,6 +543,14 @@ Three different controls protect radiod, and one does not replace another:
 - **How much memory traffic** a group may cause.  On AI6VN-1 an 8 GB/s cap took garbled blocks from 79 in
   16 minutes to none in 93.  Only our AMD machines offer it.
 
+**The minute burst.**  Many decoders start their work at the top of the minute: WSPR every two minutes, FT8 every
+fifteen seconds, and hf-timestd's minute processing.  On W2NAF on 2026-12-20, the
+FFT thread used about 55 % of its core through most of a minute.  When wsprd and jt9 started at second 0, it ran at 100 %
+for about six seconds, never blocked, and still fell 275 blocks behind.  It needed about twice the CPU per block while
+the decoders ran.  The fence kept every other program off its core, so the extra time most likely went to waiting on the
+shared cache and memory.  The fence cannot stop that.  The cache share and the memory traffic cap can, where the
+hardware offers them.  So can staggering the decoders' start times, or moving them to another machine.
+
 [PRODUCER-THREAT-MODEL.md](PRODUCER-THREAT-MODEL.md) explains the threats to radiod and what defends it now.
 
 **Tune each machine for the work it carries.**  Every control above protects radiod, and most of them cost the clients
@@ -517,8 +589,9 @@ band or changed code could each do it.  Find out before replacing the number.
 I propose this order.  None of it exists yet.
 
 1. Agree on the rest of the limits in section 5.
-2. Count the third kind of loss.  `smd doctor` should read each client socket's drops from `/proc/net/udp` and report any
-   client that keeps losing packets.  The read costs almost nothing, and it would have found B2 months ago.
+2. Count loss at every stage (section 5): USB, garbled blocks, sending, the wire, the client sockets, and the kernel's
+   memory stalls.  Each read costs almost nothing.  The client-socket read alone would have found B2 months ago.  The
+   sending read would have found KFS, and the memory-stall read W2NAF.  The hamsci-ops ledger item `loss-accounting-per-stage` holds the plan.
 3. Choose tuning by role (section 8).  The clock comes first: for v3.100, sigmond stops applying its default clock cap on
    a machine whose radiod it has disabled, and lifts a cap an earlier default left behind.  Written on main on
    2026-12-19, with tests.  The other controls follow.
@@ -549,7 +622,14 @@ I propose this order.  None of it exists yet.
 - How much the kernel's memory housekeeping couples clients to radiod.  Rob found some FFT input stalls caused by the
   kernel moving radiod's USB buffers to make room for large pages that Python clients asked for.  v3.99.1 locks radiod's
   memory and turns that housekeeping down.  The bench should log the kernel's page-migration and compaction counters
-  beside memory traffic.
+  beside memory traffic.  W2NAF agrees with Rob's finding.  With large pages on and its memory fragmented, it lost whole
+  blocks; with them off, it lost none for an hour.  Every other guest runs large pages too, without loss, so we don't
+  know how much fragmentation it takes.
+- Why B4 carries the full set on a 5825U without falling behind while W2NAF and N0AX-S do not.  B4 has more memory
+  (12.0 GB against 9.8), more free memory on its host, v3.99.1's locked memory, and its own bench tuning.  We don't know
+  which of these matters.
+- How much a dedicated receiver machine changes on the client side: whether the clients, freed of radiod, fit the
+  machine that used to carry both.
 - What hf-tec and SuperDARN will ask of radiod, the network and the clients.
 
 ## Where the numbers come from
@@ -566,7 +646,10 @@ with group labels in [capacity/b4-labels-2026-12-19.json](capacity/b4-labels-202
 [capacity/demand.py](capacity/demand.py) produced section 2.3's table from it.  hfdl-recorder's cores on AC0G-ND and SIGMA
 come from systemd's CPU accounting over 30 s on 2026-12-19, and B2's from its total CPU time over 17.8 h, ending
 21:48Z.  B2's packet drops come from `/proc/net/udp`, two minutes a step, 21:41 to 22:19Z on 2026-12-19.  Rob's answers
-come from the claude-bus: 20261218T221307Z, 20261218T221355Z and 20261219T044046Z.
+come from the claude-bus: 20261218T221307Z, 20261218T221355Z and 20261219T044046Z.  Section 1.1's KFS, W2NAF and
+N0AX-S figures come from read-only readings of `/proc/net/snmp`, `/proc/vmstat`, radiod's journal and
+`/var/log/gap-hourly.tsv` on 2026-12-20, and W2NAF's from a one-hour test with large pages off, 05:14 to 06:15Z.  The
+hamsci-ops ledger items `radionet-mtu-fragmentation`, `fleet-roll-v399` and `fft-late-minute-burst` hold the numbers.
 
 ## Lessons and course check consulted
 
