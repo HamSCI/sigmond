@@ -393,6 +393,15 @@ One more counter names a cause rather than a stage: the kernel's memory stalls, 
 `thp_fault_fallback` in `/proc/vmstat`.  On W2NAF they ran at thousands a second while the recorder lost whole blocks,
 and no stage counter above moved.  Two sister guests of the same size read zero.
 
+**What reads these today.**  `sigmond-integrity` samples every station once a minute and keeps 30 days in
+`/var/lib/sigmond/integrity/` (design: `docs/superpowers/specs/2026-12-12-sample-integrity-design.md`).  It reads USB
+loss, garbled blocks ("FFT LATE"), the host's UDP send and receive errors, network-card receive drops, memory and CPU
+pressure, client restarts and hf-timestd's zero-fill.  The heartbeat sums an hour of its rows into an `integrity`
+verdict for the fleetboard, kept out of the station's headline until we set a tolerable loss level.  On W2NAF it
+recorded the night's garbled blocks (185 in the minute at 05:03Z) and about 2.5 s of memory stall per minute; nobody
+looked.  It does not yet read which client's socket dropped, the receiver's reassembly failures, the kernel's
+compaction counters, or the gaps that clients other than hf-timestd log.
+
 Where a station lacks a counter, write "not counted", never "none".  When the recorder's gaps exceed what the stage
 counters explain, the loss sits in a stage we don't yet count.  Rob proposes going one step further: a station that
 lacks a counter cannot pass the seven-day test at all, because "not counted" does not mean "clean".  That waits on
@@ -589,9 +598,11 @@ band or changed code could each do it.  Find out before replacing the number.
 I propose this order.  None of it exists yet.
 
 1. Agree on the rest of the limits in section 5.
-2. Count loss at every stage (section 5): USB, garbled blocks, sending, the wire, the client sockets, and the kernel's
-   memory stalls.  Each read costs almost nothing.  The client-socket read alone would have found B2 months ago.  The
-   sending read would have found KFS, and the memory-stall read W2NAF.  The hamsci-ops ledger item `loss-accounting-per-stage` holds the plan.
+2. Count loss at every stage (section 5) in the one place that already samples it, `sigmond-integrity`: add which
+   client's socket dropped (`/proc/net/udp`), the receiver's reassembly failures, the compaction counters, and the
+   gaps every client logs.  Then let `smd doctor`, the roll's verify and the seven-day pass read its rows, and set the
+   tolerable level so its verdict joins the headline.  The client-socket read alone would have found B2 months ago.
+   The hamsci-ops ledger item `loss-accounting-per-stage` holds the plan.
 3. Choose tuning by role (section 8).  The clock comes first: for v3.100, sigmond stops applying its default clock cap on
    a machine whose radiod it has disabled, and lifts a cap an earlier default left behind.  Written on main on
    2026-12-19, with tests.  The other controls follow.
