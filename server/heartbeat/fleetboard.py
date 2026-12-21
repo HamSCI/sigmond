@@ -247,6 +247,9 @@ def derive_status(conn, roster, now, interval_default=DEFAULT_INTERVAL_SEC,
             interval = interval_default
         else:
             status["blocks"] = _blocks_from_payload(payload)
+            # Kept only so the render-time join can read the events; the
+            # per-block cells above still drop `data`.
+            status["integrity_envelope"] = payload
             rac = status["blocks"].get("rac") or {}
             status["remote_access_off"] = rac.get("label") == OPERATOR_OFF
             status["remote_access_never_registered"] = (
@@ -270,6 +273,90 @@ def derive_status(conn, roster, now, interval_default=DEFAULT_INTERVAL_SEC,
             status["top"] = envelope_top
         statuses.append(status)
     return statuses
+
+
+_RECEIVING_STAGES = ("wire", "receive_queue")
+_SENDER_BUFFER = "sender_buffer"
+
+
+def _ts(value):
+    """Epoch seconds from an event's UTC ISO string, or None."""
+    if not isinstance(value, str):
+        return None
+    try:
+        return datetime.fromisoformat(value.replace("Z", "+00:00")
+                                      ).timestamp()
+    except ValueError:
+        return None
+
+
+def _events_of(envelope):
+    """The envelope's integrity events as dicts, or [] if it has none."""
+    if not isinstance(envelope, dict):
+        return []
+    blocks = envelope.get("blocks")
+    block = blocks.get("integrity") if isinstance(blocks, dict) else None
+    data = block.get("data") if isinstance(block, dict) else None
+    events = data.get("events") if isinstance(data, dict) else None
+    if not isinstance(events, list):
+        return []
+    return [e for e in events if isinstance(e, dict)]
+
+
+def _stream_addr(event):
+    stream = event.get("stream")
+    addr = stream.get("status") if isinstance(stream, dict) else None
+    return addr if isinstance(addr, str) and addr else None
+
+
+def _span(event):
+    """(start, end) epoch seconds; a missing end counts as the start."""
+    start = _ts(event.get("t"))
+    if start is None:
+        return None
+    end = _ts(event.get("end"))
+    return (start, start if end is None or end < start else end)
+
+
+def _local_causes(event):
+    causes = event.get("causes")
+    out = [c for c in causes if isinstance(c, str)] \
+        if isinstance(causes, list) else []
+    if isinstance(event.get("cause"), str):
+        out.append(event["cause"])
+    return out
+
+
+def join_sender_buffer(envelopes):
+    """Event id -> causes the join ADDS, at render time, no schema change.
+
+    A receiving station's ``wire`` or ``receive_queue`` event gains
+    ``sender_buffer`` when some station's ``sending`` event names the same
+    ``stream.status`` address and the two (closed) time intervals intersect.
+    A same-station pair joins too: one machine can be both ends of a
+    loopback stream, and the match is by address, not by station name.
+    Envelopes that lack an integrity block, or carry malformed events, are
+    skipped.  A cause the event already holds locally is not added.
+    """
+    senders = {}
+    receivers = []
+    for envelope in (envelopes or {}).values():
+        for event in _events_of(envelope):
+            addr, span = _stream_addr(event), _span(event)
+            if addr is None or span is None:
+                continue
+            if event.get("stage") == "sending":
+                senders.setdefault(addr, []).append(span)
+            elif event.get("stage") in _RECEIVING_STAGES:
+                if isinstance(event.get("id"), str):
+                    receivers.append((event, addr, span))
+    joined = {}
+    for event, addr, (start, end) in receivers:
+        if _SENDER_BUFFER in _local_causes(event):
+            continue
+        if any(s <= end and start <= e for s, e in senders.get(addr, ())):
+            joined[event["id"]] = [_SENDER_BUFFER]
+    return joined
 
 
 def _interval_of(payload, default):
@@ -535,6 +622,34 @@ def render_html(statuses, unexpected, rejects, generated_at):
         out.append(f'<tr><td colspan="{colspan}">roster is empty — nothing '
                    'is being watched</td></tr>')
     out.append("</tbody></table>")
+
+    envelopes = {st.get("station"): st.get("integrity_envelope")
+                 for st in statuses}
+    joined = join_sender_buffer(envelopes)
+    if joined:
+        out.append("<h2>Loss joined across a stream's two ends</h2>")
+        out.append('<p class="sub">A receiver\'s loss gains a cause when '
+                   'the station sending that stream reported loss in the '
+                   'same window. Joined causes are computed here, not '
+                   'reported by the station.</p>')
+        out.append("<table><thead><tr><th>station</th><th>event</th>"
+                   "<th>stage</th><th>causes</th></tr></thead><tbody>")
+        for name, envelope in envelopes.items():
+            for event in _events_of(envelope):
+                extra = joined.get(event.get("id"))
+                if not extra:
+                    continue
+                local = ", ".join(_local_causes(event))
+                shown = ", ".join(f"{c} (joined)" for c in extra)
+                if local:
+                    shown = f"{local}, {shown}"
+                out.append("<tr>")
+                out.append(f'<td class="station">{_e(name)}</td>')
+                out.append(f'<td class="num">{_e(event.get("id"))}</td>')
+                out.append(f'<td>{_e(event.get("stage"))}</td>')
+                out.append(f'<td class="joined">{_e(shown)}</td>')
+                out.append("</tr>")
+        out.append("</tbody></table>")
 
     out.append("<h2>Unexpected stations</h2>")
     out.append('<p class="sub">Heard from, but not on the roster — never '

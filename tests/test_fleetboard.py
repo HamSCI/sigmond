@@ -1609,3 +1609,111 @@ def test_timing_cell_survives_a_non_string_reason():
     # A station controls the reason; a list there must not take the page down.
     cell = fleetboard._verdict_cell({"verdict": "VALID", "reason": ["T6 · A1"]}, name="timing")
     assert ">ok<" in cell
+
+
+# ---------------------------------------------------------------------------
+# join_sender_buffer — a stream's two ends (task 9)
+# ---------------------------------------------------------------------------
+
+def _ev(eid, stage, t, end=None, status="kfs-omni-status.local", causes=None,
+        stream="default"):
+    e = {"id": eid, "t": t, "end": end, "stage": stage, "counter": "c",
+         "amount": 1, "unit": "packets", "client": None,
+         "cause": (causes or ["unknown"])[0], "causes": causes or [],
+         "stream": ({"status": status} if stream == "default" else stream)}
+    return e
+
+
+def _integ_env(events, verdict="VALID"):
+    return {"blocks": {"integrity": {"verdict": verdict, "reason": "x",
+                                     "data": {"events": events}}}}
+
+
+def test_join_adds_sender_buffer_when_sender_overlaps():
+    envs = {
+        "KFS-MAIN": _integ_env([_ev("m1", "receive_queue",
+                                    "2026-12-21T12:01:00Z",
+                                    "2026-12-21T12:03:00Z")]),
+        "KFS-OMNI": _integ_env([_ev("o1", "sending",
+                                    "2026-12-21T12:02:00Z",
+                                    "2026-12-21T12:02:00Z")]),
+    }
+    assert fleetboard.join_sender_buffer(envs) == {"m1": ["sender_buffer"]}
+
+
+def test_join_ignores_sender_an_hour_away():
+    envs = {
+        "KFS-MAIN": _integ_env([_ev("m1", "wire", "2026-12-21T12:01:00Z",
+                                    "2026-12-21T12:03:00Z")]),
+        "KFS-OMNI": _integ_env([_ev("o1", "sending", "2026-12-21T13:02:00Z")]),
+    }
+    assert fleetboard.join_sender_buffer(envs) == {}
+
+
+def test_join_open_event_without_end_counts_as_its_start():
+    envs = {
+        "R": _integ_env([_ev("r1", "wire", "2026-12-21T12:00:00Z", None)]),
+        "S": _integ_env([_ev("s1", "sending", "2026-12-21T12:00:00Z", None)]),
+    }
+    assert fleetboard.join_sender_buffer(envs) == {"r1": ["sender_buffer"]}
+
+
+def test_join_requires_same_status_and_stage_roles():
+    envs = {
+        "R": _integ_env([
+            _ev("r1", "wire", "2026-12-21T12:00:00Z"),
+            _ev("r2", "fft", "2026-12-21T12:00:00Z"),
+            _ev("r3", "wire", "2026-12-21T12:00:00Z", stream=None)]),
+        "S": _integ_env([
+            _ev("s1", "sending", "2026-12-21T12:00:00Z",
+                status="other-status.local"),
+            _ev("s2", "wire", "2026-12-21T12:00:00Z")]),
+    }
+    assert fleetboard.join_sender_buffer(envs) == {}
+
+
+def test_join_does_not_duplicate_a_local_cause():
+    envs = {
+        "R": _integ_env([_ev("r1", "wire", "2026-12-21T12:00:00Z",
+                             causes=["sender_buffer"])]),
+        "S": _integ_env([_ev("s1", "sending", "2026-12-21T12:00:00Z")]),
+    }
+    assert fleetboard.join_sender_buffer(envs) == {}
+
+
+def test_join_same_station_loopback_is_allowed():
+    envs = {"ONE": _integ_env([
+        _ev("r1", "receive_queue", "2026-12-21T12:00:00Z",
+            status="loop.local"),
+        _ev("s1", "sending", "2026-12-21T12:00:00Z", status="loop.local")])}
+    assert fleetboard.join_sender_buffer(envs) == {"r1": ["sender_buffer"]}
+
+
+def test_join_survives_malformed_envelopes():
+    good = _ev("r1", "wire", "2026-12-21T12:00:00Z")
+    envs = {
+        "none": None, "str": "x", "noblocks": {},
+        "na": {"blocks": {"integrity": {"verdict": "n/a"}}},
+        "baddata": {"blocks": {"integrity": {"data": "oops"}}},
+        "noevents": {"blocks": {"integrity": {"data": {}}}},
+        "junk": _integ_env([None, 3, {"stage": "sending"},
+                            _ev("b", "sending", "not-a-time"),
+                            _ev("c", "sending", "2026-12-21T12:00:00Z",
+                                stream={"status": 5})]),
+        "R": _integ_env([good]),
+        "S": _integ_env([_ev("s1", "sending", "2026-12-21T12:00:00Z")]),
+    }
+    assert fleetboard.join_sender_buffer(envs) == {"r1": ["sender_buffer"]}
+
+
+def test_render_shows_joined_cause_marked_joined():
+    status = {"station": "KFS-MAIN", "blocks": {},
+              "integrity_envelope": _integ_env([_ev(
+                  "m1", "receive_queue", "2026-12-21T12:01:00Z",
+                  "2026-12-21T12:03:00Z")])}
+    sender = {"station": "KFS-OMNI", "blocks": {},
+              "integrity_envelope": _integ_env([_ev(
+                  "o1", "sending", "2026-12-21T12:02:00Z")])}
+    page = fleetboard.render_html([status, sender], [], {}, 0)
+    assert "sender_buffer (joined)" in page
+    assert "m1" in page
