@@ -245,8 +245,74 @@ def append_closed(directory: Path, closed: list) -> None:
             fh.write(json.dumps(e, separators=(",", ":")) + "\n")
 
 
+NOTES_FILE = "events-notes.jsonl"
+
+
+def _all_event_ids(directory: Path) -> set:
+    ids = set()
+    for path in directory.glob("events-*.jsonl"):
+        if not re.fullmatch(r"events-\d{8}", path.stem):
+            continue
+        try:
+            lines = path.read_text().splitlines()
+        except OSError:
+            continue
+        for line in lines:
+            try:
+                e = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(e, dict) and e.get("id"):
+                ids.add(e["id"])
+    try:
+        state = json.loads((directory / "state.json").read_text())
+    except (OSError, ValueError):
+        state = {}
+    for e in (state.get("_open_events") or []) if isinstance(state, dict) else []:
+        if isinstance(e, dict) and e.get("id"):
+            ids.add(e["id"])
+    return ids
+
+
+def add_note(directory: str, event_id: str, text: str, author: str, now: float) -> None:
+    """Append a note beside the events; the event files are never rewritten."""
+    d = Path(directory)
+    if event_id not in _all_event_ids(d):
+        raise KeyError(event_id)
+    note = {"id": event_id, "t": integrity._utc_text(now), "author": author, "note": text}
+    with open(d / NOTES_FILE, "a", encoding="utf-8") as fh:
+        fh.write(json.dumps(note, separators=(",", ":")) + "\n")
+
+
+def notes_by_event(directory: str) -> dict:
+    """Notes per event id, oldest first (file order)."""
+    out = {}
+    try:
+        lines = (Path(directory) / NOTES_FILE).read_text().splitlines()
+    except OSError:
+        return out
+    for line in lines:
+        try:
+            n = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(n, dict) and n.get("id"):
+            out.setdefault(n["id"], []).append(n)
+    return out
+
+
 def read_events(directory: str, since: float, until: float) -> list:
-    """Events overlapping [since, until], plus those still open (``"open": true``)."""
+    """Events overlapping [since, until], plus those still open (``"open": true``).
+
+    Each carries its ``notes`` (oldest first); a noted event still counts."""
+    out = _read_events(directory, since, until)
+    notes = notes_by_event(directory)
+    for e in out:
+        e["notes"] = list(notes.get(e.get("id"), []))
+    return out
+
+
+def _read_events(directory: str, since: float, until: float) -> list:
     d = Path(directory)
     out = []
 

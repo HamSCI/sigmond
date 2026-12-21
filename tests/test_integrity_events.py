@@ -1,6 +1,7 @@
 """Events by stage, with their likely causes (per-machine integrity, Task 3)."""
 import json
 import re
+import pytest
 
 from sigmond import integrity, integrity_events as ev
 from sigmond import integrity_sources as src
@@ -336,3 +337,57 @@ def test_sampler_deltas_client_nrestarts_and_keeps_the_demand_map_in_state(tmp_p
     e = json.loads((tmp_path / "state.json").read_text())["_open_events"]
     assert any("restart" in x["causes"] for x in e)
     assert any(x["stream"] == {"status": "b1a-status.local"} for x in e)
+
+
+# --- notes ------------------------------------------------------------------
+
+def _noted_dir(tmp_path):
+    closed = ev.minute_events(row(receive_queue={"x": 3}), [], [], 1)[0]
+    (tmp_path / "events-20261219.jsonl").write_text(json.dumps(closed) + "\n")
+    op = ev.minute_events(row(utc="2026-12-19T22:00:12Z", receive_queue={"x": 2}),
+                          [], [], 1)[0]
+    (tmp_path / "state.json").write_text(json.dumps({"_open_events": [op]}))
+    return closed, op
+
+
+def _window():
+    return epoch("2026-12-19T00:00:00Z"), epoch("2026-12-20T00:00:00Z")
+
+
+def test_a_note_attaches_to_a_closed_and_an_open_event(tmp_path):
+    closed, op = _noted_dir(tmp_path)
+    ev.add_note(str(tmp_path), closed["id"], "switch swapped", "mjh", NOW)
+    ev.add_note(str(tmp_path), op["id"], "ledger-123", "rob", NOW)
+    got = ev.read_events(str(tmp_path), *_window())
+    assert [g["notes"][0]["note"] for g in got] == ["switch swapped", "ledger-123"]
+    n = got[0]["notes"][0]
+    assert set(n) == {"id", "t", "author", "note"}
+    assert n["id"] == closed["id"] and n["author"] == "mjh"
+    assert n["t"] == integrity._utc_text(NOW)
+
+
+def test_a_second_note_appends_and_both_stay(tmp_path):
+    closed, _ = _noted_dir(tmp_path)
+    ev.add_note(str(tmp_path), closed["id"], "first", "mjh", NOW)
+    ev.add_note(str(tmp_path), closed["id"], "second", "rob", NOW + 5)
+    got = ev.read_events(str(tmp_path), *_window())
+    assert [n["note"] for n in got[0]["notes"]] == ["first", "second"]
+    assert [n["note"] for n in ev.notes_by_event(str(tmp_path))[closed["id"]]] == \
+        ["first", "second"]
+
+
+def test_an_unknown_id_raises_and_writes_nothing(tmp_path):
+    _noted_dir(tmp_path)
+    with pytest.raises(KeyError):
+        ev.add_note(str(tmp_path), "B2-nope-1", "x", "mjh", NOW)
+    assert not (tmp_path / "events-notes.jsonl").exists()
+
+
+def test_a_noted_event_still_counts(tmp_path):
+    closed, _ = _noted_dir(tmp_path)
+    before = ev.read_events(str(tmp_path), *_window())
+    ev.add_note(str(tmp_path), closed["id"], "explained", "mjh", NOW)
+    after = ev.read_events(str(tmp_path), *_window())
+    assert len(after) == len(before) == 2
+    assert [a["amount"] for a in after] == [3, 2]
+    assert after[0]["note"] is None          # the event file is not rewritten
