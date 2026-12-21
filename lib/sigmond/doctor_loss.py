@@ -223,6 +223,19 @@ def report(rows: list, events: list, hours: float, machine: str) -> tuple:
     return "\n".join(out), 1 if (unnoted or fail) else 0
 
 
+def fleet_line(events: list) -> Optional[str]:
+    """One ``    loss: ...`` line for `smd fleet doctor`, which reads finding
+    kinds from lines of that shape; None when every event carries a note."""
+    bare = [e for e in events if not e.get("notes")]
+    if not bare:
+        return None
+    stages = []
+    for e in bare:
+        if e.get("stage") not in stages:
+            stages.append(e.get("stage"))
+    return f"    loss: {len(bare)} events without a note ({', '.join(map(str, stages))})"
+
+
 # -- reading the files -------------------------------------------------------
 
 def read_rows(directory: str, since: float, until: float) -> list:
@@ -249,7 +262,7 @@ def read_rows(directory: str, since: float, until: float) -> list:
 
 
 def run(directory: str, hours: float, since: Optional[str], now: float,
-        machine: str) -> tuple:
+        machine: str, kind_line: bool = False) -> tuple:
     """Read the window and build the report.  Never raises on a missing dir."""
     start = now - hours * 3600
     if since:
@@ -267,7 +280,10 @@ def run(directory: str, hours: float, since: Optional[str], now: float,
     mrow = _newest(rows, "machine")
     if mrow and mrow.get("machine"):
         machine = mrow["machine"]
-    return report(rows, events, hours, machine)
+    text, rc = report(rows, events, hours, machine)
+    if kind_line and fleet_line(events):
+        text += "\n\n" + fleet_line(events)
+    return text, rc
 
 
 def add_note(directory: str, event_id: str, text: str, author: str,

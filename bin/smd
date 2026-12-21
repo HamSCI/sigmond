@@ -13170,7 +13170,8 @@ def _doctor_loss(args, *, section: bool = True) -> int:
                                     _loss_author(), time.time())
     text, rc = doctor_loss.run(_INTEGRITY_DIR, getattr(args, 'hours', 24.0),
                                getattr(args, 'since', None), time.time(),
-                               os.uname().nodename.split('.')[0].upper())
+                               os.uname().nodename.split('.')[0].upper(),
+                               kind_line=not section)
     print(text)
     if not section and not os.path.isdir(_INTEGRITY_DIR):
         return 0
@@ -13180,6 +13181,9 @@ def _doctor_loss(args, *, section: bool = True) -> int:
 def cmd_doctor(args) -> int:
     """`smd doctor [loss]`: the deploy-tree report, then the loss section."""
     if getattr(args, 'section', None) == 'loss' or getattr(args, 'note', None):
+        if getattr(args, 'fix', False):
+            _err('doctor loss: --fix does not apply; the loss section only reports')
+            return 2
         return _doctor_loss(args)
     rc = _doctor_deploy(args)
     print()

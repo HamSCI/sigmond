@@ -391,3 +391,27 @@ def test_a_noted_event_still_counts(tmp_path):
     assert len(after) == len(before) == 2
     assert [a["amount"] for a in after] == [3, 2]
     assert after[0]["note"] is None          # the event file is not rewritten
+
+
+def test_a_symlinked_notes_file_is_refused_and_its_target_untouched(tmp_path):
+    closed, _ = _noted_dir(tmp_path)
+    target = tmp_path / "victim"
+    target.write_text("keep\n")
+    (tmp_path / "events-notes.jsonl").symlink_to(target)
+    with pytest.raises(OSError):
+        ev.add_note(str(tmp_path), closed["id"], "x", "mjh", NOW)
+    assert target.read_text() == "keep\n"
+
+
+def test_a_notes_file_that_is_not_regular_is_refused(tmp_path):
+    closed, _ = _noted_dir(tmp_path)
+    (tmp_path / "events-notes.jsonl").mkdir()
+    with pytest.raises(OSError):
+        ev.add_note(str(tmp_path), closed["id"], "x", "mjh", NOW)
+
+
+def test_a_normal_note_write_still_works_after_hardening(tmp_path):
+    closed, _ = _noted_dir(tmp_path)
+    ev.add_note(str(tmp_path), closed["id"], "ok", "mjh", NOW)
+    assert (tmp_path / "events-notes.jsonl").stat().st_mode & 0o777 in (0o664, 0o644, 0o640, 0o660)
+    assert ev.notes_by_event(str(tmp_path))[closed["id"]][0]["note"] == "ok"

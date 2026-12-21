@@ -221,3 +221,18 @@ def test_cli_note_elevates_through_need_root(monkeypatch, tmp_path):
     assert seen == ["doctor loss --note"]
     line = json.loads((d / integrity_events.NOTES_FILE).read_text())
     assert line["author"] == "michael" and line["note"] == "ok"
+
+
+def test_full_doctor_loss_section_names_unnoted_events_in_a_kind_line():
+    rows, events = b2_inputs()
+    text, rc = doctor_loss.report(rows, events, 24, "AC0G-B2")
+    line = doctor_loss.fleet_line(events)
+    assert line == "    loss: 2 events without a note (receive_queue)"
+    assert doctor_loss.fleet_line([event(1, "wire", 1, noted=True)]) is None
+
+
+def test_doctor_loss_with_fix_is_an_error(capsys):
+    ns = type("A", (), {"section": "loss", "hours": 24.0, "since": None,
+                        "note": None, "fix": True, "base": None})()
+    assert smd.cmd_doctor(ns) == 2
+    assert "--fix" in capsys.readouterr().out

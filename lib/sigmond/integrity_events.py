@@ -4,7 +4,9 @@ Stdlib only, like the sampler that calls it.  A rule names a likely cause from
 evidence in the same minute; nothing here corrects anything.
 """
 import json
+import os
 import re
+import stat
 from pathlib import Path
 from typing import Optional
 
@@ -280,8 +282,27 @@ def add_note(directory: str, event_id: str, text: str, author: str, now: float) 
     if event_id not in _all_event_ids(d):
         raise KeyError(event_id)
     note = {"id": event_id, "t": integrity._utc_text(now), "author": author, "note": text}
-    with open(d / NOTES_FILE, "a", encoding="utf-8") as fh:
-        fh.write(json.dumps(note, separators=(",", ":")) + "\n")
+    line = (json.dumps(note, separators=(",", ":")) + "\n").encode("utf-8")
+    # The directory belongs to the sampler's account and this may run as root,
+    # so never follow a link planted there: open the directory, then the file
+    # beneath it with O_NOFOLLOW, and write only to a regular file.
+    dfd = os.open(d, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    try:
+        fd = os.open(NOTES_FILE,
+                     os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC,
+                     0o664, dir_fd=dfd)
+        try:
+            st = os.fstat(fd)
+            if not stat.S_ISREG(st.st_mode):
+                raise OSError(f"{NOTES_FILE} is not a regular file")
+            if os.geteuid() == 0 and st.st_size == 0:
+                dst = os.fstat(dfd)       # a file root just made stays the sampler's to read
+                os.fchown(fd, dst.st_uid, dst.st_gid)
+            os.write(fd, line)
+        finally:
+            os.close(fd)
+    finally:
+        os.close(dfd)
 
 
 def notes_by_event(directory: str) -> dict:

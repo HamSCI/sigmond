@@ -640,7 +640,28 @@ DOCTOR_FINDINGS = """hf-timestd:
 """
 
 
+LOSS_ONLY = """deploy trees clean
+
+Loss, X (client), last 24 h
+
+    loss: 2 events without a note (receive_queue)
+"""
+
+
 class TestFleetDoctor:
+
+    def test_a_host_whose_only_finding_is_loss_says_so(self):
+        fleet = {'lossy': Host(name='lossy', reach='root@lossy.example')}
+        run = runner({
+            ('lossy', 'true'): _ok(),
+            ('lossy', 'smd doctor'): RunResult(rc=1, out=LOSS_ONLY, err=''),
+        })
+        results = fleet_doctor(fleet, run)
+        assert results[0].clean is False
+        text = format_doctor(results)
+        assert 'lossy: findings' in text
+        assert 'loss: 2 events without a note' in text
+        assert 'no detail' not in text
 
     def test_a_host_with_findings_keeps_its_report(self):
         fleet = {'sick': Host(name='sick', reach='root@sick.example')}
