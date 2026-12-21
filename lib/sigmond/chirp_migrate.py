@@ -1613,6 +1613,19 @@ def cutover(root, *, run: Runner = default_run,
         return "failed", f"codar-sounder still runs here: {exc}"
 
 
+def install_owed(root) -> bool:
+    """True when codar-sounder receivers remain under ``root`` (standing for
+    ``/``) and chirp-recorder is not installed (no /usr/local/bin/chirp-recorder):
+    the cutover cannot start until chirp-recorder's install.sh has run."""
+    root = Path(root)
+    etc_root = root / "etc"
+    shared = shared_config(CODAR, etc_root)
+    unsplit = shared.exists() and bool(config_radiods(shared))
+    if not _codar_pending(etc_root) and not unsplit:
+        return False
+    return not os.path.exists(root / "usr" / "local" / "bin" / CHIRP)
+
+
 def _cutover(root: Path, run: Runner, say, pin) -> "tuple[str, str]":
     etc_root = root / "etc"
     shared = shared_config(CODAR, etc_root)

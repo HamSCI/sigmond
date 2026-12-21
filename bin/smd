@@ -2209,7 +2209,7 @@ def _align_routing():
 
 
 def _align_chirp_cutover(*, no_restart: bool = False, root=None, run=None,
-                         pin=None, local=None):
+                         pin=None, local=None, install=None):
     """`smd align --apply`'s v3.100 chirp cutover, after routing: every
     codar-sounder receiver gains chirp-recorder (convert, or adoption of one
     that already runs) and codar-sounder retires for it, with no verdict
@@ -2217,7 +2217,10 @@ def _align_chirp_cutover(*, no_restart: bool = False, root=None, run=None,
     cannot move keeps codar-sounder running; the step then reads `retire
     failed`, align exits 1, and the next align tries again.  Runs in this
     process, under align's lifecycle lock: no child it runs takes that lock.
-    ``root``, ``run``, ``pin`` and ``local`` are for tests."""
+    A chirp-recorder checkout that was never installed (images since v3.95
+    clone every catalog repo but install only what topology enables;
+    AC0G-ND, 2026-12-21) gets its install.sh run first, in this process.
+    ``root``, ``run``, ``pin``, ``local`` and ``install`` are for tests."""
     from sigmond import align_apply
     from sigmond import chirp_migrate as _cm
     name = 'chirp cutover'
@@ -2236,6 +2239,19 @@ def _align_chirp_cutover(*, no_restart: bool = False, root=None, run=None,
                                 f'{", ".join(held)} locally managed — left as is')
     if pin is None and root is None:
         pin = _chirp_pin
+    base = (Path(root) if root else Path('/')) / 'opt' / 'git' / 'sigmond'
+    if install is None and root is None:
+        install = lambda repo: _align_install_and_repair(repo, base)   # noqa: E731
+    repo = base / _cm.CHIRP
+    if (install is not None and (repo / '.git').exists()
+            and _cm.install_owed(Path(root) if root else Path('/'))):
+        print(f'    {_cm.CHIRP}: checkout present but never installed — '
+              f'running its install.sh')
+        rc = install(repo)
+        if rc:
+            return align_apply.Step(name, 'retire failed',
+                                    f'{_cm.CHIRP} install.sh exited {rc}; '
+                                    f'codar-sounder keeps running')
     outcome, detail = _cm.cutover(Path(root) if root else Path('/'),
                                   run=run or _cm.default_run,
                                   say=lambda m: print(f'    {m}'), pin=pin)

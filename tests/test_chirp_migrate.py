@@ -1628,3 +1628,62 @@ def test_align_cutover_step(chirp_root, cutover_run):
     _chirp_installed(chirp_root)
     step = smd._align_chirp_cutover(root=chirp_root, run=cutover_run, local=())
     assert step.outcome == "ran", step.detail
+
+
+# AC0G-ND, v3.100 canary 2026-12-21: images since v3.95 clone every catalog repo but
+# install only what topology enables, so chirp-recorder sat as a bare checkout with no
+# /usr/local/bin/chirp-recorder.  align's replacement install fires only for a component
+# with no checkout, and the cutover refused "chirp-recorder is not installed" on every
+# align.  The step now runs the checkout's install.sh first.
+def _chirp_checkout(root):
+    (root / "opt/git/sigmond/chirp-recorder/.git").mkdir(parents=True, exist_ok=True)
+    return root / "opt/git/sigmond/chirp-recorder"
+
+
+def test_align_cutover_installs_a_checkout_never_installed(chirp_root, cutover_run):
+    smd = _load_smd()
+    _codar_b4(chirp_root)
+    repo = _chirp_checkout(chirp_root)
+    ran = []
+
+    def install(r):
+        ran.append(r)
+        _chirp_installed(chirp_root)
+        return 0
+    step = smd._align_chirp_cutover(root=chirp_root, run=cutover_run, local=(),
+                                    install=install)
+    assert ran == [repo]
+    assert step.outcome == "ran", step.detail
+
+
+def test_align_cutover_stops_when_the_install_fails(chirp_root, cutover_run):
+    smd = _load_smd()
+    _codar_b4(chirp_root)
+    _chirp_checkout(chirp_root)
+    step = smd._align_chirp_cutover(root=chirp_root, run=cutover_run, local=(),
+                                    install=lambda r: 3)
+    assert step.outcome == "retire failed"
+    assert "install.sh exited 3" in step.detail
+    assert not any(c[:2] == ["systemctl", "disable"] for c in cutover_run.calls)
+
+
+def test_align_cutover_with_no_checkout_installs_nothing(chirp_root, cutover_run):
+    smd = _load_smd()
+    _codar_b4(chirp_root)
+    ran = []
+    step = smd._align_chirp_cutover(root=chirp_root, run=cutover_run, local=(),
+                                    install=lambda r: ran.append(r) or 0)
+    assert ran == []
+    assert step.outcome == "retire failed" and "not installed" in step.detail
+
+
+def test_align_cutover_leaves_an_installed_chirp_recorder_alone(chirp_root, cutover_run):
+    smd = _load_smd()
+    _codar_b4(chirp_root)
+    _chirp_checkout(chirp_root)
+    _chirp_installed(chirp_root)
+    ran = []
+    step = smd._align_chirp_cutover(root=chirp_root, run=cutover_run, local=(),
+                                    install=lambda r: ran.append(r) or 0)
+    assert ran == []
+    assert step.outcome == "ran", step.detail
