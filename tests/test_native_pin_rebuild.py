@@ -736,6 +736,23 @@ class UberSdrForkRepointTests(unittest.TestCase):
             self.src, str(self.fork) + "/"))
         self.assertEqual(self._origin(), str(self.fork))
 
+    def test_a_pin_on_no_branch_is_fetched_by_its_sha(self):
+        """2026-12-21: the repo moved back to madpsy (3bfa5e8).  madpsy merged
+        Rob's carrier-IQ commit as a different commit, so 668cfd2, the pin
+        every older release list names, sits on no madpsy branch.  GitHub
+        still serves it by sha from madpsy's URL (fork network).  A branch
+        fetch never brings it, so the build must fetch the pin itself.  The
+        stand-in repo holds the pin on no branch and serves any sha."""
+        net = Path(self._tmp.name) / "network.git"
+        _git("clone", "-q", "--bare", str(self.fork), str(net),
+             cwd=self._tmp.name)
+        _git("update-ref", "refs/heads/main", self.old, cwd=net)
+        _git("config", "uploadpack.allowAnySHA1InWant", "true", cwd=net)
+        with mock.patch.object(smd, "_UBERSDR_REPO", str(net)):
+            self._rebuild()
+        self.assertEqual(_git("rev-parse", "HEAD", cwd=self.src)
+                         .stdout.strip(), self.new)
+
 
 if __name__ == "__main__":
     unittest.main()

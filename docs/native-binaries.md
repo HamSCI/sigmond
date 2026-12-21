@@ -84,26 +84,31 @@ provenance moves out of the (un-ownable) upstream repo and into sigmond:
 | `ka9q-radio` | radiod + `fobos` driver | `ka9q/ka9q-radio` (fobos in-tree) | tracks upstream | no | `fobos` disabled by default; `libfobos` is proprietary/external, so it stays opt-in |
 | `ka9q-web` | none (2.91 drops libonion; nginx serves the page) | `wa2n-code/ka9q-web` | **yes** — by the release list (`release/components.toml`) | **yes** — `build-manifest/ka9q-web.toml` | pin (release list) + manifest.  `smd admin diag` does not drift-check it (`_expected_build_pins` lists only wsjtx and ubersdr); align's staleness check compares the build manifest's recorded commit with the checkout |
 | `wspr-recorder`, `psk-recorder` | `wsprd`, `jt9` (WSJT-X) | `WSJTX/wsjtx` | **yes** — `_WSJTX_COMMIT` | **yes** — `build-manifest/wsjtx-decoders.toml` | ✓ the FALLBACK since 2026-10-24 |
-| `wspr-recorder`, `psk-recorder` | `wsprd`, `jt9` (UberSDR) | `rrobinett/ubersdr_wsprd` (temporary fork of `madpsy/ubersdr_wsprd`, below) | **yes** — `_UBERSDR_COMMIT` | **yes** — `build-manifest/ubersdr-decoders.toml` | ✓ the DEFAULT; selection gated on a parity check |
+| `wspr-recorder`, `psk-recorder` | `wsprd`, `jt9` (UberSDR) | `madpsy/ubersdr_wsprd` (below) | **yes** — `_UBERSDR_COMMIT` | **yes** — `build-manifest/ubersdr-decoders.toml` | ✓ the DEFAULT; selection gated on a parity check |
 
-**The UberSDR pin is on a fork, temporarily.**  Since 2026-11-25
-`_UBERSDR_REPO` is Rob's fork, `rrobinett/ubersdr_wsprd`, and
-`_UBERSDR_COMMIT` is its 668cfd2: madpsy main 1ff0079 plus one commit that
-adds `wsprd -I DIR` and `jt9 --carrier-dir DIR` (carrier IQ wavs).  Rob's PR
-to madpsy is pending; the pin moves back to madpsy when it merges.  madpsy's
-5eeeb53, the pin before, is an ancestor of 668cfd2.  Every existing checkout
-was cloned from madpsy, where 668cfd2 does not exist, so the UberSDR build
-and `smd align --apply` point the checkout's origin at `_UBERSDR_REPO` before
-they fetch, and so does an install or bring-up step under `--release-list`
-(`_native_repoint_origin`, one `origin repointed` line, idempotent).  It
-rewrites any origin that differs from the constant, so an smd whose constant
-is back at madpsy repoints every checkout back to madpsy.
+**The UberSDR pin is back on madpsy.**  From 2026-11-25 to 2026-12-21
+`_UBERSDR_REPO` named Rob's fork, `rrobinett/ubersdr_wsprd`, and
+`_UBERSDR_COMMIT` its 668cfd2: madpsy main 1ff0079 plus `wsprd -I DIR` and
+`jt9 --carrier-dir DIR` (carrier IQ wavs).  madpsy merged that work as
+e8c2c52 (#8), so the pin moved back to madpsy's main, 3bfa5e8.  3bfa5e8
+holds everything 668cfd2 held, plus `jt9 -s` honouring `--nn`, the rjtty
+JTTY receiver and the WebAssembly builds.  None of those changes what our
+clients run.
 
-Moving back: first make sure 668cfd2 itself is reachable from madpsy.  A
-squash- or rebase-merge of the PR lands a different commit, and every older
-release list that names 668cfd2 could then no longer be resolved on a
-checkout whose origin is madpsy.  In that case keep the fork as
-`_UBERSDR_REPO` until those lists have aged out.
+The UberSDR build and `smd align --apply` point a checkout's origin at
+`_UBERSDR_REPO` before they fetch, and so does an install or bring-up step
+under `--release-list` (`_native_repoint_origin`, one `origin repointed`
+line, idempotent).  It rewrites any origin that differs from the constant,
+so every checkout now points back at madpsy.
+
+madpsy merged #8 as a new commit, so 668cfd2 sits on no madpsy branch, and
+an older release list still names it.  A branch fetch never brings it.  When
+the checkout of the pin fails after the usual fetch, the build fetches the
+pin by its sha and tries once more.  GitHub serves a fork's commit by sha
+from the parent repo's URL (checked 2026-12-21 with
+`git fetch https://github.com/madpsy/ubersdr_wsprd.git 668cfd2…`).  An
+older smd carries its own `_UBERSDR_REPO`, the fork, so a rollback to such a
+release repoints the checkout to the fork and finds 668cfd2 there.
 
 ka9q-web was the first migration: it is pinned in `release/components.toml`
 and `_build_ka9q_web` writes

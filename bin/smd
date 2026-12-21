@@ -1478,13 +1478,15 @@ _JT9_DECODE_BUILDER = 'jt9-decode'
 # into an arithmetic contract we did not write.  Contrast _build_wsjtx_decoders,
 # where the lesson was to KEEP an upstream flag; here it is to add none.
 #
-# Rob's fork (madpsy main 1ff0079 + wsprd -I / jt9 --carrier-dir, PR to madpsy
-# pending); move back to madpsy when it merges.  Rob, 2026-11-25: "pin to my
-# fork so that we can see the changes until madpsy accepts my PR".  madpsy's
-# 5eeeb53, the pin before, is an ancestor.  A checkout cloned from madpsy is
-# repointed here before its fetch (_native_repoint_origin).
-_UBERSDR_REPO   = 'https://github.com/rrobinett/ubersdr_wsprd.git'
-_UBERSDR_COMMIT = '668cfd2167e7b99921458c13b7244cb12c4425da'   # rrobinett carrier-iq 668cfd2
+# madpsy main 3bfa5e8 (2026-12-21, Michael): it holds everything Rob's fork pin
+# 668cfd2 held -- madpsy merged his wsprd -I / jt9 --carrier-dir as e8c2c52
+# (#8) -- plus jt9 -s honouring --nn, rjtty and the wasm builds.  668cfd2 sits
+# on no madpsy branch, so an older release list that names it is fetched by
+# sha (GitHub serves a fork's commit from madpsy's URL).  A checkout whose
+# origin names another repo is repointed here before its fetch
+# (_native_repoint_origin).
+_UBERSDR_REPO   = 'https://github.com/madpsy/ubersdr_wsprd.git'
+_UBERSDR_COMMIT = '3bfa5e872ad22427f70ced4cbe56de41293399e7'   # madpsy main 3bfa5e8
 _UBERSDR_SRC    = Path('/opt/git/sigmond/ubersdr_wsprd')
 
 # Both decoder implementations live here; /usr/local/bin/{wsprd,jt9} are
@@ -2886,6 +2888,12 @@ def _build_ubersdr_decoders(*, check: bool = True) -> bool:
         # (KJ6MKI, 2026-11-11).  The pin is a sha; no tag is trusted.
         _native_git(src, 'fetch', '--quiet', '--tags', '--force', 'origin')
         r = _native_git(src, 'checkout', '--quiet', pin)
+        if r.returncode != 0:
+            # A pin on no branch of origin: an older release list's 668cfd2,
+            # which madpsy merged as another commit.  GitHub serves it by
+            # sha from madpsy's URL, so fetch the pin itself and try again.
+            _native_git(src, 'fetch', '--quiet', 'origin', pin)
+            r = _native_git(src, 'checkout', '--quiet', pin)
         if r.returncode != 0:
             _err(f'ubersdr_wsprd: checkout {pin[:12]} failed: '
                  f'{r.stderr.strip()}')

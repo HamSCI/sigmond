@@ -28,6 +28,13 @@ what has run on real hardware.  A release that no station has yet installed says
   (W2NAF, 2026-12-20), and the storage pass added its disk walks to that peak.  Disks fill over
   hours, so a 10-minute pace misses nothing.  `sigmond-storage.timer` now fires at `*:0/10:40`
   with at most 10 s of random delay and `AccuracySec=1s`, so it never drifts back onto :00.
+- **The UberSDR decoders build from madpsy's main again, at 3bfa5e8.**  Since 2026-11-25 they
+  built from Rob's fork (668cfd2), which added the carrier recording wspr-recorder keeps.  madpsy
+  has since merged that work, so 3bfa5e8 holds all of it, plus `jt9 -s` honouring `--nn`, the
+  JTTY receiver and the browser builds.  The decoders our clients run (WSPR, FST4W, FT8, FT4,
+  MSK144) gain no new behaviour.  The next align repoints each checkout to madpsy and rebuilds.
+  madpsy holds 668cfd2 on no branch, so when an older release list names it, the build fetches
+  it by sha, which GitHub serves from madpsy's URL.
 
 ---
 
