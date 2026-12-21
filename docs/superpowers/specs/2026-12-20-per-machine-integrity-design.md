@@ -1,6 +1,6 @@
 # Per-machine integrity check: design
 
-2026-12-20.  Draft for Michael.  Ledger: `loss-accounting-per-stage`.  Builds on
+2026-12-20.  Approved by Michael 2026-12-21, for v3.100.  Ledger: `loss-accounting-per-stage`.  Builds on
 `2026-12-12-sample-integrity-design.md` (the sampler) and `docs/HOST-CAPACITY-PLANNING.md`
 (branch `capacity-demand-supply-reserve`, sections 1.1, 2, 5 and 9).
 
@@ -215,9 +215,11 @@ nothing counts.  It never hides an event behind a summary.
 - **Heartbeat `integrity` block, per hour:** INVALID when the hour held any event; the reason names
   the stages and causes.  INDETERMINATE when the sampler wrote no fresh row, or a stage the machine
   plays reads "not counted".  VALID otherwise.  This replaces the threshold.
-- **The headline:** Michael decided the block joins the rollup once it reports events, not a
-  threshold.  This design gives it events; turning it on remains one line (`ROLLUP_EXCLUDED`) and
-  Michael's call when the fleet's first week of events has been read.
+- **The headline:** the block joins the rollup now.  Michael set no tolerable loss level (12-19)
+  and, on 12-21, put the integrity block in the rollup for v3.100 without waiting for a week of
+  events (`ROLLUP_EXCLUDED` emptied).  This design's events give that INVALID its reason.  The
+  same release leaves the block out where no radiod runs (`not_applicable`), so client-only
+  machines do not read INDETERMINATE until their own stages are counted here.
 - **Roll verify and the seven-day pass** (HOST-CAPACITY-PLANNING 5) read the event files: a station
   passes when seven days hold no events and every stage it plays was counted for all seven.
 
