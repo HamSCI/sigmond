@@ -155,3 +155,51 @@ def test_named_stop_never_touches_orphans(monkeypatch):
     stopped, _ = _stop_orphans(monkeypatch, ["stop", "hfdl-recorder"], orphan_active=True,
                                only=["hfdl-recorder"])
     assert "hfdl-recorder@old.service" not in stopped
+
+
+# Release ladder v3.100, nested test 2026-12-21: first-run bring-up runs
+# `smd start --components hamsci-physics`, which took the batch path since the
+# default changed.  hamsci-physics-vtec carries ConditionPathExists=gnss-vtec.toml;
+# with no VTEC GNSS systemd skips it (rc 0, inactive, ConditionResult=no), and the
+# batch read that as a failed start.  Bring-up reported INCOMPLETE on every station
+# without the GNSS, and the nest refused the image.
+def _batch_run(states, cond):
+    """fake _run: `is-active` from ``states``; `show -p ConditionResult` from
+    ``cond``; the start itself succeeds."""
+    calls = []
+
+    def run(argv, sudo=False, **kw):
+        calls.append(list(argv))
+        if argv[:2] == ["systemctl", "is-active"]:
+            return SimpleNamespace(returncode=0 if states[argv[-1]] else 3,
+                                   stdout="", stderr="")
+        if argv[:2] == ["systemctl", "show"]:
+            return SimpleNamespace(returncode=0, stderr="",
+                                   stdout=f"ConditionResult={cond.get(argv[2], 'yes')}\n")
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+    run.calls = calls
+    return run
+
+
+def test_batch_start_counts_a_condition_skip_as_no_failure(monkeypatch):
+    run = _batch_run({"hamsci-physics-fusion.service": True,
+                      "hamsci-physics-vtec.service": False},
+                     {"hamsci-physics-vtec.service": "no"})
+    monkeypatch.setattr(smd, "_run", run)
+    assert smd._systemctl_batch("start", ["hamsci-physics-fusion.service",
+                                          "hamsci-physics-vtec.service"]) == []
+
+
+def test_batch_start_still_fails_a_unit_that_did_not_start(monkeypatch):
+    run = _batch_run({"psk-recorder@X.service": False}, {})
+    monkeypatch.setattr(smd, "_run", run)
+    bad = smd._systemctl_batch("start", ["psk-recorder@X.service"])
+    assert [u for u, _ in bad] == ["psk-recorder@X.service"]
+
+
+def test_batch_stop_never_asks_about_conditions(monkeypatch):
+    run = _batch_run({"psk-recorder@X.service": True}, {})
+    monkeypatch.setattr(smd, "_run", run)
+    bad = smd._systemctl_batch("stop", ["psk-recorder@X.service"])
+    assert [u for u, _ in bad] == ["psk-recorder@X.service"]
+    assert not any(c[:2] == ["systemctl", "show"] for c in run.calls)

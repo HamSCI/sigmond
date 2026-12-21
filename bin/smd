@@ -868,9 +868,27 @@ def _systemctl_batch(verb: str, units: list) -> list:
     failed = []
     for u in units:
         st = _run(['systemctl', 'is-active', '--quiet', u])
-        if (getattr(st, 'returncode', 1) == 0) != want_active:
-            failed.append((u, err))
+        if (getattr(st, 'returncode', 1) == 0) == want_active:
+            continue
+        if want_active and _start_condition_skipped(u):
+            continue
+        failed.append((u, err))
     return failed
+
+
+def _start_condition_skipped(unit: str) -> bool:
+    """True when systemd skipped ``unit``'s start because a Condition*=
+    did not hold (``ConditionResult=no``): the start did what the unit asks,
+    as a serial `systemctl start` (rc 0) always said.  Release ladder v3.100,
+    2026-12-21: hamsci-physics-vtec skips without gnss-vtec.toml, and the batch
+    start called that a failure, so bring-up read INCOMPLETE on every station
+    with no VTEC GNSS.  An unreadable answer reads as not skipped."""
+    r = _run(['systemctl', 'show', unit, '-p', 'ConditionResult'])
+    for line in (getattr(r, 'stdout', '') or '').splitlines():
+        k, _, v = line.partition('=')
+        if k.strip() == 'ConditionResult':
+            return v.strip() == 'no'
+    return False
 
 
 def _act_declared_services(verb: str, args, *, bare_pass: bool = False) -> int:
