@@ -7128,6 +7128,8 @@ _PRELOAD_MODULES = {
               # reached through _align_fast_checks and the bring-up
               # helpers align calls after the move
               'sigmond.heartbeat', 'sigmond.doctor', 'sigmond.lifecycle',
+              # heartbeat's integrity reader imports these late
+              'sigmond.integrity_events', 'sigmond.integrity_machine',
               # the native-rebuild failure markers (_align_native_decoders)
               'sigmond.safe_write',
               # the operator-catalog prune (_align_catalog_prune)
