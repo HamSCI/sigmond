@@ -35,6 +35,22 @@ what has run on real hardware.  A release that no station has yet installed says
   MSK144) gain no new behaviour.  The next align repoints each checkout to madpsy and rebuilds.
   madpsy holds 668cfd2 on no branch, so when an older release list names it, the build fetches
   it by sha, which GitHub serves from madpsy's URL.
+- **chirp-recorder replaces codar-sounder.**  codar-sounder retires (Michael, 2026-12-21), and a
+  fresh bring-up installs chirp-recorder in its place.  On a station that runs codar-sounder,
+  `smd align --apply` installs chirp-recorder, converts each codar receiver's channels into a
+  chirp-recorder config, starts it, and then stops codar-sounder.  A receiver whose channels
+  chirp-recorder cannot all take keeps codar-sounder running on every channel, and align exits 1
+  there until someone frees capacity or edits the codar config: no receiver loses a channel in
+  the switch.  A station whose codar-sounder still runs unsplit, or whose reporter id differs
+  from the instance key, stays as it is too, and align names it.  chirp-recorder records the raw
+  chirp; radiod's dechirp gets turned on per receiver later.  `smd remove codar-sounder` now
+  stops it and deletes nothing, because the cutover reads its config and its record.  Two costs:
+  codar rows not yet uploaded when it retires stay in `sink.db` for good, and `smd align` without
+  `--apply` shows chirp-recorder's install but not the conversion that follows.
+- **A channel tuned above about 85 MHz now switches the RX888 to its VHF tuner.**  This comes
+  from upstream radiod (840afc85), not from sigmond.  It drops every HF channel on the station.
+  No client tunes there; a person tuning ka9q-web by hand could.  `docs/operator/do-not-touch.md`
+  says so.
 - **`smd align --verify` checks loss.**  It now fails when the machine lost data since the
   alignment and nobody noted the event, and when the machine keeps no integrity record at all.
   It also fails when some minute went uncounted: the sampler wrote no row for it, or a stage
