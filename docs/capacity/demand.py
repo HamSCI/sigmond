@@ -43,8 +43,12 @@ def bytes_per_frame(ch):
 
 
 def main(argv):
-    channels = json.load(open(argv[1]))
-    labels = json.load(open(argv[2])) if len(argv) > 2 else {}
+    with open(argv[1]) as fh:
+        channels = json.load(fh)
+    labels = {}
+    if len(argv) > 2:
+        with open(argv[2]) as fh:
+            labels = json.load(fh)
     fwd = real_fft_flops(N) * BLOCKS
     print(f'receiver: {FS/1e6:g} MS/s in, {2*FS/1e6:.0f} MB/s over USB; '
           f'forward FFT N = {N:,} every {BLOCKTIME*1e3:g} ms = {fwd/1e9:.2f} Gflop/s')
