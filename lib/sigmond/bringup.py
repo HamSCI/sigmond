@@ -189,6 +189,14 @@ _NO_DEVICE = {'gpsdo-monitor': 'no GPSDO'}
 # apply` is still deferred, but irrelevant to the single-radiod
 # reporter-keyed path bring-up uses.)
 _REPORTER_KEYED = frozenset({'wspr-recorder', 'psk-recorder', 'meteor-scatter'})
+# Clients with no shared config: `config init` writes one receiver's file and
+# refuses without an instance (chirp-recorder: "no instance: pass --instance or
+# set SIGMOND_INSTANCE").  Bring-up configures them once per reporter instead
+# of once per client.  The step may fail: chirp-recorder refuses a receiver
+# with no CODAR transmitter in range, or one whose reporter id differs from
+# the station's (STATION_REPORTER_ID); the station runs on without it, and
+# `smd config init chirp-recorder <KEY> --non-interactive` retries.
+_CONFIG_PER_RECEIVER = frozenset({'chirp-recorder'})
 
 
 @dataclass
@@ -252,6 +260,15 @@ def should_hold_uploads(coordination_path=None, root: str = '/') -> bool:
         return False
     coord = load_coordination(coordination_path or COORDINATION_PATH)
     return not coord.uploads.declared
+
+
+def _instance_key(rid: str) -> str:
+    """A reporter ID as its instance key (AC0G/B4 -> AC0G-B4)."""
+    from .instance import instance_key
+    try:
+        return instance_key(rid)
+    except ValueError:
+        return rid
 
 
 def _reporter_key(rid: str) -> str:
@@ -678,7 +695,14 @@ def build_plan(profile, *, local_radiod: bool,
         # magnetometer hard-aborted its whole bring-up on a dashboard it was
         # never going to use (AC0G-ND, 2026-09-02).  cmd_bringup had already
         # put it in `dormant`; this loop threw that away.
-        if client not in no_config:
+        if client in _CONFIG_PER_RECEIVER and client not in no_config:
+            for rep_id in reporters_for(client):
+                steps.append(Step(
+                    STAGE3A, f'configure {client}@{rep_id}', 'config',
+                    argv=[smd, 'config', 'init', client,
+                          _instance_key(rep_id), '--non-interactive'],
+                    may_fail=True))
+        elif client not in no_config:
             configure(STAGE3A, client)
             checkpoint(STAGE3A, f'{client} configured',
                        check=f'configured:{client}',

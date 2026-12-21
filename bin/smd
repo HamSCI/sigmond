@@ -2208,6 +2208,41 @@ def _align_routing():
     return align_apply.Step('admin uploader routing --apply', 'ran')
 
 
+def _align_chirp_cutover(*, no_restart: bool = False, root=None, run=None,
+                         pin=None, local=None):
+    """`smd align --apply`'s v3.100 chirp cutover, after routing: every
+    codar-sounder receiver gains chirp-recorder (convert, or adoption of one
+    that already runs) and codar-sounder retires for it, with no verdict
+    gate (`chirp_migrate.cutover`; Michael, 2026-12-21).  A receiver it
+    cannot move keeps codar-sounder running; the step then reads `retire
+    failed`, align exits 1, and the next align tries again.  Runs in this
+    process, under align's lifecycle lock: no child it runs takes that lock.
+    ``root``, ``run``, ``pin`` and ``local`` are for tests."""
+    from sigmond import align_apply
+    from sigmond import chirp_migrate as _cm
+    name = 'chirp cutover'
+    if no_restart:
+        return align_apply.Step(name, 'left',
+                                '--no-restart: it starts chirp-recorder and stops '
+                                'codar-sounder; re-run smd align --apply')
+    if local is None:
+        try:
+            local = _locally_managed()
+        except Exception:                                      # noqa: BLE001
+            local = ()
+    held = [c for c in (_cm.CODAR, _cm.CHIRP) if c in local]
+    if held:
+        return align_apply.Step(name, 'left',
+                                f'{", ".join(held)} locally managed — left as is')
+    if pin is None and root is None:
+        pin = _chirp_pin
+    outcome, detail = _cm.cutover(Path(root) if root else Path('/'),
+                                  run=run or _cm.default_run,
+                                  say=lambda m: print(f'    {m}'), pin=pin)
+    return align_apply.Step(name, 'retire failed' if outcome == 'failed' else outcome,
+                            detail)
+
+
 def _git_remote_url(repo: Path) -> str:
     r = _run(['git', '-c', f'safe.directory={repo}', '-C', str(repo),
               'remote', 'get-url', 'origin'])
@@ -7111,7 +7146,8 @@ _PRELOAD_MODULES = {
                'sigmond.receivers', 'sigmond.bringup', 'sigmond.sources',
                'sigmond.environment', 'sigmond.paths', 'sigmond.safe_write',
                'sigmond.station_role'),
-    'align': ('sigmond.unit_load', 'sigmond.radiod_confs', 'sigmond.align', 'sigmond.sysctl_rmem',
+    'align': ('sigmond.chirp_migrate', 'sigmond.cpu',  # the v3.100 chirp cutover and its pin
+              'sigmond.unit_load', 'sigmond.radiod_confs', 'sigmond.align', 'sigmond.sysctl_rmem',
               'sigmond.compaction_tuning', 'sigmond.service_events',
               # coordination.write_host_identity's grid check
               'sigmond.client_identity',
@@ -11504,7 +11540,11 @@ def _align_make_live(args, rel, move_steps, *, base, catalog, now,
             # earlier align or update (uniform routing, ruling R7).
             routing_step = _align_routing()
             _align_print_steps([routing_step])
-            loud = _align_loud(unit_move_steps)
+            # The chirp cutover retries here too: a receiver an earlier run
+            # could not move (v3.100).
+            cutover_step = _align_chirp_cutover(no_restart=not _start)
+            _align_print_steps([cutover_step])
+            loud = _align_loud(unit_move_steps + [cutover_step])
             return 1 if (routing_step.outcome in _ALIGN_BLOCKING or loud or any(
                 s.outcome in _ALIGN_BLOCKING for s in unit_move_steps)) else 0
 
@@ -11542,6 +11582,14 @@ def _align_make_live(args, rel, move_steps, *, base, catalog, now,
     _align_print_steps([routing_step])
     steps = steps + [routing_step]
     routing_failed = routing_step.outcome in _ALIGN_BLOCKING
+
+    # v3.100: chirp-recorder replaces codar-sounder on every receiver, after
+    # the manifest and routing.  Before the restart stage: chirp-recorder
+    # starts here (convert), and codar-sounder stops for good.
+    cutover_step = _align_chirp_cutover(
+        no_restart=bool(getattr(args, 'no_restart', False)))
+    _align_print_steps([cutover_step])
+    steps = steps + [cutover_step]
 
     # What this run rebuilt in place (a native binary that trailed its
     # checkout): the restart stage below restarts what runs it (radiod;
@@ -11706,12 +11754,18 @@ def _align_missing_notes(plan, args) -> tuple:
         enabled = set()
     flag = bool(getattr(args, 'install_missing', False))
     participate = _station_participates()
+    try:
+        from sigmond.catalog import load_deprecated, replacements_due
+        replacing = replacements_due(enabled, load_deprecated())
+    except Exception:          # an unreadable catalog replaces nothing
+        replacing = {}
     out, skip = [], set()
     for it in plan:
         if it.status == 'missing':
             install, why = align.missing_decision(it.component, enabled=enabled,
                                                   install_missing=flag,
-                                                  participate=participate)
+                                                  participate=participate,
+                                                  replacing=replacing)
             if not install:
                 skip.add(it.component)
             it = dataclasses.replace(it, note=why)
@@ -13548,7 +13602,8 @@ def cmd_remove(args) -> int:
     without re-cloning.
 
     Full purge (``--purge``, or implied for names in the deprecation
-    list): stop+disable units, remove the deploy.toml ``link`` symlinks,
+    list unless their block sets ``purge_on_remove = false``, as
+    codar-sounder's does): stop+disable units, remove the deploy.toml ``link`` symlinks,
     rm the source dir, the /opt/<name>/ venv, and /etc/<name>/ config.
     For a non-deprecated name, ``--purge`` requires ``--force`` to guard
     against accidental nuking of a still-supported client.
@@ -13576,7 +13631,10 @@ def cmd_remove(args) -> int:
     exit_code = 0
     for name in names:
         is_deprecated = name in deprecated
-        do_purge = purge_flag or is_deprecated
+        # A deprecated name purges in full unless its block keeps its data
+        # (purge_on_remove = false: codar-sounder); --purge still asks for it.
+        do_purge = purge_flag or (is_deprecated
+                                  and deprecated[name].purge_on_remove)
 
         if do_purge and not is_deprecated and not force:
             _err(f"{name}: --purge against a non-deprecated client requires --force")

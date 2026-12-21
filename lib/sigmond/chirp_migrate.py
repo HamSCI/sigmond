@@ -369,12 +369,16 @@ def _remove_config(path: Path) -> Optional[str]:
 _SPLIT_FIRST = "run `smd admin instance split codar-sounder` first"
 
 
-def _scan(etc_root: Path, run: Runner, dry_run: bool = False
-          ) -> "tuple[list, list, list]":
+def _scan(etc_root: Path, run: Runner, dry_run: bool = False,
+          adoptable: Optional[list] = None) -> "tuple[list, list, list]":
     """(targets, [(key or None, refusal)], notes).  A None key refuses for
     the whole station.  A dry run that may not open the state directory
     (root's 0700, read by anyone else) lists every instance as a target and
-    says, in ``notes``, that some may have converted already."""
+    says, in ``notes``, that some may have converted already.
+
+    ``adoptable`` (the fleet cutover's list): a receiver that holds a
+    chirp-recorder config but no state file goes there, as a target, instead
+    of into the refusals."""
     from . import station_role
     etc_root = Path(etc_root)
     targets: list = []
@@ -442,6 +446,9 @@ def _scan(etc_root: Path, run: Runner, dry_run: bool = False
                                    f"receiver's instance reads one"))
             continue
         mine = chirp_config(etc_root, e.key)
+        if os.path.lexists(mine) and adoptable is not None:
+            adoptable.append(ConvertTarget(e.key, display, radiod, cfg))
+            continue
         if os.path.lexists(mine):
             refused.append((e.key, f"{mine} exists already; if "
                                    f"{chirp_unit(e.key)} runs, stop and "
@@ -1224,7 +1231,9 @@ def _gate(etc_root: Path, key: str, st: dict, nights: int,
 
 def retire_steps(key: str, *, nights: int = 1,
                  force_reason: Optional[str] = None, root=None,
-                 record: bool = True) -> list:
+                 record: bool = True,
+                 cutover_reason: Optional[str] = None,
+                 by: str = None) -> list:
     """Retire's steps for one receiver, in order; raises MigrateRefused
     unless its last ``nights`` stored verdicts pass on consecutive covered
     nights, each within VERDICT_MAX_AGE_DAYS of today (UTC).  Once a retire has begun (``sink_before_retire`` stands) the
@@ -1235,7 +1244,12 @@ def retire_steps(key: str, *, nights: int = 1,
     receiver on this host holds ``nights`` passing verdicts.  ``record``
     writes the reason and the partner's key into the state file;
     `apply_retire` passes False and records them only after its
-    pre-flight."""
+    pre-flight.
+
+    ``cutover_reason`` (the v3.100 fleet cutover, `smd align --apply`):
+    the fleet retires codar-sounder by decision, so the verdict gate does
+    not apply; `_retire` records the reason in the state file.  ``by``
+    names the agent on the sink switch (default RETIRE_BY)."""
     key = _key(key)
     etc_root = _root(root) / "etc"
     if nights < 1:
@@ -1247,7 +1261,7 @@ def retire_steps(key: str, *, nights: int = 1,
     if st.get("retired_at"):
         raise MigrateRefused(f"{key}: codar-sounder retired already "
                              f"({st['retired_at']})")
-    if not _retire_begun(st):
+    if not _retire_begun(st) and cutover_reason is None:
         partner = _gate(etc_root, key, st, nights, force_reason)
         if partner is not None and record:
             st["forced"] = force_reason.strip()
@@ -1266,7 +1280,7 @@ def retire_steps(key: str, *, nights: int = 1,
         Step("manifest", "render the uploader pipelines again", _MANIFEST, t),
         Step("sink", "let chirp-recorder's held rows ship (sink upload)",
              ("hs-uploader", "sink", "set", CHIRP, "upload",
-              "--reason", RETIRE_REASON, "--by", RETIRE_BY), t),
+              "--reason", RETIRE_REASON, "--by", by or RETIRE_BY), t),
         Step("state", f"record retired_at in {state_path(etc_root, key)}",
              (), t),
     ]
@@ -1397,7 +1411,8 @@ def apply_retire(root, *, key: str, nights: int = 1,
             os.close(lock)
 
 
-def _retire(etc_root, key, nights, force_reason, run, dry_run, say) -> int:
+def _retire(etc_root, key, nights, force_reason, run, dry_run, say,
+            cutover_reason: Optional[str] = None, by: str = None) -> int:
     from .topology import load_topology, set_component_enabled
     st = read_state(etc_root, key)
     if st is not None and st.get("retired_at"):
@@ -1405,7 +1420,8 @@ def _retire(etc_root, key, nights, force_reason, run, dry_run, say) -> int:
             f"nothing to do")
         return 0
     steps = retire_steps(key, nights=nights, force_reason=force_reason,
-                         root=Path(etc_root).parent, record=False)
+                         root=Path(etc_root).parent, record=False,
+                         cutover_reason=cutover_reason, by=by)
     begun = _retire_begun(st)
     say(f"{key}: retire codar-sounder"
         + (" (resuming the retire begun earlier)" if begun else "")
@@ -1443,7 +1459,7 @@ def _retire(etc_root, key, nights, force_reason, run, dry_run, say) -> int:
     if why:
         raise MigrateRefused(why)
     partner = None
-    if not begun:
+    if not begun and cutover_reason is None:
         partner = _gate(etc_root, key, st, nights, force_reason)
 
     # One atomic write begins the retire.
@@ -1455,6 +1471,8 @@ def _retire(etc_root, key, nights, force_reason, run, dry_run, say) -> int:
     if partner is not None:
         st["forced"] = force_reason.strip()
         st["forced_partner"] = partner
+    if cutover_reason is not None:
+        st.setdefault("cutover", cutover_reason)
     _write_state(etc_root, key, st)
     say(f"chirp-recorder's sink switch read "
         f"{st['sink_before_retire']['file_state']} before the retire "
@@ -1509,3 +1527,140 @@ def _retire(etc_root, key, nights, force_reason, run, dry_run, say) -> int:
             return stop(f"{' '.join(s.argv)} (exit {rc})")
         say(s.text)
     return 0
+
+
+# ==========================================================================
+# The v3.100 fleet cutover: `smd align --apply` runs convert, then retire
+# ==========================================================================
+#
+# Michael, 2026-12-21: "deprecate codar-sounder, make chirp-recorder active".
+# The fleet ladder (AC0G-B4 and AC0G/S) ran `smd admin chirp check` and
+# passed; every other station retires codar-sounder by that decision, with
+# no night of its own.  So align, after its bring-up, does for each
+# codar-sounder receiver on the host what an operator would type:
+#
+#   1. a receiver that already runs chirp-recorder from its own config, but
+#      holds no state file (it never went through convert), is adopted: a
+#      state file records it, and a missing sink switch is set to fill so
+#      the retire's raise to upload has a switch to raise;
+#   2. `convert` (above) for every receiver that has no chirp-recorder yet;
+#   3. `retire` (above) for every receiver not retired, with the verdict
+#      gate lifted (``cutover_reason``) and the reason kept in the state
+#      file.
+#
+# A receiver convert refuses keeps codar-sounder running: nothing retires a
+# receiver that has no chirp-recorder beside it.  The run says why and
+# returns "failed"; the next align tries again.
+
+CUTOVER_REASON = ("v3.100 fleet cutover: codar-sounder deprecated, "
+                  "chirp-recorder replaces it (Michael, 2026-12-21)")
+CUTOVER_BY = "smd align --apply"
+
+
+def _codar_pending(etc_root: Path) -> list:
+    """The receiver keys the cutover still owes a retire, sorted: every
+    codar-sounder instance config left, and every state file whose retire
+    began (its config may be aside already) but has no ``retired_at``."""
+    keys = set(_codar_left(etc_root))
+    for st in _states(etc_root):
+        if st.get("key") and not st.get("retired_at") and _retire_begun(st):
+            keys.add(st["key"])
+    return sorted(keys)
+
+
+def _unit_enabled(run: Runner, unit: str) -> bool:
+    rc, out, _ = _call(run, ("systemctl", "is-enabled", unit))
+    return rc == 0 and out.strip().splitlines()[-1:] == ["enabled"]
+
+
+def _adopt(etc_root: Path, t: ConvertTarget, run: Runner, say) -> Optional[str]:
+    """Record a receiver whose chirp-recorder runs already from its own
+    config; None on success, else why not."""
+    unit = chirp_unit(t.key)
+    if not _unit_enabled(run, unit):
+        return (f"{chirp_config(etc_root, t.key)} exists but {unit} is not "
+                f"enabled: finish or undo that chirp-recorder by hand (or "
+                f"move the file aside so convert writes it)")
+    found, why = _sink_found(run)
+    if found is None:
+        return why
+    if found["file_state"] == "missing":
+        argv = ("hs-uploader", "sink", "set", CHIRP, "fill",
+                "--reason", "adopted by the fleet cutover", "--by", CUTOVER_BY)
+        rc, out, err = _call(run, argv)
+        if rc != 0:
+            return f"{' '.join(argv)} (exit {rc}): {(err or out).strip()}"
+        say(f"{CHIRP} sink switch set to fill (it had none)")
+    doc = _state_doc(t, [])
+    doc["adopted"] = True
+    _write_state(etc_root, t.key, doc)
+    say(f"{t.key}: adopted the running {unit}; recorded in "
+        f"{state_path(etc_root, t.key)}")
+    return None
+
+
+def cutover(root, *, run: Runner = default_run,
+            say: Callable[[str], None] = print,
+            pin: Optional[Pinner] = None) -> "tuple[str, str]":
+    """Bring every codar-sounder receiver under ``root`` (standing for
+    ``/``) to chirp-recorder alone.  Returns (outcome, detail) for align:
+    ``left`` (no codar-sounder receiver here), ``ran`` (every one retired
+    now or before) or ``failed`` (one or more still run codar-sounder; the
+    detail says which and why).  The caller holds the lifecycle lock."""
+    try:
+        return _cutover(Path(root), run, say, pin)
+    except MigrateRefused as exc:
+        return "failed", f"codar-sounder still runs here: {exc}"
+
+
+def _cutover(root: Path, run: Runner, say, pin) -> "tuple[str, str]":
+    etc_root = root / "etc"
+    shared = shared_config(CODAR, etc_root)
+    unsplit = shared.exists() and bool(config_radiods(shared))
+    pending = _codar_pending(etc_root)
+    if not pending and not unsplit:
+        return "left", "no codar-sounder receiver on this station"
+    if not os.path.exists(root / "usr" / "local" / "bin" / CHIRP):
+        return "failed", (f"codar-sounder still runs here "
+                          f"({', '.join(pending) or shared.name}) and "
+                          f"{CHIRP} is not installed: smd install {CHIRP}, "
+                          f"then smd align --apply")
+    problems: list = []
+    lock = _lock(etc_root)
+    try:
+        adopt: list = []
+        targets, refused, _ = _scan(etc_root, run, adoptable=adopt)
+        for t in adopt:
+            why = _adopt(etc_root, t, run, say)
+            if why:
+                problems.append(f"{t.key}: {why}")
+        if targets or refused:
+            if _convert(etc_root, None, run, False, say, pin) != 0:
+                problems.append("convert did not finish: "
+                                + ("; ".join(m for _, m in refused)
+                                   or "see above"))
+        for key in _codar_pending(etc_root):
+            try:
+                st = read_state(etc_root, key)
+            except MigrateRefused as exc:
+                problems.append(str(exc))
+                continue
+            if st is None:
+                continue        # convert refused it; named above
+            try:
+                rc = _retire(etc_root, key, 1, None, run, False, say,
+                             cutover_reason=CUTOVER_REASON, by=CUTOVER_BY)
+            except MigrateRefused as exc:
+                problems.append(f"{key}: {exc}")
+                continue
+            if rc != 0:
+                problems.append(f"{key}: the retire stopped part way "
+                                f"(see above)")
+    finally:
+        os.close(lock)
+    left = _codar_pending(etc_root)
+    if problems or left or (shared.exists() and config_radiods(shared)):
+        still = ", ".join(left) or shared.name
+        return "failed", (f"codar-sounder still runs for {still}: "
+                          + "; ".join(problems or ["see above"]))
+    return "ran", "every codar-sounder receiver now records with chirp-recorder"

@@ -74,6 +74,29 @@ class DeprecatedEntry:
     # (e.g. wsprdaemon-client laid its config at /etc/wsprdaemon, not
     # /etc/wsprdaemon-client).
     extra_paths: tuple[str, ...] = ()
+    # ``smd remove <name>`` purges a deprecated name in full unless this is
+    # false: then it stops the units and drops the name from topology, as
+    # for any client, and only an explicit ``--purge`` deletes.  codar-sounder
+    # sets it: its /etc config is what `smd admin chirp convert` reads, and
+    # /var/lib/codar-sounder holds its JSONL record.
+    purge_on_remove: bool = True
+    # ``smd align --apply`` installs each ``replaced_by`` client that has no
+    # checkout while topology still enables this name (v3.100: chirp-recorder
+    # for codar-sounder), so the cutover has its replacement to start.
+    install_replacement: bool = False
+
+
+def replacements_due(enabled, deprecated: dict) -> dict:
+    """{replacement: deprecated name} for every deprecated name topology
+    still ``enabled`` whose block sets ``install_replacement``."""
+    out: dict = {}
+    for name in sorted(set(enabled or ())):
+        dep = deprecated.get(name)
+        if dep is None or not dep.install_replacement:
+            continue
+        for r in dep.replaced_by:
+            out.setdefault(r, name)
+    return out
 
 
 @dataclass(frozen=True)
@@ -297,6 +320,8 @@ def load_deprecated() -> dict[str, DeprecatedEntry]:
             reason=block.get('reason', ''),
             replaced_by=tuple(block.get('replaced_by', ())),
             extra_paths=tuple(block.get('extra_paths', ())),
+            purge_on_remove=bool(block.get('purge_on_remove', True)),
+            install_replacement=bool(block.get('install_replacement', False)),
         )
         for name, block in merged.items()
     }

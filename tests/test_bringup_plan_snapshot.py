@@ -86,8 +86,27 @@ def _as_base(plan_steps):
              check] for label, argv, check in plan_steps]
 
 
+# The second deliberate change (v3.100, Michael 2026-12-21): chirp-recorder
+# takes codar-sounder's place in the dasi2 and client profiles.  It has no
+# shared config, so bring-up configures it once per reporter instance
+# (bringup._CONFIG_PER_RECEIVER); these plans name no reporter, so it gets no
+# `configure` step and no `configured:` checkpoint.  Every other step keeps
+# codar-sounder's place, under the new name.
+def _codar_swapped(base_steps):
+    def swap(x):
+        if isinstance(x, str):
+            return x.replace("codar-sounder", "chirp-recorder")
+        if isinstance(x, list):
+            return [swap(y) for y in x]
+        return x
+    return [swap(st) for st in base_steps
+            if st[0] not in ("configure codar-sounder",
+                             "checkpoint: codar-sounder configured")]
+
+
 def test_every_profile_with_clients_plans_exactly_as_at_the_base():
-    want = json.loads(SNAPSHOT.read_text())
+    want = {k: _codar_swapped(v) for k, v in
+            json.loads(SNAPSHOT.read_text()).items()}
     got = json.loads(json.dumps(snapshot_of(
         profiles_with_clients(REPO / "etc" / "catalog.toml"))))
     got = {k: _as_base(v) for k, v in got.items()}

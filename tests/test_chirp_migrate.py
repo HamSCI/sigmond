@@ -1464,3 +1464,167 @@ def test_default_run_resolves_the_program_inside_a_scope(monkeypatch, tmp_path):
     CM.default_run(["systemd-run", "--scope", "--", "chirp-recorder",
                     "validate", "--json"])
     assert seen[0][seen[0].index("--") + 1] == str(prog)
+
+
+# -- the v3.100 fleet cutover: `smd align --apply` converts, then retires ----
+
+class CutoverRun(CheckRun):
+    """CheckRun that also answers `systemctl is-enabled` from ``enabled`` and
+    drops the chirp switch from `sink status` until a `sink set` lands."""
+
+    def __init__(self, root, capsys):
+        super().__init__(root, capsys)
+        self.enabled = set()
+
+    def _answer(self, argv):
+        if argv[:2] == ["systemctl", "is-enabled"]:
+            on = argv[2] in self.enabled
+            return (0 if on else 1), ("enabled" if on else "disabled") + "\n", ""
+        if argv[:4] == ["hs-uploader", "sink", "set", "chirp-recorder"]:
+            self.sink["clients"] = [{"client": "chirp-recorder",
+                                     "file_state": argv[4],
+                                     "effective": argv[4]}]
+        return super()._answer(argv)
+
+
+@pytest.fixture
+def cutover_run(tmp_root, capsys):
+    return CutoverRun(tmp_root, capsys)
+
+
+def _chirp_installed(root):
+    b = root / "usr/local/bin"
+    b.mkdir(parents=True, exist_ok=True)
+    (b / "chirp-recorder").write_text("#!/bin/sh\n")
+
+
+def _codar_b4(root):
+    """An unconverted receiver, as a v3.99 station runs it."""
+    codar_instance(root, "AC0G-B4", "AC0G/B4", "b4-status.local",
+                   centres=[4_450_500])
+    for d in (root / "etc/codar-sounder", root / "etc/sigmond/clients"):
+        os.chmod(d, 0o755)
+    _topo_enable(root, "codar-sounder")
+
+
+def test_cutover_converts_and_retires_with_no_verdict(chirp_root, cutover_run):
+    root = chirp_root
+    _codar_b4(root)
+    _chirp_installed(root)
+    outcome, detail = CM.cutover(root, run=cutover_run)
+    assert outcome == "ran", detail
+    calls = cutover_run.calls
+    start = calls.index(["systemctl", "enable", "--now",
+                         "chirp-recorder@AC0G-B4.service"])
+    stop = calls.index(["systemctl", "disable", "--now",
+                        "codar-sounder@AC0G-B4.service"])
+    assert start < stop, "chirp-recorder runs before codar-sounder stops"
+    assert calls[-1] == ["hs-uploader", "sink", "set", "chirp-recorder",
+                         "upload", "--reason", CM.RETIRE_REASON,
+                         "--by", CM.CUTOVER_BY]
+    st = json.loads(STATE("AC0G-B4").read_text())
+    assert st["retired_at"] and st["verdicts"] == []
+    assert st["cutover"] == CM.CUTOVER_REASON
+    assert not _enabled(root, "codar-sounder")
+    assert _enabled(root, "chirp-recorder")
+    assert not (root / "etc/codar-sounder/AC0G-B4.toml").exists()
+
+
+def test_cutover_twice_changes_nothing_the_second_time(chirp_root, cutover_run):
+    _codar_b4(chirp_root)
+    _chirp_installed(chirp_root)
+    assert CM.cutover(chirp_root, run=cutover_run)[0] == "ran"
+    cutover_run.calls.clear()
+    outcome, _ = CM.cutover(chirp_root, run=cutover_run)
+    assert outcome == "left" and cutover_run.calls == []
+
+
+def test_cutover_leaves_a_station_with_no_codar(chirp_root, cutover_run):
+    outcome, detail = CM.cutover(chirp_root, run=cutover_run)
+    assert outcome == "left" and "no codar-sounder" in detail
+    assert cutover_run.calls == []
+
+
+def test_cutover_needs_chirp_recorder_installed(chirp_root, cutover_run):
+    _codar_b4(chirp_root)
+    outcome, detail = CM.cutover(chirp_root, run=cutover_run)
+    assert outcome == "failed" and "not installed" in detail
+    assert cutover_run.calls == []
+    assert (chirp_root / "etc/codar-sounder/AC0G-B4.toml").exists()
+
+
+def test_cutover_keeps_codar_when_convert_refuses(chirp_root, cutover_run):
+    _codar_b4(chirp_root)
+    _chirp_installed(chirp_root)
+    cutover_run.validate_json = {"ok": True, "capacity": {
+        "admitted": [], "refused": [["4.4505MHz", "no CPU room"]],
+        "estimated": False}}
+    outcome, detail = CM.cutover(chirp_root, run=cutover_run)
+    assert outcome == "failed" and "AC0G-B4" in detail
+    assert not any(c[:2] == ["systemctl", "disable"] for c in cutover_run.calls)
+    assert (chirp_root / "etc/codar-sounder/AC0G-B4.toml").exists()
+    assert _enabled(chirp_root, "codar-sounder")
+
+
+def test_cutover_retires_a_converted_receiver_with_no_pass(state_after_convert,
+                                                           cutover_run):
+    root = state_after_convert
+    _topo_enable(root, "codar-sounder")
+    _chirp_installed(root)
+    assert CM.cutover(root, run=cutover_run)[0] == "ran"
+    assert not any(c[:3] == ["chirp-recorder", "config", "init"]
+                   for c in cutover_run.calls), "converted already"
+    assert json.loads(STATE("AC0G-B4").read_text())["retired_at"]
+
+
+def test_cutover_adopts_a_chirp_recorder_that_runs_already(state_after_convert,
+                                                           cutover_run):
+    root = state_after_convert
+    STATE("AC0G-B4").unlink()                 # never went through convert
+    _topo_enable(root, "codar-sounder")
+    _chirp_installed(root)
+    cutover_run.enabled.add("chirp-recorder@AC0G-B4.service")
+    cutover_run.sink["clients"] = []          # no chirp switch yet
+    assert CM.cutover(root, run=cutover_run)[0] == "ran"
+    calls = cutover_run.calls
+    assert ["hs-uploader", "sink", "set", "chirp-recorder", "fill",
+            "--reason", "adopted by the fleet cutover",
+            "--by", CM.CUTOVER_BY] in calls
+    assert not any(c[:3] == ["chirp-recorder", "config", "init"] for c in calls)
+    st = json.loads(STATE("AC0G-B4").read_text())
+    assert st["adopted"] and st["retired_at"]
+
+
+def test_cutover_will_not_adopt_a_chirp_config_whose_unit_is_off(
+        state_after_convert, cutover_run):
+    root = state_after_convert
+    STATE("AC0G-B4").unlink()
+    _chirp_installed(root)
+    outcome, detail = CM.cutover(root, run=cutover_run)
+    assert outcome == "failed" and "not enabled" in detail
+    assert not any(c[:2] == ["systemctl", "disable"] for c in cutover_run.calls)
+
+
+def test_cutover_keeps_an_operators_off_switch(state_after_convert, cutover_run):
+    _chirp_installed(state_after_convert)
+    cutover_run.sink["clients"][0]["file_state"] = "off"
+    outcome, _ = CM.cutover(state_after_convert, run=cutover_run)
+    assert outcome == "failed"
+    assert not any(c[:2] == ["systemctl", "disable"] for c in cutover_run.calls)
+
+
+def test_align_cutover_step(chirp_root, cutover_run):
+    smd = _load_smd()
+    step = smd._align_chirp_cutover(no_restart=True, root=chirp_root,
+                                    run=cutover_run, local=())
+    assert step.outcome == "left" and cutover_run.calls == []
+    step = smd._align_chirp_cutover(root=chirp_root, run=cutover_run,
+                                    local=frozenset({"codar-sounder"}))
+    assert step.outcome == "left" and "locally managed" in step.detail
+    _codar_b4(chirp_root)
+    step = smd._align_chirp_cutover(root=chirp_root, run=cutover_run, local=())
+    assert step.outcome == "retire failed"          # chirp-recorder missing
+    assert step.outcome in smd._ALIGN_LOUD
+    _chirp_installed(chirp_root)
+    step = smd._align_chirp_cutover(root=chirp_root, run=cutover_run, local=())
+    assert step.outcome == "ran", step.detail

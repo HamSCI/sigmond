@@ -567,10 +567,12 @@ Clients split into a **core set** that installs by default and a
 **discretionary set** installed at the operator's choice.  This is encoded in
 the catalog profiles (`etc/catalog.toml`): `[profile.dasi2].clients` is the core
 (hf-timestd, wspr-recorder, psk-recorder, mag-recorder, gmag-webui, meteor-scatter,
-hamsci-physics, hfdl-recorder, codar-sounder, station-web) and
+hamsci-physics, hfdl-recorder, chirp-recorder, station-web) and
 `[profile.dasi2].optional` is the discretionary set (hf-tec,
-superdarn-sounder).  CODAR's unattended init records 2 channels; an operator
-raises that with `CODAR_MAX_CENTRES`.  `smd bringup dasi2` installs core;
+superdarn-sounder).  chirp-recorder took codar-sounder's place in v3.100.  Its
+`config init` writes one receiver's file, so bring-up runs it once per
+reporter (`bringup._CONFIG_PER_RECEIVER`); a refusal there, such as no CODAR
+transmitter in range, does not fail bring-up.  `smd bringup dasi2` installs core;
 `--with-optional` adds the optional set; the TUI Guided bring-up screen exposes
 the same choice as an "Optional clients" checkbox.
 
@@ -613,6 +615,28 @@ names — stop+disable units, remove the deploy.toml link symlinks,
 block's `extra_paths = [...]` list (legacy dirs that don't follow
 the `<name>`-suffix convention — e.g. wsprdaemon-client's config
 lived at `/etc/wsprdaemon/`, not `/etc/wsprdaemon-client/`).
+
+Two keys change that, both set for codar-sounder (v3.100):
+
+- `purge_on_remove = false`: `smd remove <name>` stops the units and drops
+  the name from topology, as for any client, and deletes nothing.  Only an
+  explicit `--purge` deletes.  codar-sounder needs this because
+  `smd admin chirp convert` reads `/etc/codar-sounder`, and
+  `/var/lib/codar-sounder` holds its JSONL record.
+- `install_replacement = true`: `smd align --apply` installs each
+  `replaced_by` client that has no checkout while topology still enables
+  the deprecated name.
+
+### The codar-sounder cutover (v3.100)
+
+After routing, `smd align --apply` runs `chirp_migrate.cutover` in process
+(`_align_chirp_cutover`).  For each codar-sounder receiver on the station it
+runs `smd admin chirp convert` (or adopts a chirp-recorder that already runs
+from its own config), then `smd admin chirp retire` with the verdict gate
+lifted.  The state file records the reason (`cutover`).  A receiver it cannot
+move keeps codar-sounder running.  The step then reads `retire failed`,
+align exits 1, and the next align tries again.  `--no-restart` and a
+locally managed codar-sounder or chirp-recorder leave it.
 
 ### `smd config catalog-prune`
 

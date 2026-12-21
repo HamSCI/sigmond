@@ -391,7 +391,8 @@ ALWAYS_INSTALL = ("hs-uploader",)
 
 
 def missing_decision(name: str, *, enabled, install_missing: bool,
-                     participate: bool = True) -> tuple:
+                     participate: bool = True,
+                     replacing: Optional[dict] = None) -> tuple:
     """(install, reason) for a release component with no checkout here.
 
     `smd align --apply` used to install every such component: on KJ6MKI
@@ -399,9 +400,16 @@ def missing_decision(name: str, *, enabled, install_missing: bool,
     gpsdo-monitor, hamsci-physics and hf-tec, and would have gone on to
     sigmond-rac, while the dry run only said "missing".  Now a missing
     component installs only when topology enables it, or when the operator
-    asks with --install-missing (sigmond-rac excepted)."""
+    asks with --install-missing (sigmond-rac excepted).
+
+    ``replacing`` ({replacement: deprecated name}, `catalog.replacements_due`):
+    a component that replaces a deprecated one topology still enables
+    installs too (v3.100: chirp-recorder where codar-sounder runs)."""
     if name in set(enabled or ()):
         return True, "would install (enabled in topology, not on this station)"
+    if replacing and name in replacing:
+        return True, (f"would install (replaces {replacing[name]}, which "
+                      f"topology enables)")
     # Only for a station in the fleet: one that opted out ([fleet]
     # participate = false) ships no report, so needs no hs-uploader for it.
     if name in ALWAYS_INSTALL and participate:

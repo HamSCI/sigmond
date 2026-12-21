@@ -41,14 +41,30 @@ def test_catalog_entry():
     assert c.start_priority == 200
 
 
-def test_no_profile_names_it_yet():
-    # github.com/HamSCI/chirp-recorder does not exist until Task 18 passes;
-    # a profile entry would make bringup/readiness --with-optional clone it.
-    # It joins the dasi2 and client `optional` lists at Task 24.
-    for name, prof in load_profiles().items():
-        assert "chirp-recorder" not in prof.clients, name
-        assert "chirp-recorder" not in prof.optional, name
-    assert "codar-sounder" in load_profiles()["client"].clients
+def test_it_replaces_codar_sounder_in_every_profile():
+    # v3.100 (Michael, 2026-12-21): codar-sounder deprecated; chirp-recorder
+    # takes its place in the dasi2 and client profiles.
+    profiles = load_profiles()
+    for name in ("dasi2", "client"):
+        assert "chirp-recorder" in profiles[name].clients, name
+    for name, prof in profiles.items():
+        assert "codar-sounder" not in prof.clients, name
+        assert "codar-sounder" not in prof.optional, name
+
+
+def test_bringup_configures_it_once_per_receiver():
+    # chirp-recorder's `config init` refuses without an instance, so bring-up
+    # never runs the bare per-client init for it; each reporter gets one,
+    # and a refusal (no CODAR transmitter in range) does not fail bring-up.
+    prof = load_profiles()["dasi2"]
+    plan = bringup.build_plan(prof, local_radiod=True, reporter="AC0G/B4")
+    chirp = [s for s in plan.steps if "chirp-recorder" in " ".join(s.argv)
+             and s.kind == "config"]
+    assert [list(s.argv) for s in chirp] == [
+        ["smd", "config", "init", "chirp-recorder", "AC0G-B4",
+         "--non-interactive"]]
+    assert chirp[0].may_fail
+    assert not any(s.check == "configured:chirp-recorder" for s in plan.steps)
 
 
 def test_affinity_keeps_it_off_radiod_cores():
@@ -161,3 +177,64 @@ def test_view_honours_a_configured_output_dir():
     _assert_sees_record(*_run_view(
         "chirp", "/var/lib/elsewhere/physics",
         config='[paths]\noutput_dir = "@ROOT@/var/lib/elsewhere"\n'))
+
+
+# -- v3.100: codar-sounder deprecated ---------------------------------------
+
+def test_codar_sounder_is_deprecated_and_keeps_its_data():
+    from sigmond.catalog import load_deprecated
+    dep = load_deprecated()["codar-sounder"]
+    assert dep.replaced_by == ("chirp-recorder",)
+    assert dep.purge_on_remove is False
+    assert dep.install_replacement is True
+    assert "codar-sounder" not in load_catalog()
+    # The older blocks keep their full purge and install nothing.
+    for name in ("ka9q-update", "wsprdaemon-client"):
+        assert load_deprecated()[name].purge_on_remove is True
+        assert load_deprecated()[name].install_replacement is False
+
+
+def test_replacements_due_only_where_topology_enables_the_old_name():
+    from sigmond.catalog import load_deprecated, replacements_due
+    dep = load_deprecated()
+    assert replacements_due({"codar-sounder", "hf-timestd"}, dep) == {
+        "chirp-recorder": "codar-sounder"}
+    assert replacements_due({"hf-timestd"}, dep) == {}
+    # wsprdaemon-client does not ask for its replacement.
+    assert replacements_due({"wsprdaemon-client"}, dep) == {}
+
+
+def test_align_installs_chirp_recorder_where_codar_runs():
+    from sigmond import align
+    install, why = align.missing_decision(
+        "chirp-recorder", enabled={"codar-sounder"}, install_missing=False,
+        replacing={"chirp-recorder": "codar-sounder"})
+    assert install and "replaces codar-sounder" in why
+    install, _ = align.missing_decision(
+        "chirp-recorder", enabled=set(), install_missing=False, replacing={})
+    assert not install
+
+
+def test_align_missing_notes_reads_the_deprecation(monkeypatch):
+    from sigmond import align
+    monkeypatch.setattr(smd, "_load_topology", lambda p: {"components": {
+        "codar-sounder": {"enabled": True}}})
+    monkeypatch.setattr(smd, "_station_participates", lambda: True)
+    plan = [align.Item("chirp-recorder", "missing", None, "a" * 40, "no checkout")]
+    out, skip = smd._align_missing_notes(plan, argparse.Namespace(install_missing=False))
+    assert skip == set()
+    assert "replaces codar-sounder" in out[0].note
+
+
+def test_smd_remove_codar_sounder_does_not_purge(monkeypatch):
+    from sigmond import purge, topology
+    purged, stopped = [], []
+    monkeypatch.setattr(smd, "_need_root", lambda name: False)
+    monkeypatch.setattr(purge, "plan_purge", lambda *a, **k: purged.append(a) or {})
+    monkeypatch.setattr(purge, "execute_purge", lambda plan: purged.append(plan) or 0)
+    monkeypatch.setattr(smd, "_stop_component_units", stopped.append)
+    monkeypatch.setattr(topology, "remove_component", lambda name, path: True)
+    args = argparse.Namespace(names=["codar-sounder"], purge=False, force=False,
+                              yes=True, dry_run=False)
+    assert smd.cmd_remove(args) == 0
+    assert stopped == ["codar-sounder"] and purged == []

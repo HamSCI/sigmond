@@ -338,6 +338,23 @@ replaced_by = ["wspr-recorder"]
 # add it explicitly so the purge gets everything.
 extra_paths = ["/etc/wsprdaemon"]
 
+# v3.100 (Michael, 2026-12-21): chirp-recorder replaces codar-sounder on every
+# station.  `smd align --apply` does the cutover itself: it installs
+# chirp-recorder where topology still enables codar-sounder
+# (install_replacement), then converts each receiver and retires its
+# codar-sounder instance (chirp_migrate.cutover).  codar-sounder stays in the
+# release list while any station may still run it.
+# purge_on_remove = false: `smd remove codar-sounder` stops the units and drops
+# it from topology but deletes nothing.  /etc/codar-sounder is what
+# `smd admin chirp convert` reads on a receiver not yet converted, and
+# /var/lib/codar-sounder holds its JSONL record.  `--purge` still deletes.
+[deprecated.codar-sounder]
+removed_in          = "v3.100"
+reason              = "Superseded by chirp-recorder (radiod IQ or radiod's own dechirp; sigmondb arrivals with T6 labels)."
+replaced_by         = ["chirp-recorder"]
+purge_on_remove     = false
+install_replacement = true
+
 # ---------------------------------------------------------------------------
 # Profiles — named station bundles (grant / site presets).
 #
@@ -376,10 +393,11 @@ description        = "DASI2 grant core station (GRAPE + WSPR + PSK + magnetomete
 # hfdl-recorder and codar-sounder added 2026-11-12 (Michael): every station
 # sends HFDL squitter and CODAR timing to sigmondb, to learn transmitter
 # offsets from T6 ground-wave stations and add them to WWV/WWVH for T3.
-# chirp-recorder replaces codar-sounder once radiod's de-chirp channel lands.
+# chirp-recorder replaced codar-sounder in both lists in v3.100 (Michael,
+# 2026-12-21; [deprecated.codar-sounder] above).
 # They ran on stations whose topology never listed them, which held their
 # uploads at `fill` with nothing saying why (K3LR, UACNJ, W2NAF, WB6CXC).
-clients            = ["hf-timestd", "wspr-recorder", "psk-recorder", "mag-recorder", "gmag-webui", "meteor-scatter", "hamsci-physics", "hfdl-recorder", "codar-sounder", "station-web"]
+clients            = ["hf-timestd", "wspr-recorder", "psk-recorder", "mag-recorder", "gmag-webui", "meteor-scatter", "hamsci-physics", "hfdl-recorder", "chirp-recorder", "station-web"]
 local_radiod_infra = ["igmp-querier", "gpsdo-monitor", "ka9q-web"]
 # Discretionary HF-science clients: NOT installed by default.  `smd bringup
 # dasi2 --with-optional` adds them; `smd install <name>` installs+enables one
@@ -413,7 +431,7 @@ optional           = ["gpsdo-monitor"]
 
 [profile.client]
 description        = "Decode-only station — clients against a REMOTE radiod (no local ka9q-radio/web)"
-clients            = ["hf-timestd", "wspr-recorder", "psk-recorder", "hfdl-recorder", "codar-sounder", "station-web"]
+clients            = ["hf-timestd", "wspr-recorder", "psk-recorder", "hfdl-recorder", "chirp-recorder", "station-web"]
 local_radiod_infra = []
 optional           = ["mag-recorder", "hf-tec", "superdarn-sounder"]
 

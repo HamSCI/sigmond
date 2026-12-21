@@ -15,7 +15,7 @@ test fails when the two disagree, so it lists exactly what sigmond installs.
 
 | Component | Group | What it does | Repository | Docs | In v3.99 |
 |---|---|---|---|---|---|
-| **codar-sounder** | core client | Opportunistic ionospheric sounder using CODAR chirp transmissions | [HamSCI/codar-sounder](https://github.com/HamSCI/codar-sounder) | [INDEX](https://github.com/HamSCI/codar-sounder/blob/main/docs/INDEX.md) | `07e1b6f3` |
+| **chirp-recorder** | core client | CODAR chirp sounder: raw-IQ dechirp, sigmondb arrivals, ionospheric records | [HamSCI/chirp-recorder](https://github.com/HamSCI/chirp-recorder) | [INDEX](https://github.com/HamSCI/chirp-recorder/blob/main/docs/INDEX.md) | `3a358008` |
 | **gmag-webui** | core client | HamSCI magnetometer real-time web dashboard (gmag_webui; browser reads mag-usb's WebSocket feed) | [HamSCI/gmag_webui](https://github.com/HamSCI/gmag_webui) | [README](https://github.com/HamSCI/gmag_webui#readme) | `d11f2ce4` |
 | **hamsci-physics** | core client | Ionospheric science products (TEC/dTEC, TID, GRAPE/PSWS) from hf-timestd observations | [mijahauan/hamsci-physics](https://github.com/mijahauan/hamsci-physics) | [INDEX](https://github.com/mijahauan/hamsci-physics/blob/main/docs/INDEX.md) | `ec6dbf55` |
 | **hf-timestd** | core client | HF time-standard analyzer (WWV/WWVH/BPM/WWVB) | [HamSCI/hf-timestd](https://github.com/HamSCI/hf-timestd) | [INDEX](https://github.com/HamSCI/hf-timestd/blob/main/docs/INDEX.md) | `6e551f7f` |
@@ -40,7 +40,7 @@ test fails when the two disagree, so it lists exactly what sigmond installs.
 | **ubersdr_wsprd** | native build, upstream | UberSDR's `wsprd` and `jt9`: the station's WSPR, FT8/FT4 and MSK144 decoders (built natively, checked against WSJT-X) | [madpsy/ubersdr_wsprd](https://github.com/madpsy/ubersdr_wsprd) | [README](https://github.com/madpsy/ubersdr_wsprd#readme) | `668cfd21` |
 | **wsjtx** | native build, upstream | WSJT-X's `wsprd` and `jt9`: the fallback decoders and the parity reference (built natively) | [WSJTX/wsjtx](https://github.com/WSJTX/wsjtx) | [README](https://github.com/WSJTX/wsjtx#readme) | `ccdfaf3c` |
 | **sigmond-proxmox** | image | Build pipeline for the Proxmox USB image: a Proxmox host with the station in a VM | [HamSCI/sigmond-proxmox](https://github.com/HamSCI/sigmond-proxmox) | [INDEX](https://github.com/HamSCI/sigmond-proxmox/blob/main/docs/INDEX.md) | `1f982c24` |
-| **chirp-recorder** | other | CODAR chirp sounder: raw-IQ dechirp, sigmondb arrivals, ionospheric records | [HamSCI/chirp-recorder](https://github.com/HamSCI/chirp-recorder) | [INDEX](https://github.com/HamSCI/chirp-recorder/blob/main/docs/INDEX.md) | `3a358008` |
+| **codar-sounder** | other | Opportunistic ionospheric sounder using CODAR chirp transmissions | [HamSCI/codar-sounder](https://github.com/HamSCI/codar-sounder) | [INDEX](https://github.com/HamSCI/codar-sounder/blob/main/docs/INDEX.md) | `07e1b6f3` |
 | **live-publisher** | other | Live public feeds out to the HamSCI relay (magnetometer first); outbound only, operator opt-out | [HamSCI/live-publisher](https://github.com/HamSCI/live-publisher) | [DESIGN](https://github.com/HamSCI/live-publisher/blob/main/docs/DESIGN.md) | not yet released |
 
 <!-- END components -->

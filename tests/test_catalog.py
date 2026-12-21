@@ -147,14 +147,12 @@ class TestLoadCatalog:
             for key in ('clients', 'local_radiod_infra', 'optional'):
                 claimed.update(profile.get(key) or [])
 
-        # Not yet published: github.com/HamSCI/chirp-recorder 404s until
-        # Task 18 passes, so a profile naming it would make bringup and
-        # readiness --with-optional clone a missing repo.  It joins the
-        # dasi2 and client profiles at Task 24; remove it from this set then.
-        unpublished = {'chirp-recorder'}
+        # A deprecated client leaves every profile on purpose (v3.100:
+        # codar-sounder, replaced by chirp-recorder).
+        retired = set(cat.get('deprecated', {}))
         orphans = []
         for name, entry in cat.get('client', {}).items():
-            if entry.get('kind') != 'client' or name in unpublished:
+            if entry.get('kind') != 'client' or name in retired:
                 continue
             if int(entry.get('start_priority') or 0) < 200:
                 continue
