@@ -107,7 +107,8 @@ def test_failed_inventory_lands_in_unknown():
 def test_demand_map_shape():
     inv = {"hf-timestd": _inv("b4-status.local", "g1", instance="x"),
            "bad": (None, "nope")}
-    assert ic.demand_map(inv) == {"clients": {"hf-timestd": {"status": "b4-status.local"}}}
+    assert ic.demand_map(inv) == {"clients": {"hf-timestd": {
+        "status": "b4-status.local", "statuses": ["b4-status.local"]}}}
 
 
 def test_due_hour_and_mtime_change():
@@ -181,7 +182,8 @@ class Demanding(Fake):
     def client_costs(self, name):
         return None
 
-    def supply_texts(self):
+    def supply_texts(self, deadline=None):
+        self.supply_deadline = deadline
         if isinstance(self.supply, Exception):
             raise self.supply
         return self.supply
@@ -207,8 +209,9 @@ def test_pass_writes_demand_supply_and_leaves_demand_map(tmp_path):
     assert kinds(out).count("demand") == 1 and kinds(out).count("supply") == 1
     assert kinds(out).index("machine") < kinds(out).index("demand") < kinds(out).index("sampler")
     state = json.loads((tmp_path / "state.json").read_text())
-    assert state["_demand"] == {"clients": {"hf-timestd": {"status": "b4-status.local"},
-                                            "wspr-recorder": {"status": "b4-status.local"}}}
+    assert state["_demand"] == {"clients": {
+        "hf-timestd": {"status": "b4-status.local", "statuses": ["b4-status.local"]},
+        "wspr-recorder": {"status": "b4-status.local", "statuses": ["b4-status.local"]}}}
     assert "demand" in {l["kind"] for l in lines(tmp_path)}
     # not due the next minute
     out2 = src.sample_once(NOW + 60, p(tmp_path), s)
@@ -264,3 +267,127 @@ def test_samprate_from_radiod_conf(tmp_path, monkeypatch):
     s = src.Sources()
     assert s.radiod_samprate("b4") == 129_600_000
     assert s.radiod_samprate("x") is None and s.radiod_samprate("missing") is None
+
+
+# -- B5: the hourly pass never loses clients to its deadline ------------------
+
+class Clock:
+    """A monotonic clock the fakes advance, so the deadline can be reached."""
+    def __init__(self):
+        self.t = 1000.0
+
+    def __call__(self):
+        return self.t
+
+
+def _three(**kw):
+    s = Demanding(inventories={
+        "hf-timestd": _inv("b4-status.local", "239.28.203.44"),
+        "wspr-recorder": _inv("b4-status.local", "239.139.172.41", instance="B4"),
+        "psk-recorder": _inv("b1a-status.local", "239.1.1.1", instance="B1")}, **kw)
+    s.client_lines = lambda now, since: [
+        {"kind": "client", "utc": "x", "client": f"{n}.service", "down_s": 0.0,
+         "nrestarts": 0, "active": True}
+        for n in ("timestd-core-recorder", "wspr-recorder@B4", "psk-recorder@B1")]
+    return s
+
+
+def test_a_deadline_hit_keeps_earlier_entries_and_leaves_the_pass_due(tmp_path, monkeypatch):
+    clock = Clock()
+    monkeypatch.setattr(src.time, "monotonic", clock)
+    s = _three()
+    src.sample_once(NOW, p(tmp_path), s)                     # a full pass first
+    st = json.loads((tmp_path / "state.json").read_text())
+    assert set(st["_demand"]["clients"]) == {"hf-timestd", "wspr-recorder", "psk-recorder"}
+    first_at = st["_demand_at"]
+    # An hour on, the first inventory eats the run's time: the rest are skipped.
+    calls = []
+    real = s.client_inventory
+
+    def slow(name):
+        calls.append(name)
+        clock.t += 30.0
+        return real(name)
+
+    s.client_inventory = slow
+    s.inventories["psk-recorder"] = _inv("b1b-status.local", "239.1.1.2", instance="B1")
+    s.inventories["wspr-recorder"] = _inv("b1b-status.local", "239.1.1.3", instance="B4")
+    s.inventories["hf-timestd"] = _inv("b1b-status.local", "239.1.1.4")
+    out = src.sample_once(NOW + 3600, p(tmp_path), s)
+    assert len(calls) == 1
+    st = json.loads((tmp_path / "state.json").read_text())
+    assert set(st["_demand"]["clients"]) == {"hf-timestd", "wspr-recorder", "psk-recorder"}
+    fresh = calls[0]
+    for name, entry in st["_demand"]["clients"].items():
+        want = "b1b-status.local" if name == fresh else ("b1a-status.local"
+                                                         if name == "psk-recorder"
+                                                         else "b4-status.local")
+        assert entry["status"] == want, name
+    assert st["_demand_at"] == first_at                      # still due
+    assert "run deadline" in next(r for r in out if r["kind"] == "demand")["unknown"].values()
+    # The next run starts elsewhere in the list: no client always comes last.
+    calls.clear()
+    src.sample_once(NOW + 3660, p(tmp_path), s)
+    assert calls and calls[0] != fresh
+
+
+def test_every_instance_of_a_client_lands_in_the_demand_map():
+    inv = {"instances": [{"instance": "B1", "radiod_status_dns": "b1a-status.local"},
+                         {"instance": "B4", "radiod_status_dns": "b4-status.local"},
+                         {"instance": "x", "radiod_status_dns": "b1a-status.local"}]}
+    assert ic.demand_map({"wspr-recorder": (inv, None)}) == {"clients": {"wspr-recorder": {
+        "status": "b1a-status.local", "statuses": ["b1a-status.local", "b4-status.local"]}}}
+
+
+def test_the_channel_loop_stops_at_the_deadline(tmp_path, monkeypatch):
+    clock = Clock()
+    monkeypatch.setattr(src.time, "monotonic", clock)
+    s = Demanding(inventories={"hf-timestd": _inv("b4-status.local", "239.28.203.44"),
+                               "wspr-recorder": _inv("b4-status.local", "239.1.1.1")})
+    seen = []
+
+    def chans(addr):
+        seen.append(addr)
+        clock.t += 31.0
+        return {"samprate": None, "channels": b4_channels()}
+
+    s.radiod_channels = chans
+    out = src.sample_once(NOW, p(tmp_path), s)
+    assert len(seen) == 1                                    # two radiods, one read
+    st = json.loads((tmp_path / "state.json").read_text())
+    assert "_demand_at" not in st                            # left due
+    assert "run deadline" in next(r for r in out if r["kind"] == "sampler")["error"]
+
+
+def test_the_supply_read_gets_the_deadline_and_is_skipped_past_it(tmp_path, monkeypatch):
+    clock = Clock()
+    monkeypatch.setattr(src.time, "monotonic", clock)
+    s = Demanding(inventories={"hf-timestd": _inv("b4-status.local", "239.28.203.44"),
+                               "wspr-recorder": _inv("b4-status.local", "239.1.1.1")})
+    out = src.sample_once(NOW, p(tmp_path), s)
+    assert "supply" in kinds(out)
+    assert s.supply_deadline == 1000.0 + src.RUN_DEADLINE_S - 5.0
+    late = Demanding(inventories=s.inventories)
+
+    def chans(addr):
+        clock.t += 40.0
+        return {"samprate": None, "channels": b4_channels()}
+
+    late.radiod_channels = chans
+    out = src.sample_once(NOW + 3600, p(tmp_path / "x"), late)
+    assert "supply" not in kinds(out)
+    assert "run deadline" in next(r for r in out if r["kind"] == "sampler")["error"]
+
+
+def test_sources_supply_texts_stops_its_radiod_loop_at_the_deadline(monkeypatch):
+    calls = []
+    monkeypatch.setattr(src.Sources, "configured_radiods",
+                        lambda self: [("a", "a-status", True), ("b", "b-status", True)])
+
+    def fake_cpus(self, rids):
+        calls.append(list(rids))
+        return {r: [0] for r in rids}
+
+    monkeypatch.setattr(src.Sources, "radiod_cpus", fake_cpus)
+    texts = src.Sources().supply_texts(deadline=0.0)          # already past
+    assert calls == [] and texts["radiod_affinity"] is None

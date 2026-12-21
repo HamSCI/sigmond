@@ -657,7 +657,9 @@ class Sources:
                 continue
         return out
 
-    def supply_texts(self):
+    def supply_texts(self, deadline=None):
+        """The hour's supply reads.  ``deadline`` (time.monotonic) stops the
+        per-radiod systemd reads; any skipped leaves ``radiod_affinity`` None."""
         def read(path):
             try:
                 return Path(path).read_text()
@@ -668,8 +670,14 @@ class Sources:
                  "rmem_max": read("/proc/sys/net/core/rmem_max"),
                  "wmem_max": read("/proc/sys/net/core/wmem_max"),
                  "freq_cap_khz": read("/sys/devices/system/cpu/cpu0/cpufreq/scaling_max_freq")}
-        cpus = self.radiod_cpus([r[0] for r in self.configured_radiods()])
-        texts["radiod_affinity"] = {rid: ",".join(map(str, c)) for rid, c in cpus.items()}
+        aff = {}
+        for rid in [r[0] for r in self.configured_radiods()]:
+            if deadline is not None and time.monotonic() > deadline:
+                aff = None
+                break
+            for got, cpus in self.radiod_cpus([rid]).items():
+                aff[got] = ",".join(map(str, cpus))
+        texts["radiod_affinity"] = aff
         ifaces = {}
         for d in sorted(Path("/sys/class/net").glob("*")):
             if d.name != "lo":
@@ -756,7 +764,13 @@ def _prune(directory: Path, now: float) -> None:
 
 def _demand_supply(now, t0, state, sources, clients, radiods, out, errors):
     """The hourly demand and supply rows.  Each part fails alone: the machine
-    row is already in ``out``, and an error lands in the sampler line."""
+    row is already in ``out``, and an error lands in the sampler line.
+
+    The run deadline guards every loop (inventories, channels, supply).  A
+    client or radiod skipped for the deadline keeps its previous entry in
+    ``state["_demand"]`` and leaves the pass due (``_demand_at`` unset), so
+    the next minute finishes it; the start point rotates each pass, so no
+    client always comes last."""
     if not (hasattr(sources, "client_inventory") and hasattr(sources, "supply_texts")):
         return
     try:
@@ -767,13 +781,24 @@ def _demand_supply(now, t0, state, sources, clients, radiods, out, errors):
     except Exception as exc:                                     # noqa: BLE001
         errors.append(f"demand: {exc.__class__.__name__}: {exc}")
         return
+
+    def left():
+        return t0 + RUN_DEADLINE_S - time.monotonic()
+
+    skipped = False
     try:
         names = sorted({integrity_machine.client_name(c["client"]) for c in clients
                         if integrity_machine.is_active(c)})
+        rot = state.get("_demand_rot") if isinstance(state.get("_demand_rot"), int) else 0
+        state["_demand_rot"] = rot + 1
+        if names:
+            start = rot % len(names)
+            names = names[start:] + names[:start]
         invs = {}
         for name in names:
-            if time.monotonic() - t0 > RUN_DEADLINE_S - 12.0:
+            if left() < 12.0:                     # an inventory may take 10 s
                 invs[name] = (None, "run deadline")
+                skipped = True
                 continue
             try:
                 invs[name] = sources.client_inventory(name)
@@ -782,6 +807,10 @@ def _demand_supply(now, t0, state, sources, clients, radiods, out, errors):
         chans = {}
         for rid, addr, active in radiods:
             if not active:
+                continue
+            if left() < 5.0:                      # a status listen takes 2 s
+                errors.append(f"channels {rid}: run deadline")
+                skipped = True
                 continue
             try:
                 got = sources.radiod_channels(addr)
@@ -796,22 +825,36 @@ def _demand_supply(now, t0, state, sources, clients, radiods, out, errors):
                 costs[name] = got
         row = integrity_capacity.demand_row(now, chans, invs, costs)
         out.append(row)
-        state["_demand"] = integrity_capacity.demand_map(invs)
+        # Merge: a client skipped or failed this pass keeps its last entry; a
+        # client no longer active drops out.
+        old = (state.get("_demand") or {}).get("clients") \
+            if isinstance(state.get("_demand"), dict) else {}
+        old = old if isinstance(old, dict) else {}
+        new = integrity_capacity.demand_map(invs)["clients"]
+        state["_demand"] = {"clients": {n: new.get(n) or old[n] for n in sorted(names)
+                                        if new.get(n) or old.get(n)}}
         cfg = [inv["config_path"] for inv, _ in invs.values()
                if isinstance(inv, dict) and inv.get("config_path")]
         state["_demand_cfg"] = cfg
-        state["_demand_at"] = now
-        state["_demand_mtimes"] = (sources.config_mtimes(cfg)
-                                   if hasattr(sources, "config_mtimes") else {})
+        if not skipped:
+            state["_demand_mtimes"] = (sources.config_mtimes(cfg)
+                                       if hasattr(sources, "config_mtimes") else {})
     except Exception as exc:                                     # noqa: BLE001
         errors.append(f"demand: {exc.__class__.__name__}: {exc}")
-    try:
-        row = integrity_capacity.supply_row(now, sources.supply_texts(),
-                                            state.get("_hour_load") or [])
-        out.append(row)
-        state["_hour_load"] = []
-    except Exception as exc:                                     # noqa: BLE001
-        errors.append(f"supply: {exc.__class__.__name__}: {exc}")
+    if left() < 5.0:
+        errors.append("supply: run deadline")
+        skipped = True
+    else:
+        try:
+            row = integrity_capacity.supply_row(
+                now, sources.supply_texts(deadline=t0 + RUN_DEADLINE_S - 5.0),
+                state.get("_hour_load") or [])
+            out.append(row)
+            state["_hour_load"] = []
+        except Exception as exc:                                 # noqa: BLE001
+            errors.append(f"supply: {exc.__class__.__name__}: {exc}")
+    if not skipped:
+        state["_demand_at"] = now
 
 
 def sample_once(now: float, paths: dict, sources, write: bool = True) -> list:

@@ -93,14 +93,18 @@ def _instances(client: str, inv: dict) -> list:
 
 
 def demand_map(inventories: dict) -> dict:
-    """The shape ``integrity_events.minute_events`` reads from state["_demand"]."""
+    """The shape ``integrity_events.minute_events`` reads from state["_demand"]:
+    per client, the first instance's status address as ``status`` and every
+    instance's, each once, in ``statuses``."""
     clients = {}
     for client, (inv, _reason) in inventories.items():
+        seen = []
         for inst in _instances(client, inv):
             dns = inst.get("radiod_status_dns")
-            if dns:
-                clients[client] = {"status": dns}
-                break
+            if dns and dns not in seen:
+                seen.append(dns)
+        if seen:
+            clients[client] = {"status": seen[0], "statuses": sorted(seen)}
     return {"clients": clients}
 
 
@@ -199,8 +203,10 @@ def supply_row(now: float, texts: dict, load_lines: list) -> dict:
         "kind": "supply", "utc": integrity._utc_text(now),
         "cpus": ncpu,
         "freq_cap_mhz": round(khz / 1000.0) if khz else None,
-        "radiod_cpus": {rid: parse_cpus(t)
-                        for rid, t in sorted((texts.get("radiod_affinity") or {}).items())},
+        # None when the read stopped at the run deadline: unknown, not "none".
+        "radiod_cpus": (None if "radiod_affinity" in texts and texts["radiod_affinity"] is None
+                        else {rid: parse_cpus(t) for rid, t in
+                              sorted((texts.get("radiod_affinity") or {}).items())}),
         "mem_total_mb": _meminfo_mb(texts.get("meminfo"), "MemTotal"),
         "mem_available_low_mb": min(mem) if mem else None,
         "thp": integrity_machine.thp_mode(texts.get("thp")),
