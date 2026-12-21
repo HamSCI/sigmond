@@ -246,3 +246,30 @@ def test_a_refused_cap_makes_apply_exit_one(host, monkeypatch):
         monkeypatch.setattr(pm_align, step, lambda *a, **k: 0)
     _w(r / "radiod/cpus_list", "10-11\n")
     assert pm_align.main(["--apply"], root=root, run=_fake_run([])) == 1
+
+
+def test_decoders_left_in_the_default_group_are_capped(host):
+    """KPH1-PM, 12-21: a hand-made decoders group was removed, and rmdir drops
+    its CPUs into resctrl's default group, not back into others.  Those CPUs
+    are no closer to radiod's cache than others' are, so the cap takes them."""
+    root, r, writes = host
+    _w(r / "cpus_list", "0-11\n")
+    _w(r / "others/cpus_list", "14-15\n")
+    calls = []
+    msg, rc = pm_align.decoder_cap_apply(root, _src(), 100, root / "bk", run=_fake_run(calls))
+    assert rc == 0 and "12 GB/s" in msg
+    assert _expand((r / "decoders/cpus_list").read_text()) == set(range(12))
+    assert _expand((r / "cpus_list").read_text()) == set()
+    assert _expand((r / "others/cpus_list").read_text()) == {14, 15}
+    assert _expand((r / "radiod/cpus_list").read_text()) == {12, 13}
+    assert (root / UNIT).read_text().splitlines()[-1] == CAPPED
+    assert calls == [["systemctl", "daemon-reload"]]
+
+
+def test_decoders_split_between_others_and_the_default_group_are_capped(host):
+    root, r, writes = host
+    _w(r / "cpus_list", "0-5\n")
+    _w(r / "others/cpus_list", "6-11,14-15\n")
+    msg, rc = pm_align.decoder_cap_apply(root, _src(), 100, root / "bk", run=_fake_run([]))
+    assert rc == 0
+    assert _expand((r / "decoders/cpus_list").read_text()) == set(range(12))

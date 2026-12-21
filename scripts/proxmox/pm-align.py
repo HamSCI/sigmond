@@ -2048,8 +2048,10 @@ def _decoder_cap(root: Path, src: Sources, vmid: int) -> tuple:
     if not (radiod == _cpus(boot[1]) == _cpus((r / "radiod/cpus_list").read_text())):
         raise _CapRefused("the pinning, the boot line and the live cache split name "
                           "different CPUs for radiod")
-    if not (decoders <= _cpus(boot[2]) and
-            decoders <= _cpus((r / "others/cpus_list").read_text())):
+    # rmdir of a decoders group drops its CPUs into the default group, not
+    # back into others (KPH1-PM, 12-21); both sit outside radiod's cache.
+    outside = _cpus((r / "others/cpus_list").read_text()) | _cpus((r / "cpus_list").read_text())
+    if not (decoders <= _cpus(boot[2]) and decoders <= outside):
         raise _CapRefused("the decoders' CPUs are not all in the cache split's other half")
 
     top = re.search(r"^\s*MB:0=(\d+)\s*$", (r / "schemata").read_text(), re.M)
