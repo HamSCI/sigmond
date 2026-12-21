@@ -617,18 +617,22 @@ class Sources:
         return (data, None) if isinstance(data, dict) else (None, "inventory is not an object")
 
     def client_costs(self, name):
-        """Highest measured ``cores`` in <checkout>/data/costs.toml, or None."""
+        """The client's parsed data/costs.toml (per-channel rows), or None."""
         import tomllib
         try:
             with open(Path("/opt/git/sigmond") / name / "data" / "costs.toml", "rb") as fh:
-                raw = tomllib.load(fh)
+                return tomllib.load(fh)
         except (OSError, ValueError):
             return None
-        cores = [r["cores"] for v in (raw.get("versions") or {}).values()
-                 for r in (v.get("rates") or {}).values()
-                 if isinstance(r, dict) and isinstance(r.get("cores"), (int, float))
-                 and r["cores"] > 0]
-        return max(cores) if cores else None
+
+    def radiod_samprate(self, rid):
+        """The ADC rate in Hz from radiod's own conf, or None."""
+        from .sdr_map import conf_adc_samprate_hz
+        try:
+            text = Path(RADIO_CONF_DIR, f"radiod@{rid}.conf").read_text()
+            return conf_adc_samprate_hz(text)
+        except (OSError, ValueError):
+            return None
 
     def config_mtimes(self, extra):
         out = {}
@@ -767,7 +771,9 @@ def _demand_supply(now, t0, state, sources, clients, radiods, out, errors):
             if not active:
                 continue
             try:
-                chans[rid] = sources.radiod_channels(addr)
+                got = sources.radiod_channels(addr)
+                rate = getattr(sources, "radiod_samprate", lambda r: None)(rid)
+                chans[rid] = dict(got, samprate=rate) if isinstance(got, dict) else got
             except Exception as exc:                             # noqa: BLE001
                 errors.append(f"channels {rid}: {exc.__class__.__name__}: {exc}")
         costs = {}

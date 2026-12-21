@@ -84,14 +84,17 @@ def test_demand_row_shape_and_unmeasured():
     assert sin["channels"] == ic.by_group(chans)[group]["channels"]
     assert row["work"]["psk-recorder@a"] == capacity.INSTANCE_COST_CORES["psk-recorder"]
     assert row["work"]["newthing@a"] == "cost unmeasured"
-    assert row["fft"]["b4"] == {"input_rate": ic.FS, "fft_size": ic.fft_size()}
+    assert row["fft"]["b4"] == {"input_rate": None, "fft_size": None}
+    row = ic.demand_row(NOW, {"b4": {"samprate": 64.8e6, "channels": chans}}, {}, {})
+    assert row["fft"]["b4"] == {"input_rate": 64.8e6, "fft_size": ic.fft_size(64.8e6)}
+    assert ic.fft_size(64.8e6) != ic.fft_size()
     assert row["unknown"] == {}
 
 
 def test_costs_toml_value_used_after_table_never_default():
-    row = ic.demand_row(NOW, {}, {"newthing": _inv("s", "239.1.1.1")}, {"newthing": 0.7})
-    assert row["work"]["newthing@a"] == 0.7
-    row = ic.demand_row(NOW, {}, {"psk-recorder": _inv("s", "g")}, {"psk-recorder": 9.0})
+    row = ic.demand_row(NOW, {}, {"newthing": _inv("s", "239.1.1.1")}, {"newthing": {"versions": {"1": {"rates": {"12000": {"cores": 0.1}}}}}})
+    assert row["work"]["newthing@a"] == 0.3     # one row, 3 channels
+    row = ic.demand_row(NOW, {}, {"psk-recorder": _inv("s", "g")}, {"psk-recorder": {"versions": {"1": {"rates": {"12000": {"cores": 9.0}}}}}})
     assert row["work"]["psk-recorder@a"] == capacity.INSTANCE_COST_CORES["psk-recorder"]
 
 
@@ -236,3 +239,28 @@ def test_demand_failure_never_stops_machine_row(tmp_path, monkeypatch):
     sampler = next(r for r in out if r["kind"] == "sampler")
     assert "demand" in sampler["error"]
     assert (tmp_path / "state.json").exists()
+
+
+def test_chirp_costs_file_shape():
+    import tomllib
+    table = tomllib.loads((REPO / "tests/fixtures/integrity/chirp-costs.toml").read_text())
+    assert ic.instance_cost(table, 128000, 2) == 0.9         # not the stale 192 kS/s row
+    assert ic.instance_cost(table, 64000, 1) == 0.45
+    assert ic.instance_cost(table, None, 2) is None          # several rows, rate unknown
+    assert ic.instance_cost(table, 128000, 0) is None
+    chans = [{"preset": "iq", "rate": 128000, "dest": "239.1.1.1"}] * 2
+    row = ic.demand_row(NOW, {"b4": chans}, {"newthing": _inv("s", "239.1.1.1")},
+                        {"newthing": table})
+    assert row["work"]["newthing@a"] == 0.9
+    row = ic.demand_row(NOW, {}, {"newthing": _inv("s", "239.9.9.9", channels=2)},
+                        {"newthing": table})
+    assert row["work"]["newthing@a"] == "cost unmeasured"
+
+
+def test_samprate_from_radiod_conf(tmp_path, monkeypatch):
+    monkeypatch.setattr(src, "RADIO_CONF_DIR", str(tmp_path))
+    (tmp_path / "radiod@b4.conf").write_text("[global]\nhardware = rx888\n[rx888]\nsamprate = 129.6M\n")
+    (tmp_path / "radiod@x.conf").write_text("[global]\nhardware = other\n[other]\n")
+    s = src.Sources()
+    assert s.radiod_samprate("b4") == 129_600_000
+    assert s.radiod_samprate("x") is None and s.radiod_samprate("missing") is None

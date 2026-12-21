@@ -54,10 +54,37 @@ def by_group(channels: list) -> dict:
 
 
 def _split(entry):
-    """A radiod's channels: a bare list, or {"samprate", "channels"}."""
+    """A radiod's (input rate | None, channels): a bare list, or
+    {"samprate", "channels"}.  An unknown rate stays None; it is never
+    replaced by the constant."""
     if isinstance(entry, dict):
-        return entry.get("samprate") or FS, list(entry.get("channels") or [])
-    return FS, list(entry or [])
+        return entry.get("samprate") or None, list(entry.get("channels") or [])
+    return None, list(entry or [])
+
+
+def _version_key(v: str) -> tuple:
+    return tuple(int(x) if x.isdigit() else 0 for x in re.split(r"[.\-+]", str(v)))
+
+
+def instance_cost(table, rate, channels):
+    """Cores for one instance from a client's costs.toml (per-channel rows by
+    version and rate): the current rate's row in the newest version, or that
+    version's only row; times the channel count.  None where it cannot be told."""
+    versions = (table or {}).get("versions") if isinstance(table, dict) else None
+    if not isinstance(versions, dict) or not versions or not channels:
+        return None
+    rates = (versions[max(versions, key=_version_key)] or {}).get("rates") or {}
+    rows = {k: r for k, r in rates.items()
+            if isinstance(r, dict) and isinstance(r.get("cores"), (int, float)) and r["cores"] > 0}
+    row = rows.get(str(int(rate))) if rate else None
+    if row is None and len(rows) == 1:
+        row = next(iter(rows.values()))
+    return round(row["cores"] * channels, 3) if row else None
+
+
+def _group_rate(chs):
+    rates = {c["rate"] for c in chs}
+    return rates.pop() if len(rates) == 1 else None
 
 
 def _instances(client: str, inv: dict) -> list:
@@ -88,7 +115,7 @@ def demand_row(now: float, radiod_channels: dict, inventories: dict, costs: dict
         stats = _channel_stats(chs)
         row["streams_out"][rid] = {k: stats[k] for k in
                                    ("channels", "samples_per_s", "bytes_per_s", "packets_per_s")}
-        row["fft"][rid] = {"input_rate": fs, "fft_size": fft_size(fs)}
+        row["fft"][rid] = {"input_rate": fs, "fft_size": fft_size(fs) if fs else None}
     groups = by_group(allchs)
     for client, (inv, reason) in sorted(inventories.items()):
         if inv is None:
@@ -105,7 +132,9 @@ def demand_row(now: float, radiod_channels: dict, inventories: dict, costs: dict
                 "packets_per_s": g["packets_per_s"] if g else None}
             cores = capacity.INSTANCE_COST_CORES.get(client)
             if cores is None:
-                cores = (costs or {}).get(client)
+                mine = [c for c in allchs if _group(c.get("dest")) == _group(group)] if group else []
+                n = len(mine) or inst.get("ka9q_channels")
+                cores = instance_cost((costs or {}).get(client), _group_rate(mine) if mine else None, n)
             row["work"][key] = cores if cores is not None else UNMEASURED
     return row
 

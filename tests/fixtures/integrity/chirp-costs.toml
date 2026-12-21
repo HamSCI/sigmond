@@ -1,0 +1,37 @@
+# Measured per-channel cost of chirp-recorder, by code version and sample rate.
+# Task 23 fills the rows; until then no version has a measured cost.
+#
+# [versions."0.1.0".rates."64000"]
+# cores = 0.0          # CPU cores one channel uses at this rate
+# mem_mib = 0          # resident memory one channel uses, in MiB
+# measured_on = ""     # station that took the measurement
+# measured_at = ""     # UTC date of the measurement
+
+# 2026-12-16, after the FFTW work (v3.98) and the small replica caches (v3.99).
+# cores: the 4.4505 MHz channel at 128 kS/s on v3.98, unit CPU over 7.8 h on
+# AC0G-B4 (0.31) and 16 h on SIGMA (0.44).  26.251 MHz cost 0.65-0.75 of that
+# beside it on the devbox.
+# mem_mib: on the devbox, with SIGMA's two channels and synthetic sweeps at
+# 128 kS/s, the detector peaked at 764 MiB for both (1965 MiB before the caches
+# shrank).  Interval buffers add about 190 MiB a channel and Python 50 MiB:
+# about 600 a channel, entered as 700.  To confirm on B4 and SIGMA at v3.99.
+# Before: 806 MiB at 64 kS/s (2026-11-29).  The 192 kS/s row still holds the
+# 2026-12-13 measurement on SIGMA (2 channels: 1.89 cores, 3758 MiB peak), so
+# it overstates today's cost; no station uses that rate.
+[versions."0.1.0".rates."64000"]
+cores = 0.45
+mem_mib = 700
+measured_on = "AC0G-B4, SIGMA, devbox"
+measured_at = "2026-12-16"
+
+[versions."0.1.0".rates."128000"]
+cores = 0.45
+mem_mib = 700
+measured_on = "AC0G-B4, SIGMA, devbox"
+measured_at = "2026-12-16"
+
+[versions."0.1.0".rates."192000"]
+cores = 0.94
+mem_mib = 1879
+measured_on = "SIGMA"
+measured_at = "2026-12-13"
