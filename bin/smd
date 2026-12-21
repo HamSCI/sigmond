@@ -8951,12 +8951,13 @@ def _align_verify(args) -> int:
     (default) an event nobody noted, an unreadable record (INDETERMINATE) or
     a missing integrity dir makes the exit 1; `--loss report` only prints.
 
-    Exit 0 when both are VALID and the gap row was written at least an
+    Exit 0 when both are VALID, loss is clean (or `--loss report`) and the gap row was written at least an
     hour after the alignment (the row covers the trailing hour) (the live record's `at`, else the record's own `at`); 1
     otherwise; 2 when there is no aligned record to measure from.
 
     v3.100: on a station without hf-timestd no gap sampler runs, so gaps
-    reads n/a (`heartbeat.gaps_not_applicable`) and uploads alone decide."""
+    reads n/a (`heartbeat.gaps_not_applicable`) and gaps drop out of the exit;
+    uploads and loss still decide."""
     import json
     from datetime import datetime, timezone
     from sigmond import align_apply, heartbeat
@@ -9034,17 +9035,24 @@ def _align_verify(args) -> int:
 def _align_verify_loss(at) -> tuple:
     """(events, events without a note, state) since the alignment `at`.
 
-    state is '' when read, 'no-record' when the integrity dir is missing
-    (the monitor is not running), else the exception text (INDETERMINATE).
-    An event counts when it starts at or after `at`, or is still open with
-    an `end` not before `at` (a live sampler advances it each minute; a
-    stale one ended before the alignment)."""
+    state is '' when read; 'no-record' when the integrity dir is missing;
+    else INDETERMINATE text: the exception, or no machine row within
+    `heartbeat.INTEGRITY_MAX_AGE_SEC` (a stopped sampler cannot say there
+    was no loss).  An event counts when it starts at or after `at`, or is
+    still open whatever its `end`: a stale open end means the sampler
+    stopped, not that the loss did."""
     import time
-    from sigmond import integrity_events
+    from sigmond import integrity_events, doctor_loss, heartbeat
     if not os.path.isdir(_INTEGRITY_DIR):
         return 0, 0, 'no-record'
     try:
-        events = integrity_events.read_events(_INTEGRITY_DIR, at.timestamp(), time.time())
+        now = time.time()
+        rows = doctor_loss.read_rows(_INTEGRITY_DIR, now - 30 * 86400, now)
+        newest = doctor_loss._newest(rows, 'machine')
+        t_row = integrity_events.integrity._utc_epoch(newest.get('utc')) if newest else None
+        if t_row is None or now - t_row > heartbeat.INTEGRITY_MAX_AGE_SEC:
+            return 0, 0, (f'no sampler row since {newest["utc"] if t_row is not None else "ever"}')
+        events = integrity_events.read_events(_INTEGRITY_DIR, 0.0, now)
         since = []
         for e in events:
             t0 = integrity_events.integrity._utc_epoch(e.get('t'))

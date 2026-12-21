@@ -3670,11 +3670,15 @@ def _write_aligned(tmp, at="2026-09-24T12:00:00Z", live_at=None):
 
 class AlignVerifyTests(unittest.TestCase):
     def _verify(self, aligned_path, gap_raw, backlog_raw, gaps_na=None,
-                events=(), notes=(), loss=None, integrity_dir=None):
+                events=(), notes=(), loss=None, integrity_dir=None,
+                machine_utc="2026-09-24T13:09:00Z"):
         from sigmond import heartbeat
         tmp_int = tempfile.TemporaryDirectory()
         self.addCleanup(tmp_int.cleanup)
         idir = integrity_dir or tmp_int.name
+        if machine_utc and os.path.isdir(idir):
+            Path(idir, "20260924.jsonl").write_text(json.dumps(
+                {"kind": "machine", "utc": machine_utc, "machine": "AC0G-B2"}) + "\n")
         if events:
             Path(idir, "events-20260924.jsonl").write_text(
                 "".join(json.dumps(e) + "\n" for e in events))
@@ -3691,6 +3695,7 @@ class AlignVerifyTests(unittest.TestCase):
         with gap, mock.patch("sigmond.heartbeat._read_backlog", m_backlog), \
              mock.patch("sigmond.heartbeat.gaps_not_applicable", return_value=gaps_na), \
              mock.patch.object(smd, "_INTEGRITY_DIR", idir), \
+             mock.patch("time.time", return_value=1790255400.0), \
              mock.patch("sigmond.align.fetch_release",
                         side_effect=AssertionError("--verify reached the dry run")), \
              mock.patch.object(smd, "_align_live_state",
@@ -3779,13 +3784,32 @@ class AlignVerifyTests(unittest.TestCase):
         self.assertEqual(rc, 0)
         self.assertIn("  loss:    INDETERMINATE — boom", out)
 
-    def test_open_event_whose_end_predates_the_alignment_is_stale_and_dropped(self):
-        # A live sampler advances an open event's end each minute; one that
-        # ended before the alignment is not loss since it.
+    def test_open_event_counts_whatever_its_end(self):
+        # A stale open end means the sampler stopped, not that loss ended.
         with tempfile.TemporaryDirectory() as idir:
             Path(idir, "state.json").write_text(json.dumps({"_open_events": [
                 self._ev("B2-8", "2026-09-24T10:00:00Z", "2026-09-24T10:30:00Z")]}))
             rc, out = self._loss_run([], integrity_dir=idir)
+        self.assertEqual(rc, 1)
+        self.assertIn("1 events since the alignment, 1 without a note", out)
+
+    def test_stale_machine_row_is_indeterminate(self):
+        rc, out = self._loss_run([], machine_utc="2026-09-24T12:00:00Z")
+        self.assertEqual(rc, 1)
+        self.assertIn("  loss:    INDETERMINATE — no sampler row since 2026-09-24T12:00:00Z", out)
+
+    def test_stale_machine_row_under_report_exits_0(self):
+        rc, out = self._loss_run([], machine_utc="2026-09-24T12:00:00Z", loss="report")
+        self.assertEqual(rc, 0)
+        self.assertIn("INDETERMINATE — no sampler row since", out)
+
+    def test_no_machine_row_is_indeterminate_since_ever(self):
+        rc, out = self._loss_run([], machine_utc=None)
+        self.assertEqual(rc, 1)
+        self.assertIn('  loss:    INDETERMINATE — no sampler row since ever', out)
+
+    def test_fresh_machine_row_and_no_events_is_none(self):
+        rc, out = self._loss_run([])
         self.assertEqual(rc, 0)
         self.assertIn("  loss:    none since the alignment", out)
 
