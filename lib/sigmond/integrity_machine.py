@@ -106,6 +106,38 @@ def vmstat(text: str) -> dict:
     return out
 
 
+def client_name(unit: str) -> str:
+    """Unit name -> client name; any timestd unit reads "hf-timestd"."""
+    name = unit.split("@")[0]
+    if name.endswith(".service"):
+        name = name[:-len(".service")]
+    return HF_TIMESTD if name.startswith("timestd") or name == HF_TIMESTD else name
+
+
+def uid_names(pairs: list) -> dict:
+    """[(uid, client)] -> {uid: "a+b"}: a uid shared by clients names them all."""
+    by = {}
+    for uid, name in pairs:
+        by.setdefault(uid, set()).add(name)
+    return {uid: "+".join(sorted(n)) for uid, n in by.items()}
+
+
+def socket_table(texts: list) -> dict:
+    """{socket key: (uid, drops)} for every socket in udp and udp6 (key = local
+    address + inode, so a reused inode on another address stays distinct)."""
+    out = {}
+    for text in texts:
+        for line in (text or "").splitlines()[1:]:
+            f = line.split()
+            if len(f) < 13:
+                continue
+            try:
+                out[f"{f[1]}:{f[9]}"] = (int(f[7]), int(f[-1]))
+            except ValueError:
+                continue
+    return out
+
+
 def socket_drops(texts: list, uid_to_client: dict) -> dict:
     """Drops summed per client from /proc/net/udp and udp6, by the uid column."""
     out = {}
@@ -174,12 +206,13 @@ def _sum(rows: list, key: str):
 def _usb(rows: list) -> dict:
     shorts = [r.get(k) for r in rows for k in ("rob_xfers_short", "fork_xfers_short")]
     shorts = [x for x in shorts if isinstance(x, (int, float))]
-    lost = [sum(int(s.get("samples") or 0) for s in r.get("steps") or []
-                if isinstance(s, dict) and s.get("missing")) for r in rows]
+    lost = [sum(int(s.get("samples") or 0) for s in r["steps"]
+                if isinstance(s, dict) and s.get("missing"))
+            for r in rows if isinstance(r.get("steps"), list)]
     return {"failed_samples": _sum(rows, "usb_failed_samples"),
             "short_xfers": sum(shorts) if shorts else None,
             "zero_blocks": _sum(rows, "zero_blocks"),
-            "stepped_lost_samples": sum(lost) if rows else None}
+            "stepped_lost_samples": sum(lost) if lost else None}
 
 
 def _fft(rows: list) -> dict:
@@ -190,7 +223,8 @@ def _fft(rows: list) -> dict:
 
 
 def stage_counters(texts: dict, prev: dict, now: float, uid_to_client: dict,
-                   radiod_rows: list, client_fill: Optional[int]) -> tuple:
+                   radiod_rows: list, client_fill: Optional[int],
+                   active_clients: list = None) -> tuple:
     """One minute of loss counters -> (stages, state for next run, not_counted).
 
     Every stage is computed; the caller keeps those its role plays."""
@@ -209,18 +243,22 @@ def stage_counters(texts: dict, prev: dict, now: float, uid_to_client: dict,
     nic = _net_rx_drops(texts.get("netdev"))
     state["nic_rx_drops"] = nic
 
-    drops = socket_drops([texts.get("udp_sockets"), texts.get("udp6_sockets")],
-                         uid_to_client or {})
-    old_drops = prev.get("drops") if isinstance(prev.get("drops"), dict) else {}
-    state["drops"] = drops
+    # Per-socket state for EVERY socket, mapped or not, so a unit that becomes
+    # active books only the new minute's delta.  A socket absent from the last
+    # run (within the gap limit) opened this minute: its whole count is this
+    # minute's loss.  A count that fell is a reused inode: count its value.
+    socks = socket_table([texts.get("udp_sockets"), texts.get("udp6_sockets")])
+    old_socks = prev.get("socks") if isinstance(prev.get("socks"), dict) else {}
+    state["socks"] = {k: v[1] for k, v in socks.items()}
     queue = {}
-    for name, n in drops.items():
+    for key, (uid, n) in socks.items():
+        name = (uid_to_client or {}).get(uid, f"uid:{uid}")
         if not fresh:
             queue[name] = None
-        elif name not in old_drops or n < old_drops[name]:
-            queue[name] = n          # a new or restarted socket counts from zero
-        else:
-            queue[name] = n - old_drops[name]
+            continue
+        old = old_socks.get(key)
+        d = n if old is None or n < old else n - old
+        queue[name] = (queue.get(name) or 0) + d
     queue["rcvbuf_errors"] = _delta(fresh, udp["RcvbufErrors"], old_udp.get("RcvbufErrors"))
 
     stages = {
@@ -234,14 +272,16 @@ def stage_counters(texts: dict, prev: dict, now: float, uid_to_client: dict,
                  "nic_rx_drops": _delta(fresh, nic, prev.get("nic_rx_drops"))},
         "receive_queue": queue,
     }
-    names = sorted({n for n in (uid_to_client or {}).values() if n})
+    # The active clients the sampler holds name the client stage; the uid map
+    # only attributes socket drops.  Without them, fall back to the map's names.
+    if active_clients is None:
+        names = {n for v in (uid_to_client or {}).values() for n in v.split("+") if n}
+    else:
+        names = {client_name(u) for u in active_clients}
     client, not_counted = {}, []
-    for n in names:
-        if n == HF_TIMESTD or n.startswith("timestd"):
-            if client_fill is None:
-                not_counted.append(f"client:{n}")
-            else:
-                client[n] = client_fill
+    for n in sorted(names):
+        if n == HF_TIMESTD and client_fill is not None:
+            client[n] = client_fill
         else:
             not_counted.append(f"client:{n}")
     stages["client"] = client

@@ -552,14 +552,14 @@ class Sources:
             return {}
         shown = _run(["systemctl", "show", "-p", "User", "--", *units]).stdout
         users = [b.strip().partition("=")[2] for b in shown.strip().split("\n\n")]
-        mapping = {}
+        pairs = []
         for unit, user in zip(units, users):
             try:
                 uid = pwd.getpwnam(user).pw_uid
             except (KeyError, ValueError):
-                continue
-            mapping[uid] = unit.split("@")[0].removesuffix(".service")
-        return mapping
+                continue                  # root or DynamicUser: no socket attribution
+            pairs.append((uid, integrity_machine.client_name(unit)))
+        return integrity_machine.uid_names(pairs)
 
     def cpu_freq(self):
         """{"cur_khz", "max_khz"} (median across cores), or None in a guest."""
@@ -786,7 +786,8 @@ def sample_once(now: float, paths: dict, sources, write: bool = True) -> list:
         fills += [r["client_fill_samples"] for r in out if r.get("kind") == "timestd"]
         counters, mstate, not_counted = integrity_machine.stage_counters(
             texts, state.get("_machine"), now, uids, radiod_rows,
-            sum(fills) if fills else None)
+            sum(fills) if fills else None,
+            [c["client"] for c in clients if integrity_machine.is_active(c)])
         stages, not_counted = integrity_machine.for_role(mrole, counters, not_counted)
         freq = getattr(sources, "cpu_freq", lambda: None)()
         evidence, vstate = integrity_machine.cause_evidence(

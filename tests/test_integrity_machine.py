@@ -86,9 +86,9 @@ def fx(name):
     return (FIX / name).read_text()
 
 
-def sock(uid, drops):
+def sock(uid, drops, inode=1234):
     return (f"  1: 00000000:1F90 00000000:0000 07 00000000:00000000 00:00000000 "
-            f"00000000  {uid}        0 1234 2 0000000000000000 {drops}")
+            f"00000000  {uid}        0 {inode} 2 0000000000000000 {drops}")
 
 
 def snmp(reasm_fails=0, reasm_timeout=0):
@@ -98,9 +98,10 @@ def snmp(reasm_fails=0, reasm_timeout=0):
             "Udp: 5 0 0 5 0 0\n")
 
 
-def texts(drops=0, reasm_fails=0):
+def texts(drops=0, reasm_fails=0, socks=None):
+    body = socks if socks is not None else [sock(1003, drops)]
     return {"snmp": snmp(reasm_fails), "netdev": "", "vmstat": fx("vmstat"),
-            "udp_sockets": HEADER + "\n" + sock(1003, drops), "udp6_sockets": HEADER}
+            "udp_sockets": "\n".join([HEADER] + body), "udp6_sockets": HEADER}
 
 
 def test_ip_reasm_from_real_snmp():
@@ -215,3 +216,69 @@ def test_machine_row_carries_stages_and_evidence(tmp_path):
     assert set(row["stages"]) == {"wire", "receive_queue", "client"}
     assert row["not_counted"] == ["client:wspr-recorder"]
     assert "cause_evidence" in row and "thp" in row["cause_evidence"]
+
+
+def run3(uids, *sock_sets):
+    st, out = {}, []
+    for i, socks in enumerate(sock_sets):
+        s, st, _ = im.stage_counters(texts(socks=socks), st, T0 + 60 * i, uids, [], None)
+        out.append(s["receive_queue"])
+    return out
+
+
+def test_one_instance_restarting_does_not_invent_loss():
+    two = [sock(1003, 500, 1), sock(1003, 500, 2)]
+    one_fresh = [sock(1003, 500, 1), sock(1003, 0, 3)]
+    _, q2, q3 = run3(UIDS, two, two, one_fresh)
+    assert q2["wspr-recorder"] == 0
+    assert q3["wspr-recorder"] == 0
+
+
+def test_a_surviving_socket_still_counts_its_own_drops():
+    two = [sock(1003, 500, 1), sock(1003, 500, 2)]
+    more = [sock(1003, 505, 1), sock(1003, 0, 3)]
+    assert run3(UIDS, two, two, more)[2]["wspr-recorder"] == 5
+
+
+def test_unit_becoming_active_does_not_book_old_drops_as_loss():
+    old = [sock(1003, 900, 1)]
+    _, st, _ = im.stage_counters(texts(socks=old), {}, T0, {}, [], None)
+    _, st, _ = im.stage_counters(texts(socks=old), st, T0 + 60, {}, [], None)
+    s, _, _ = im.stage_counters(texts(socks=old), st, T0 + 120, UIDS, [], None)
+    assert s["receive_queue"]["wspr-recorder"] == 0   # keyed by inode, not by name
+
+
+def test_a_new_socket_after_a_recent_run_counts_its_whole_value():
+    _, st, _ = im.stage_counters(texts(socks=[sock(1003, 5, 1)]), {}, T0, UIDS, [], None)
+    s, _, _ = im.stage_counters(texts(socks=[sock(1003, 5, 1), sock(1003, 7, 9)]),
+                                st, T0 + 60, UIDS, [], None)
+    assert s["receive_queue"]["wspr-recorder"] == 7
+
+
+def test_not_counted_comes_from_active_clients_not_the_uid_map():
+    _, _, nc = im.stage_counters(texts(), {}, T0, {}, [], None,
+                                 active_clients=["psk-recorder@a.service",
+                                                 "wspr-recorder@b.service",
+                                                 "timestd-core-recorder.service"])
+    assert nc == ["client:psk-recorder", "client:wspr-recorder", "client:hf-timestd"] or \
+        sorted(nc) == ["client:hf-timestd", "client:psk-recorder", "client:wspr-recorder"]
+
+
+def test_timestd_core_recorder_reads_hf_timestd():
+    s, _, nc = im.stage_counters(texts(), {}, T0, {2: "timestd-core-recorder"}, [], 7,
+                                 active_clients=["timestd-core-recorder.service"])
+    assert s["client"] == {"hf-timestd": 7} and nc == []
+    assert im.client_name("timestd-core-recorder.service") == "hf-timestd"
+    assert im.client_name("wspr-recorder@x.service") == "wspr-recorder"
+
+
+def test_shared_uid_attributes_to_both_names():
+    u = im.uid_names([(1003, "wspr-recorder"), (1003, "psk-recorder"), (5, "hfdl-recorder")])
+    assert u == {1003: "psk-recorder+wspr-recorder", 5: "hfdl-recorder"}
+
+
+def test_stepped_lost_samples_unknown_without_steps_lists():
+    s, _, _ = im.stage_counters(texts(), {}, T0, {}, [{"usb_failed_samples": 1}], None)
+    assert s["usb"]["stepped_lost_samples"] is None
+    s, _, _ = im.stage_counters(texts(), {}, T0, {}, [{"steps": []}], None)
+    assert s["usb"]["stepped_lost_samples"] == 0
