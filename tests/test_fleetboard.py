@@ -1440,6 +1440,7 @@ def test_http_handler_serves_the_board_and_404s_elsewhere(tmp_path, db_path):
         with pytest.raises(urllib.error.HTTPError) as exc:
             urllib.request.urlopen(base + "/etc/passwd", timeout=5)
         assert exc.value.code == 404
+        exc.value.close()                 # the error holds the response's socket
     finally:
         httpd.shutdown()
         httpd.server_close()
