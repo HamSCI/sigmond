@@ -3823,3 +3823,59 @@ def test_pm_raw_falls_back_on_404():
         return inner(req, timeout)
     with pytest.raises(pm_align.PmAlignError):
         pm_align.fetch_sources(rel, vmid=100, urlopen=bad)
+
+
+# ---------------------------------------------------------------------------
+# Point releases (bless-point): the manifest is the base release's, renamed,
+# with point_of naming the base.  A point release moves no host file, so the
+# firstboot it carries -- and its firstboot_sha256 -- are the base's, rendered
+# with the base tag.  KPH1-PM 2026-12-21: pm-align rendered with v3.99.1 and
+# refused v3.99.1, the latest release, on every host.
+
+def _point_manifest(point="v3.53.1", base="v3.53"):
+    return (_manifest().replace("image_version: v3.53", f"image_version: {point}")
+            .replace("appliance_tag: v3.53", f"appliance_tag: {point}\npoint_of: {base}"))
+
+
+def _point_routes(manifest=None, **kw):
+    r = _source_routes(**kw)
+    meta = {"tag_name": "v3.53.1", "draft": False, "prerelease": False,
+            "assets": [{"name": "x.manifest.txt", "browser_download_url": "https://dl/m"}]}
+    r["/releases/latest"] = json.dumps(meta)
+    r["https://dl/m"] = manifest or _point_manifest()
+    return r
+
+
+def test_fetch_release_reads_point_of():
+    rel = pm_align.fetch_release(urlopen=_urlopen(_point_routes()))
+    assert (rel.tag, rel.point_of) == ("v3.53.1", "v3.53")
+
+
+def test_a_release_without_point_of_has_none():
+    assert pm_align.fetch_release(urlopen=_urlopen(_release_routes())).point_of is None
+
+
+def test_fetch_sources_renders_a_point_release_with_its_base_tag():
+    op = _urlopen(_point_routes())
+    src = pm_align.fetch_sources(pm_align.fetch_release(urlopen=op), vmid=100, urlopen=op)
+    assert "echo v3.53\n" in src.firstboot and "v3.53.1" not in src.firstboot
+
+
+def test_fetch_sources_still_refuses_a_tampered_point_firstboot():
+    op = _urlopen(_point_routes(fb=FB + "tampered\n"))
+    with pytest.raises(pm_align.PmAlignError, match="firstboot_sha256"):
+        pm_align.fetch_sources(pm_align.fetch_release(urlopen=op), vmid=100, urlopen=op)
+
+
+@pytest.mark.parametrize("bad", ["latest", "v3", "3.53", "v3.53.1.2"])
+def test_fetch_release_refuses_a_malformed_point_of(bad):
+    routes = _point_routes(manifest=_point_manifest(base=bad))
+    with pytest.raises(pm_align.PmAlignError, match="point_of"):
+        pm_align.fetch_release(urlopen=_urlopen(routes))
+
+
+def test_load_candidate_reads_point_of(tmp_path):
+    p = tmp_path / "point.manifest.txt"
+    p.write_text(_point_manifest())
+    rel = pm_align.load_candidate(str(p), "v3.53.1")
+    assert rel.point_of == "v3.53"

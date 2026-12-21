@@ -174,6 +174,26 @@ class Release:
     candidate: bool = False
     # The repo whose Release this is: RELEASE_SLUG or one of PROXMOX_SLUGS.
     source: str = "HamSCI/sigmond-proxmox"
+    # A point release (bless-point) names its base release.  It moves no host
+    # file: its firstboot and firstboot_sha256 are the base's, rendered with
+    # the base's tag (render_tag).
+    point_of: Optional[str] = None
+
+
+def render_tag(rel: Release) -> str:
+    """The tag firstboot's @@VERSION@@ was rendered with when the release was
+    built: a point release's base tag, else its own."""
+    return rel.point_of or rel.tag
+
+
+def _point_of(pre: dict, name: str) -> Optional[str]:
+    """The manifest's point_of, checked; None when it names none."""
+    val = pre.get("point_of")
+    if val is None:
+        return None
+    if not _RELEASE_TAG.match(val):
+        raise PmAlignError(f"{name}: point_of {val!r} is not a release tag")
+    return val
 
 
 def label(rel: Release) -> str:
@@ -282,7 +302,8 @@ def fetch_release(tag: Optional[str] = None, *, urlopen: Callable = urllib.reque
             raise PmAlignError(f"release {tag_name}: {key} {val!r} is malformed")
     return Release(tag_name, pre["appliance_commit"], pre["wizard_commit"],
                    pre["firstboot_sha256"], text, pre.get("vm6proxy_sha256"),
-                   pre.get("vm4relay_sha256"), source=slug)
+                   pre.get("vm4relay_sha256"), source=slug,
+                   point_of=_point_of(pre, f"release {tag_name}"))
 
 
 def _release_in(slug: str, tag: Optional[str], urlopen: Callable) -> tuple:
@@ -328,7 +349,8 @@ def load_candidate(path: str, tag: str) -> Release:
             raise PmAlignError(f"{name}: {key} {val!r} is malformed")
     return Release(tag, pre["appliance_commit"], pre["wizard_commit"],
                    pre["firstboot_sha256"], text, pre.get("vm6proxy_sha256"),
-                   pre.get("vm4relay_sha256"), candidate=True)
+                   pre.get("vm4relay_sha256"), candidate=True,
+                   point_of=_point_of(pre, name))
 
 
 def _release_from_api(slug: str, tag: Optional[str], urlopen: Callable) -> tuple:
@@ -398,14 +420,15 @@ def render_wizard(text: str, vmid: int) -> str:
 
 
 def fetch_sources(rel: Release, *, vmid: int, urlopen: Callable = urllib.request.urlopen) -> Sources:
-    """firstboot-v3.sh at appliance_commit, rendered with the tag and checked
+    """firstboot-v3.sh at appliance_commit, rendered with the build's tag
+    (render_tag: a point release's base) and checked
     against firstboot_sha256; the wizard and PROXMOX_FILES at wizard_commit.
     A 404 fetching pm-align.py or a pm-storage file means that commit
     predates it and it is simply absent; any other failure, on pm-align.py or any other name,
     raises.  sigmond-vm6proxy comes from appliance_commit the same way: a 404
     leaves it absent, and a manifest that names vm6proxy_sha256 must match."""
     raw_fb = _get_image_file(rel, "firstboot-v3.sh", urlopen).decode("utf-8")
-    firstboot = raw_fb.replace("@@VERSION@@", rel.tag)
+    firstboot = raw_fb.replace("@@VERSION@@", render_tag(rel))
     got = hashlib.sha256(firstboot.encode("utf-8")).hexdigest()
     if got != rel.firstboot_sha256:
         raise PmAlignError(f"firstboot-v3.sh at {rel.appliance_commit[:8]} hashes {got[:12]}…, "
