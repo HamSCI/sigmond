@@ -1018,14 +1018,25 @@ def sample_once(now: float, paths: dict, sources, write: bool = True) -> list:
             [c["client"] for c in clients if integrity_machine.is_active(c)])
         stages, not_counted = integrity_machine.for_role(mrole, counters, not_counted)
         freq = getattr(sources, "cpu_freq", lambda: None)()
-        fenced = set()
-        try:
-            got = getattr(sources, "radiod_cpus", lambda rids: {})([r[0] for r in radiods])
-            fenced = {c for cs in (got or {}).values() for c in cs}
-        except Exception as exc:                                 # noqa: BLE001
-            errors.append(f"radiod-cpus: {exc.__class__.__name__}: {exc}")
+        # One systemd read per radiod (10 s timeout each), under the run
+        # deadline like every other read.  A fence left unread means the busy
+        # list cannot be split, so no busy figure feeds cpu_at_cap.
+        fenced, fence_known = set(), True
+        reader = getattr(sources, "radiod_cpus", lambda rids: {})
+        for rid in [r[0] for r in radiods]:
+            if t0 + RUN_DEADLINE_S - time.monotonic() < 12.0:
+                errors.append("radiod-cpus: run deadline")
+                fence_known = False
+                break
+            try:
+                got = reader([rid])
+                fenced |= {c for cs in (got or {}).values() for c in cs}
+            except Exception as exc:                             # noqa: BLE001
+                errors.append(f"radiod-cpus: {exc.__class__.__name__}: {exc}")
+                fence_known = False
         evidence, vstate = integrity_machine.cause_evidence(
-            texts, state.get("_machine"), now, load.get("cpu_core_busy_pct"), freq,
+            texts, state.get("_machine"), now,
+            load.get("cpu_core_busy_pct") if fence_known else None, freq,
             radiod_cpus=fenced)
         mstate["vm"] = vstate["vm"]
         state["_machine"] = mstate

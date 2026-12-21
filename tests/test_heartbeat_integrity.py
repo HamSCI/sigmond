@@ -715,3 +715,8 @@ def test_by_stage_never_sums_different_units():
     one = assembled(machine_raw(events=[ev(1)]))["data"]["by_stage"]["receive_queue"]
     assert one["amount"] == 5 and one["unit"] == "packets"
     assert one["amounts"] == {"packets": 5}
+
+
+def test_an_event_without_a_unit_never_keys_none():
+    d = assembled(machine_raw(events=[ev(1, unit=None)]))["data"]["by_stage"]["receive_queue"]
+    assert d["amounts"] == {"unknown": 5} and "None" not in d["amounts"]

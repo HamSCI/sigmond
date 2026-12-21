@@ -166,7 +166,7 @@ def _amounts(events: list) -> dict:
     out = {}
     for e in events:
         if _num(e.get("amount")):
-            unit = e.get("unit") or "packets"
+            unit = e.get("unit") or "unknown"     # as the heartbeat: never a guess
             out[unit] = out.get(unit, 0) + e["amount"]
     return out
 

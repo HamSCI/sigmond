@@ -37,8 +37,9 @@ what has run on real hardware.  A release that no station has yet installed says
   it by sha, which GitHub serves from madpsy's URL.
 - **`smd align --verify` checks loss.**  It now fails when the machine lost data since the
   alignment and nobody noted the event, and when the machine keeps no integrity record at all.
-  It also fails when some minute since the alignment went uncounted: the sampler wrote no row
-  for it, or a stage the machine plays could not count.  An event that began before the
+  It also fails when some minute went uncounted: the sampler wrote no row for it, or a stage
+  the machine plays could not count.  It judges those minutes from the first counted minute
+  after the alignment, and no further back than 24 hours.  An event that began before the
   alignment and ran past it counts.  `--loss report` prints the line and leaves the exit
   alone, for a fleet roll.  Note an event with `smd doctor loss --note`.
 - **Every machine now counts its own loss, client-only machines included.**  The integrity
@@ -61,10 +62,13 @@ what has run on real hardware.  A release that no station has yet installed says
   that could not count turns the block INDETERMINATE.  The block judges only the stages the
   machine's role plays.  A machine whose role reads "none" shows n/a, unless the hour holds an
   event; then the block judges it.
-- **Expect one INDETERMINATE minute after a reboot or a long outage.**  The counters count
+- **Expect one uncounted minute after a reboot or a long outage.**  The counters count
   change from one minute to the next.  After a reboot, or a gap over 10 minutes, the first
-  minute has nothing to compare against, so its stages read "not counted" until the next
-  minute.
+  minute has nothing to compare against, so its stages read "not counted".  The heartbeat
+  reads INDETERMINATE for that minute.  `smd doctor` exits 1 until its 24-hour window has
+  passed the uncounted minute, and a note cannot clear it.  `smd align --verify` judges
+  coverage from the first counted minute after the alignment, at most 24 hours back: a reboot
+  at the align costs nothing, and one later fails the verify for the next 24 hours.
 - **`smd doctor loss` shows the machine's loss.**  It lists the last 24 hours by stage, with
   amounts, causes and notes; `--hours N` or `--since 2026-12-19T21:30Z` picks another window.
   It exits 1 on an event without a note, on a minute the sampler did not count, and on a

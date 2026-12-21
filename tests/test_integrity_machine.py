@@ -317,8 +317,50 @@ def test_the_sampler_passes_core_busy_and_radiod_cpus(tmp_path, monkeypatch):
     monkeypatch.setattr(im, "cause_evidence", spy)
     fake = Sources(radiods=[("b4", "b4-status.local")])
     fake.radiod_cpus = lambda rids: {"b4": [0, 1]}
+    ticks = {"n": 0}
+
+    def stat():
+        ticks["n"] += 1
+        n = ticks["n"]
+        # cpu0, cpu1 radiod's (busy); cpu2 a worker at half load
+        return {"stat": "cpu  0 0 0 0 0 0 0 0\n"
+                        f"cpu0 {100 * n} 0 0 0 0 0 0 0\n"
+                        f"cpu1 {100 * n} 0 0 0 0 0 0 0\n"
+                        f"cpu2 {50 * n} 0 0 {50 * n} 0 0 0 0\n"}
+
+    fake.load_texts = stat
     src.sample_once(T0, {"integrity_dir": str(tmp_path)}, fake)
     assert seen["radiod_cpus"] == {0, 1}
+    src.sample_once(T0 + 60, {"integrity_dir": str(tmp_path)}, fake)
+    assert seen["core_busy"] == [100.0, 100.0, 50.0]
+    assert seen["radiod_cpus"] == {0, 1}
+
+
+def test_the_radiod_cpu_reads_stop_at_the_run_deadline(tmp_path, monkeypatch):
+    """The per-minute systemd reads keep the run inside its deadline; with
+    the fence unknown, no busy figure can name cpu_at_cap."""
+    seen, calls = {}, []
+    clock = {"t": 1000.0}
+    monkeypatch.setattr(src.time, "monotonic", lambda: clock["t"])
+    real = im.cause_evidence
+
+    def spy(texts, prev, now, core_busy, cpu_freq, radiod_cpus=()):
+        seen.update(core_busy=core_busy)
+        return real(texts, prev, now, core_busy, cpu_freq, radiod_cpus)
+
+    monkeypatch.setattr(im, "cause_evidence", spy)
+    fake = Sources(radiods=[("b4", "b4-status.local"), ("b5", "b5-status.local")])
+
+    def slow(rids):
+        calls.append(list(rids))
+        clock["t"] += 30.0
+        return {r: [0] for r in rids}
+
+    fake.radiod_cpus = slow
+    lines = src.sample_once(T0, {"integrity_dir": str(tmp_path)}, fake)
+    assert calls == [["b4"]]
+    assert seen["core_busy"] is None
+    assert "radiod-cpus: run deadline" in next(l for l in lines if l["kind"] == "sampler")["error"]
 
 
 def test_machine_row_carries_stages_and_evidence(tmp_path):

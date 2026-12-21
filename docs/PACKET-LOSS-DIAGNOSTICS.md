@@ -406,10 +406,11 @@ receiver's causes.  Both sides compare addresses in one spelling: lower case,
 no port, no trailing `.local`.  The station itself never reports this cause.
 
 The hourly demand record comes from each client's `inventory --json`.  The
-sampler has 35 s per run.  When it runs out of time partway through the
-clients, it keeps each skipped client's last record, leaves the hourly pass
-due so the next minute finishes it, and starts at a different client each
-pass.
+sampler has 35 s per run, so one round of reads may span several minutes.
+The sampler remembers which clients and radiods it has read this round, and
+each later minute reads only the rest.  It writes the demand and supply rows
+once, when the round completes.  A round still unfinished after an hour
+starts over.  Until a client's fresh read arrives, it keeps its last record.
 
 ### Check a release with `smd align --verify`
 
@@ -421,13 +422,18 @@ the default `--loss fail` it exits 1 when:
 - a counted event has no note;
 - the newest sampler row lies older than the heartbeat's three-minute limit
   (180 s), or no row exists, or the integrity directory does not exist;
-- some minute since the alignment has no machine row, or a stage the machine
-  plays read "not counted" in it (the same rule as `smd doctor loss`);
+- some minute has no machine row, or a stage the machine plays read "not
+  counted" in it (the same rule as `smd doctor loss`).  It judges minutes from
+  the first counted minute after the alignment, and no further back than
+  doctor's 24-hour window.  A blind first minute (a reboot at the align, or a
+  new sampler with nothing to compare against) therefore costs nothing, and an
+  old one ages out.  When no minute since the alignment has counted yet, the
+  loss line reads INDETERMINATE;
 - the events or the sampler's state cannot be read.
 
 It reads only today's rows for the freshness check (and yesterday's within
-an hour of midnight UTC), and only the days since the alignment for the
-minute count.
+an hour of midnight UTC), and only the days inside its window for the minute
+count.
 
 `--loss report` prints the `loss:` line and does not fail on it.  Gaps and
 uploads still decide the exit.

@@ -518,7 +518,8 @@ def _map_integrity(raw) -> dict:
         s_["events"] += 1
         amount = e.get("amount")
         if isinstance(amount, (int, float)) and not isinstance(amount, bool):
-            unit = str(e.get("unit"))
+            unit = e.get("unit") if isinstance(e.get("unit"), str) and e.get("unit") \
+                else "unknown"
             s_["amounts"][unit] = s_["amounts"].get(unit, 0) + amount
         cause = e.get("cause")
         if cause and cause not in s_["causes"]:
