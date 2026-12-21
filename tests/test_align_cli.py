@@ -3757,8 +3757,35 @@ class AlignVerifyTests(unittest.TestCase):
                                  gaps_na="no hf-timestd here")
         self.assertEqual(rc, 1)
 
-    def test_missing_integrity_dir_reads_none_and_never_crashes(self):
+    def test_missing_integrity_dir_is_indeterminate_and_fails(self):
         rc, out = self._loss_run([], integrity_dir="/nonexistent/x/integrity")
+        self.assertEqual(rc, 1)
+        self.assertIn("  loss:    no integrity record on this machine", out)
+
+    def test_missing_integrity_dir_under_report_exits_0(self):
+        rc, out = self._loss_run([], integrity_dir="/nonexistent/x/integrity", loss="report")
+        self.assertEqual(rc, 0)
+        self.assertIn("  loss:    no integrity record on this machine", out)
+
+    def test_reader_failure_is_indeterminate_and_fails(self):
+        with mock.patch("sigmond.integrity_events.read_events", side_effect=OSError("boom")):
+            rc, out = self._loss_run([])
+        self.assertEqual(rc, 1)
+        self.assertIn("  loss:    INDETERMINATE — boom", out)
+
+    def test_reader_failure_under_report_prints_and_exits_0(self):
+        with mock.patch("sigmond.integrity_events.read_events", side_effect=OSError("boom")):
+            rc, out = self._loss_run([], loss="report")
+        self.assertEqual(rc, 0)
+        self.assertIn("  loss:    INDETERMINATE — boom", out)
+
+    def test_open_event_whose_end_predates_the_alignment_is_stale_and_dropped(self):
+        # A live sampler advances an open event's end each minute; one that
+        # ended before the alignment is not loss since it.
+        with tempfile.TemporaryDirectory() as idir:
+            Path(idir, "state.json").write_text(json.dumps({"_open_events": [
+                self._ev("B2-8", "2026-09-24T10:00:00Z", "2026-09-24T10:30:00Z")]}))
+            rc, out = self._loss_run([], integrity_dir=idir)
         self.assertEqual(rc, 0)
         self.assertIn("  loss:    none since the alignment", out)
 

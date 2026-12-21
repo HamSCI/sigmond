@@ -8946,7 +8946,10 @@ def _align_verify(args) -> int:
     run cleanly since its last alignment?  Two verdicts, each from the
     heartbeat's own reader and mapper, so the answer means what the fleet
     board means: gaps (`_read_gap_tsv` -> `_map_gaps`) and uploads
-    (`_read_backlog` -> `_map_uploads`).
+    (`_read_backlog` -> `_map_uploads`); a third input is loss: integrity
+    events since the alignment (`_align_verify_loss`).  With `--loss fail`
+    (default) an event nobody noted, an unreadable record (INDETERMINATE) or
+    a missing integrity dir makes the exit 1; `--loss report` only prints.
 
     Exit 0 when both are VALID and the gap row was written at least an
     hour after the alignment (the row covers the trailing hour) (the live record's `at`, else the record's own `at`); 1
@@ -9005,13 +9008,22 @@ def _align_verify(args) -> int:
     if row_utc and not newer:
         print('  gap sampler has not run since the alignment — '
               're-run --verify after the next hour')
-    loss_total, loss_unnoted = _align_verify_loss(at)
-    if loss_total:
+    loss_total, loss_unnoted, loss_state = _align_verify_loss(at)
+    if loss_state == 'no-record':
+        print('  loss:    no integrity record on this machine')
+    elif loss_state:
+        print(f'  loss:    INDETERMINATE — {loss_state}')
+    elif loss_total:
         print(f'  loss:    {loss_total} events since the alignment, '
               f'{loss_unnoted} without a note')
+        if loss_unnoted:
+            print('           note each with: smd doctor loss --note')
     else:
         print('  loss:    none since the alignment')
-    loss_ok = not (loss_unnoted and getattr(args, 'loss', 'fail') == 'fail')
+    # Under --loss fail, un-noted loss and an unreadable or absent record
+    # (the sampler writes every minute from v3.100) both stop the exit.
+    loss_ok = not ((loss_unnoted or loss_state)
+                   and getattr(args, 'loss', 'fail') == 'fail')
     if gaps_na:
         return 0 if uploads['verdict'] == 'VALID' and loss_ok else 1
     ok = (gaps['verdict'] == 'VALID' and uploads['verdict'] == 'VALID' and newer
@@ -9020,21 +9032,27 @@ def _align_verify(args) -> int:
 
 
 def _align_verify_loss(at) -> tuple:
-    """(events, events without a note) since the alignment `at`.  An event
-    counts when it starts at or after `at`, or is still open (loss continuing
-    past the alignment).  A missing or unreadable integrity dir counts 0."""
+    """(events, events without a note, state) since the alignment `at`.
+
+    state is '' when read, 'no-record' when the integrity dir is missing
+    (the monitor is not running), else the exception text (INDETERMINATE).
+    An event counts when it starts at or after `at`, or is still open with
+    an `end` not before `at` (a live sampler advances it each minute; a
+    stale one ended before the alignment)."""
     import time
     from sigmond import integrity_events
+    if not os.path.isdir(_INTEGRITY_DIR):
+        return 0, 0, 'no-record'
     try:
         events = integrity_events.read_events(_INTEGRITY_DIR, at.timestamp(), time.time())
-    except Exception:
-        return 0, 0
-    since = []
-    for e in events:
-        t0 = integrity_events.integrity._utc_epoch(e.get('t'))
-        if e.get('open') or (t0 is not None and t0 >= at.timestamp()):
-            since.append(e)
-    return len(since), sum(1 for e in since if not e.get('notes'))
+        since = []
+        for e in events:
+            t0 = integrity_events.integrity._utc_epoch(e.get('t'))
+            if e.get('open') or (t0 is not None and t0 >= at.timestamp()):
+                since.append(e)
+    except Exception as exc:
+        return 0, 0, str(exc) or exc.__class__.__name__
+    return len(since), sum(1 for e in since if not e.get('notes')), ''
 
 
 _ALIGN_BYTE_UNITS = {'': 1, 'K': 1024, 'M': 1024 ** 2, 'G': 1024 ** 3}

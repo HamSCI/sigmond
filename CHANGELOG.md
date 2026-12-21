@@ -35,6 +35,10 @@ what has run on real hardware.  A release that no station has yet installed says
   MSK144) gain no new behaviour.  The next align repoints each checkout to madpsy and rebuilds.
   madpsy holds 668cfd2 on no branch, so when an older release list names it, the build fetches
   it by sha, which GitHub serves from madpsy's URL.
+- **`smd align --verify` checks loss.**  It now fails when the machine lost data since the
+  alignment and nobody noted the event, and when the machine keeps no integrity record at all.
+  `--loss report` prints the line and leaves the exit alone, for a fleet roll.  Note an event
+  with `smd doctor loss --note`.
 
 ---
 
