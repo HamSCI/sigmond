@@ -36421,6 +36421,12 @@ def _build_parser() -> argparse.ArgumentParser:
                    dest='allow_shared_radiod_cores',
                    help='let two radiod instances share one CPU core '
                         'instead of refusing')
+    # Parallel by default (Rob, 2026-12-21): one systemctl call for the
+    # clients and one for radiod, which stays last on stop and first on
+    # start (_systemctl_batch).  A serial stop on AI6VN-1 took minutes.
+    p.add_argument('--serial', dest='batch', action='store_false', default=True,
+                   help='act on one unit at a time and wait for each '
+                        '(default: all clients together, radiod first)')
 
     # stop
     p = sub.add_parser('stop', help='stop managed services')
@@ -36428,6 +36434,12 @@ def _build_parser() -> argparse.ArgumentParser:
                    help='component names, or "all" (default: all enabled)')
     p.add_argument('--components', metavar='C1,C2',
                    help='deprecated; same as positional names')
+    # Parallel by default (Rob, 2026-12-21): one systemctl call for the
+    # clients and one for radiod, which stays last on stop and first on
+    # start (_systemctl_batch).  A serial stop on AI6VN-1 took minutes.
+    p.add_argument('--serial', dest='batch', action='store_false', default=True,
+                   help='act on one unit at a time and wait for each '
+                        '(default: all clients together, radiod last)')
 
     # status
     p = sub.add_parser('status', help='show service health')

@@ -10,6 +10,18 @@ what has run on real hardware.  A release that no station has yet installed says
 
 ---
 
+## sigmond v3.100 (draft)
+
+### What moves, and why
+
+- **`smd stop` and `smd start` act on all services at once.**  They used to stop or start one
+  service at a time and wait for each, and on AI6VN-1 a stop took minutes because a few
+  services take 15 to 40 seconds to exit.  Now one systemctl call covers all the clients, so a
+  stop takes about as long as the slowest service.  radiod still stops last and starts first.
+  `--serial` gives the old one-at-a-time behaviour.
+
+---
+
 ## sigmond v3.99.1 — blessed 2026-12-20
 
 ### What moves, and why
