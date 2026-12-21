@@ -26,7 +26,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Optional
 
-from . import integrity, integrity_machine
+from . import integrity, integrity_events, integrity_machine
 
 INTEGRITY_DIR = "/var/lib/sigmond/integrity"
 RAW_BUFFER = "/var/lib/timestd/raw_buffer"
@@ -645,7 +645,8 @@ def _prune(directory: Path, now: float) -> None:
     cutoff = (datetime.fromtimestamp(now, tz=timezone.utc)
               - timedelta(days=KEEP_DAYS)).strftime("%Y%m%d")
     for path in directory.glob("*.jsonl"):
-        if re.fullmatch(r"\d{8}", path.stem) and path.stem < cutoff:
+        m = re.fullmatch(r"(?:events-)?(\d{8})", path.stem)       # never events-notes
+        if m and m.group(1) < cutoff:
             path.unlink(missing_ok=True)
 
 
@@ -796,9 +797,23 @@ def sample_once(now: float, paths: dict, sources, write: bool = True) -> list:
         state["_machine"] = mstate
     except Exception as exc:                                     # noqa: BLE001
         errors.append(f"machine: {exc.__class__.__name__}: {exc}")
-    out.append(integrity_machine.machine_row(
+    mrow = integrity_machine.machine_row(
         now, mrole, radiods, clients, stages, not_counted, name=station,
-        cause_evidence=evidence))
+        cause_evidence=evidence)
+    out.append(mrow)
+    closed = []
+    try:
+        radiod_rows = [r for r in out if r.get("kind") == "radiod"]
+        today = datetime.fromtimestamp(now, tz=timezone.utc)
+        demand = integrity_events.newest_demand(
+            directory, (today.strftime("%Y%m%d"),
+                        (today - timedelta(days=1)).strftime("%Y%m%d")))
+        new = integrity_events.minute_events(mrow, radiod_rows, clients, 1, demand=demand)
+        opened = state.get("_open_events")
+        state["_open_events"], closed = integrity_events.merge(
+            opened if isinstance(opened, list) else [], new, now)
+    except Exception as exc:                                     # noqa: BLE001
+        errors.append(f"events: {exc.__class__.__name__}: {exc}")
     sampler = {"kind": "sampler", "utc": integrity._utc_text(now),
                "radiods": len(radiods),
                "cpu_s": round(time.process_time() - cpu0, 4),
@@ -812,6 +827,7 @@ def sample_once(now: float, paths: dict, sources, write: bool = True) -> list:
         with open(directory / f"{day}.jsonl", "a", encoding="utf-8") as fh:
             for line in out:
                 fh.write(json.dumps(line, separators=(",", ":")) + "\n")
+        integrity_events.append_closed(directory, closed)
         state["_last_run"] = now
         state["_sidecar_mtime"] = sidecar_mtime
         _save_state(state_path, state)
