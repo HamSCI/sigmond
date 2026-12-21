@@ -1687,3 +1687,55 @@ def test_align_cutover_leaves_an_installed_chirp_recorder_alone(chirp_root, cuto
                                     install=lambda r: ran.append(r) or 0)
     assert ran == []
     assert step.outcome == "ran", step.detail
+
+
+# AC0G-ND, v3.100 canary 2026-12-21: a single-receiver station that never declared
+# [[receiver]] still ran codar-sounder from the shared config, and convert refused
+# ("run `smd admin instance split codar-sounder` first").  The step now runs that
+# split itself, with the station's own id standing in for the receiver.
+def _codar_unsplit(root):
+    d = root / "etc/codar-sounder"
+    d.mkdir(parents=True, exist_ok=True)
+    (d / "codar-sounder-config.toml").write_text(
+        '[[radiod]]\nstatus = "b4-status.local"\n')
+    _topo_enable(root, "codar-sounder")
+
+
+def test_align_cutover_splits_an_unsplit_station_first(chirp_root, cutover_run):
+    smd = _load_smd()
+    _codar_unsplit(chirp_root)
+    _chirp_installed(chirp_root)
+    asked = []
+
+    def split():
+        asked.append(1)
+        (chirp_root / "etc/codar-sounder/codar-sounder-config.toml").unlink()
+        _codar_b4(chirp_root)
+        return 0
+    step = smd._align_chirp_cutover(root=chirp_root, run=cutover_run, local=(),
+                                    split=split)
+    assert asked == [1]
+    assert step.outcome == "ran", step.detail
+
+
+def test_align_cutover_keeps_codar_when_the_split_fails(chirp_root, cutover_run):
+    smd = _load_smd()
+    _codar_unsplit(chirp_root)
+    _chirp_installed(chirp_root)
+    step = smd._align_chirp_cutover(root=chirp_root, run=cutover_run, local=(),
+                                    split=lambda: 1)
+    assert step.outcome == "retire failed"
+    assert "split" in step.detail
+    assert not any(c[:2] == ["systemctl", "disable"] for c in cutover_run.calls)
+    assert (chirp_root / "etc/codar-sounder/codar-sounder-config.toml").exists()
+
+
+def test_align_cutover_never_splits_a_split_station(chirp_root, cutover_run):
+    smd = _load_smd()
+    _codar_b4(chirp_root)
+    _chirp_installed(chirp_root)
+    asked = []
+    step = smd._align_chirp_cutover(root=chirp_root, run=cutover_run, local=(),
+                                    split=lambda: asked.append(1) or 0)
+    assert asked == []
+    assert step.outcome == "ran", step.detail

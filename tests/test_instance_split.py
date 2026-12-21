@@ -343,3 +343,83 @@ def test_the_verb_refuses_max_centres_for_hfdl(tmp_path):
     args = types.SimpleNamespace(client='hfdl-recorder', apply=False,
                                  max_centres=2, force=False)
     assert smd.cmd_instance_split(args, run=FakeSystem(tmp_path)) == 2
+
+
+# ---------- a station that never declared its one receiver ----------
+# AC0G-ND, v3.100 canary 2026-12-21: a single-receiver station had no
+# [[receiver]] in its site profile, and its codar-sounder still ran from the
+# shared config.  Both the split and chirp convert refused, so the v3.100
+# cutover could not move it.  --as-station lets the station's own reporter id
+# stand in for the receiver it never declared; the site profile stays as it is.
+
+def test_the_station_stands_in_for_an_undeclared_single_receiver():
+    assert S.station_receivers([], 'AC0G/ND', [A]) == [
+        Receiver('AC0G/ND', radiod=A)]
+
+
+def test_declared_receivers_leave_no_stand_in():
+    assert S.station_receivers(B2, 'AC0G/B2', [A, B]) == []
+
+
+def test_no_stand_in_for_two_radiods_or_no_usable_id():
+    assert S.station_receivers([], 'AC0G/ND', [A, B]) == []
+    assert S.station_receivers([], 'AC0G/ND', []) == []
+    assert S.station_receivers([], '', [A]) == []
+    assert S.station_receivers([], 'AC0G/ND/extra/bits//', [A]) == []
+
+
+def _as_station_args(tmp_path, *, apply, as_station, receivers=()):
+    return types.SimpleNamespace(
+        client='codar-sounder', apply=apply, max_centres=None, force=False,
+        as_station=as_station, profile_path=_profile(tmp_path, list(receivers)),
+        coord=_coord('AC0G/ND'))
+
+
+def test_the_verb_as_station_splits_an_undeclared_single_receiver(tmp_path,
+                                                                  capsys):
+    smd = _load_smd()
+    _shared(tmp_path, 'codar-sounder', [A])
+    sysm = FakeSystem(tmp_path, units=_legacy('codar-sounder', [A]))
+    args = _as_station_args(tmp_path, apply=True, as_station=True)
+    before = args.profile_path.read_text()
+    assert smd.cmd_instance_split(args, run=sysm, etc_root=tmp_path,
+                                  manifest=lambda: 0) == 0
+    assert sysm.units['codar-sounder@AC0G-ND.service'] == [True, True]
+    assert sysm.units[f'codar-sounder@{A}.service'] == [False, False]
+    assert not (tmp_path / 'codar-sounder' / 'codar-sounder-config.toml').exists()
+    assert args.profile_path.read_text() == before, "site profile untouched"
+    assert 'stands in' in capsys.readouterr().out
+
+
+def test_without_as_station_an_undeclared_station_still_refuses(tmp_path):
+    smd = _load_smd()
+    _shared(tmp_path, 'codar-sounder', [A])
+    sysm = FakeSystem(tmp_path, units=_legacy('codar-sounder', [A]))
+    args = _as_station_args(tmp_path, apply=True, as_station=False)
+    assert smd.cmd_instance_split(args, run=sysm, etc_root=tmp_path,
+                                  manifest=lambda: 0) == 1
+    assert sysm.ops() == []
+
+
+def test_as_station_refuses_an_undeclared_station_with_two_radiods(tmp_path):
+    smd = _load_smd()
+    _shared(tmp_path, 'codar-sounder', [A, B])
+    sysm = FakeSystem(tmp_path, units=_legacy('codar-sounder', [A, B]))
+    args = _as_station_args(tmp_path, apply=True, as_station=True)
+    assert smd.cmd_instance_split(args, run=sysm, etc_root=tmp_path,
+                                  manifest=lambda: 0) == 1
+    assert sysm.ops() == []
+    assert (tmp_path / 'codar-sounder' / 'codar-sounder-config.toml').exists()
+
+
+def test_as_station_leaves_declared_receivers_in_charge(tmp_path):
+    """A station that declares its receivers splits as it always did: the
+    stand-in never adds force, so a radiod no receiver names still refuses."""
+    smd = _load_smd()
+    _shared(tmp_path, 'codar-sounder', [A, B])
+    sysm = FakeSystem(tmp_path, units=_legacy('codar-sounder', [A, B]))
+    args = _as_station_args(tmp_path, apply=True, as_station=True,
+                            receivers=[Receiver('AC0G/B1A', radiod=A)])
+    assert smd.cmd_instance_split(args, run=sysm, etc_root=tmp_path,
+                                  manifest=lambda: 0) == 1
+    assert sysm.ops() == []

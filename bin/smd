@@ -2209,7 +2209,7 @@ def _align_routing():
 
 
 def _align_chirp_cutover(*, no_restart: bool = False, root=None, run=None,
-                         pin=None, local=None, install=None):
+                         pin=None, local=None, install=None, split=None):
     """`smd align --apply`'s v3.100 chirp cutover, after routing: every
     codar-sounder receiver gains chirp-recorder (convert, or adoption of one
     that already runs) and codar-sounder retires for it, with no verdict
@@ -2220,7 +2220,12 @@ def _align_chirp_cutover(*, no_restart: bool = False, root=None, run=None,
     A chirp-recorder checkout that was never installed (images since v3.95
     clone every catalog repo but install only what topology enables;
     AC0G-ND, 2026-12-21) gets its install.sh run first, in this process.
-    ``root``, ``run``, ``pin``, ``local`` and ``install`` are for tests."""
+    A station whose codar-sounder still runs from the shared config gets
+    `smd admin instance split codar-sounder --as-station --apply` first, so a
+    single-receiver station that never declared [[receiver]] (AC0G-ND) moves
+    too; declared receivers split as the operator declared them.
+    ``root``, ``run``, ``pin``, ``local``, ``install`` and ``split`` are for
+    tests."""
     from sigmond import align_apply
     from sigmond import chirp_migrate as _cm
     name = 'chirp cutover'
@@ -2252,11 +2257,33 @@ def _align_chirp_cutover(*, no_restart: bool = False, root=None, run=None,
             return align_apply.Step(name, 'retire failed',
                                     f'{_cm.CHIRP} install.sh exited {rc}; '
                                     f'codar-sounder keeps running')
+    etc = (Path(root) if root else Path('/')) / 'etc'
+    shared = _cm.shared_config(_cm.CODAR, etc)
+    if shared.exists() and _cm.config_radiods(shared):
+        if split is None and root is None:
+            split = _align_codar_split
+        if split is not None:
+            print(f'    {_cm.CODAR}: still runs from {shared.name} — splitting '
+                  f'it into one instance per receiver first')
+            rc = split()
+            if rc:
+                return align_apply.Step(name, 'retire failed',
+                                        f'the {_cm.CODAR} split exited {rc} '
+                                        f'(see above); codar-sounder keeps '
+                                        f'running')
     outcome, detail = _cm.cutover(Path(root) if root else Path('/'),
                                   run=run or _cm.default_run,
                                   say=lambda m: print(f'    {m}'), pin=pin)
     return align_apply.Step(name, 'retire failed' if outcome == 'failed' else outcome,
                             detail)
+
+
+def _align_codar_split() -> int:
+    """The cutover's split: `smd admin instance split codar-sounder
+    --as-station --apply`, in this process."""
+    return cmd_instance_split(argparse.Namespace(
+        client='codar-sounder', apply=True, dry_run=False, max_centres=None,
+        force=False, as_station=True))
 
 
 def _git_remote_url(repo: Path) -> str:
@@ -7163,6 +7190,9 @@ _PRELOAD_MODULES = {
                'sigmond.environment', 'sigmond.paths', 'sigmond.safe_write',
                'sigmond.station_role'),
     'align': ('sigmond.chirp_migrate', 'sigmond.cpu',  # the v3.100 chirp cutover and its pin
+              # the cutover's codar-sounder split (_align_codar_split)
+              'sigmond.instance_split', 'sigmond.commands',
+              'sigmond.commands.client_config',
               'sigmond.unit_load', 'sigmond.radiod_confs', 'sigmond.align', 'sigmond.sysctl_rmem',
               'sigmond.compaction_tuning', 'sigmond.service_events',
               # coordination.write_host_identity's grid check
@@ -33734,11 +33764,21 @@ def cmd_instance_split(args, *, run=None, manifest=None, etc_root=None) -> int:
     except Exception:                                      # noqa: BLE001
         coord, station = None, ''
     run = run or _sp_split.default_run
+    etc = Path(etc_root) if etc_root else Path('/etc')
+    stand_in = []
+    if getattr(args, 'as_station', False):
+        shared = _sp_split.shared_config(client, etc)
+        stand_in = _sp_split.station_receivers(
+            receivers, station,
+            _sp_split.config_radiods(shared) if shared.exists() else [])
+    # A stand-in is the station's own id on its one radiod, so the "one
+    # receiver carrying the station's id" refusal must not stop it.  It adds
+    # no force otherwise: the one radiod is covered, so nothing is dropped.
     plan = _sp_split.build_plan(
-        client, receivers, station_id=station,
-        etc_root=Path(etc_root) if etc_root else Path('/etc'),
+        client, receivers or stand_in, station_id=station,
+        etc_root=etc,
         known_instances=_sp_split.known_instances(client, run),
-        force=bool(getattr(args, 'force', False)))
+        force=bool(getattr(args, 'force', False)) or bool(stand_in))
     init_base = [f'/usr/local/bin/{client}', 'config', 'init']
     try:
         from sigmond.commands.client_config import (_find_deploy_toml,
@@ -33754,6 +33794,10 @@ def cmd_instance_split(args, *, run=None, manifest=None, etc_root=None) -> int:
 
     _heading(f'instance split {client}' + ('' if apply_ else ' (dry run)'))
     _info(f'station: {station or "(no id)"}')
+    if stand_in:
+        _info(f'site-profile.toml declares no [[receiver]]; {stand_in[0].reporter_id} '
+              f'stands in for the one receiver on {stand_in[0].radiod} '
+              f'(the site profile is left as it is)')
     for t in plan.targets:
         print(f'  {t.reporter_id:<14} {t.key:<14} {t.radiod:<30} '
               f'{t.config}  {t.unit}' + (f' + {t.timer}' if t.timer else '')
@@ -36506,6 +36550,11 @@ def _build_parser() -> argparse.ArgumentParser:
                            help='split a station whose one receiver carries '
                                 'its own id, or drop a radiod no receiver '
                                 'names')
+    p_i_split.add_argument('--as-station', action='store_true',
+                           help='a station with no [[receiver]] and one '
+                                'radiod: its own reporter id stands in for '
+                                'the receiver (smd align uses this for the '
+                                'v3.100 chirp cutover)')
 
     p_i_canonical = instance_sub.add_parser(
         'canonical',

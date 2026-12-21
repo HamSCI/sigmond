@@ -630,7 +630,12 @@ Two keys change that, both set for codar-sounder (v3.100):
 ### The codar-sounder cutover (v3.100)
 
 After routing, `smd align --apply` runs `chirp_migrate.cutover` in process
-(`_align_chirp_cutover`).  For each codar-sounder receiver on the station it
+(`_align_chirp_cutover`).  A station whose codar-sounder still runs from the
+shared `codar-sounder-config.toml` first gets `smd admin instance split
+codar-sounder --as-station --apply`: with no `[[receiver]]` in the site
+profile and one radiod in that config, the station's own reporter id stands
+in for the receiver (AC0G-ND, 2026-12-21), and the site profile stays as it
+is.  For each codar-sounder receiver on the station it
 runs `smd admin chirp convert` (or adopts a chirp-recorder that already runs
 from its own config), then `smd admin chirp retire` with the verdict gate
 lifted.  The state file records the reason (`cutover`).  A receiver it cannot

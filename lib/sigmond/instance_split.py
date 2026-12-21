@@ -148,6 +148,26 @@ def _aside_path(shared: Path, today: str) -> Path:
     return p
 
 
+def station_receivers(receivers: list, station_id: str, radiods: list) -> list:
+    """The receiver a station never declared, or ``[]``.
+
+    A single-receiver station may have no [[receiver]] in its site profile
+    at all (AC0G-ND until v3.100).  When ``receivers`` is empty, the shared
+    config names exactly one radiod and ``station_id`` is a usable reporter
+    id, the station's own id stands in for that one receiver.  Anything else
+    returns ``[]``: declared receivers stay in charge, and two radiods need
+    an operator to say which receiver is which.  Writes nothing."""
+    from .receivers import Receiver
+    if receivers or len(radiods) != 1 or not (station_id or "").strip():
+        return []
+    try:
+        instance_key(station_id)
+        display = display_reporter_id(parse_user_reporter_id(station_id))
+    except (InvalidReporterId, ValueError):
+        return []
+    return [Receiver(display, radiod=radiods[0])]
+
+
 def build_plan(client: str, receivers: list, *, station_id: str = "",
                etc_root: Path = Path("/etc"), known_instances=(),
                force: bool = False, today: Optional[str] = None) -> Plan:

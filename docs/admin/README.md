@@ -435,7 +435,12 @@ codar-sounder and hfdl-recorder run one instance per receiver.
 `smd admin instance split codar-sounder` (or `hfdl-recorder`) converts an
 older station, where each client ran one instance per radiod, to that shape.
 It runs dry by default, writes every new configuration before it stops
-anything, and never touches radiod.
+anything, and never touches radiod.  It splits by the site profile's
+`[[receiver]]` list.  A single-receiver station that never declared one takes
+`--as-station`: the station's own reporter id then stands in for the
+receiver on its one radiod, and the site profile stays as it is.  From v3.100
+`smd align --apply` runs that form itself before it moves codar-sounder to
+chirp-recorder.
 [MULTI-INSTANCE-ARCHITECTURE.md](../MULTI-INSTANCE-ARCHITECTURE.md) gives the
 design.
 
