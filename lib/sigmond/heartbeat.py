@@ -74,6 +74,12 @@ INTEGRITY_TRANSFER_SAMPLES = 259_200
 # Say "close" when radiod's FFT passed this share of the lag that garbles
 # input, as sigmond.fft_late.CLOSE (a test pins the match; not imported, above).
 FFT_LAG_CLOSE = 0.8
+# Stages a machine plays whose counter is not built yet: listed, never a
+# reason for INDETERMINATE.  As integrity_events.DEFERRED_STAGES (a test pins
+# the match; not imported, see INTEGRITY_TRANSFER_SAMPLES).
+DEFERRED_STAGES = {"client": "stream-quality snapshot, v3.101"}
+# Most events the block lists; the totals count them all.
+INTEGRITY_EVENTS_LISTED = 50
 # Blocks the board shows but the headline ignores.  None now: `integrity`
 # was held out (12-12) until Michael set the tolerable loss level, and on
 # 12-19 he set it: no level is tolerable.  A single lost transfer or zero
@@ -477,7 +483,108 @@ def _u_text(ns: float) -> str:
 
 
 def _map_integrity(raw) -> dict:
-    """An hour of sample-integrity rows -> one verdict.
+    """An hour of sample-integrity rows and loss events -> one verdict.
+
+    Raw with no ``machine`` key comes from a reader that predates the machine
+    rows: the radiod judgment alone.  Otherwise the verdict joins that judgment
+    (when the machine runs radiod) with the hour's events by stage."""
+    if not isinstance(raw, dict) or "machine" not in raw:
+        return _map_radiod_integrity(raw)
+    now = raw.get("now")
+    machine = [r for r in raw.get("machine") or []
+               if isinstance(r, dict) and r.get("kind") == "machine"]
+    if not machine:
+        return _block("INDETERMINATE", "no machine rows in the last hour")
+    def stamp(r):
+        if "_t" in r:
+            return r["_t"]
+        try:
+            return datetime.strptime(r.get("utc", ""), GAP_ROW_UTC_FORMAT_S
+                                     ).replace(tzinfo=timezone.utc).timestamp()
+        except (TypeError, ValueError):
+            return 0
+    last = max(machine, key=stamp)
+    if now is not None and now - stamp(last) > INTEGRITY_MAX_AGE_SEC:
+        return _block("INDETERMINATE",
+                      f"no machine row in the last {INTEGRITY_MAX_AGE_SEC} s")
+    role = last.get("role")
+    events = [e for e in raw.get("events") or [] if isinstance(e, dict)]
+    events.sort(key=lambda e: (str(e.get("t")), str(e.get("end"))), reverse=True)
+    by_stage = {}
+    for e in events:
+        s_ = by_stage.setdefault(str(e.get("stage")), {
+            "events": 0, "amount": 0, "unit": e.get("unit"), "causes": []})
+        s_["events"] += 1
+        amount = e.get("amount")
+        if isinstance(amount, (int, float)) and not isinstance(amount, bool):
+            s_["amount"] += amount
+        cause = e.get("cause")
+        if cause and cause not in s_["causes"]:
+            s_["causes"].append(cause)
+    unnoted = sum(1 for e in events if not e.get("notes"))
+    listed = [{"id": e.get("id"), "t": e.get("t"), "end": e.get("end"),
+               "stage": e.get("stage"), "counter": e.get("counter"),
+               "amount": e.get("amount"), "unit": e.get("unit"),
+               "client": e.get("client"), "stream": e.get("stream"),
+               "cause": e.get("cause"), "noted": bool(e.get("notes"))}
+              for e in events[:INTEGRITY_EVENTS_LISTED]]
+
+    # Stages the machine plays that read not counted.
+    stages = last.get("stages") if isinstance(last.get("stages"), dict) else {}
+    blind, deferred, not_counted = [], [], []
+    for name, counters in stages.items():
+        if counters is None or (isinstance(counters, dict) and counters
+                                and all(v is None for v in counters.values())):
+            (deferred if name in DEFERRED_STAGES else blind).append(name)
+    for entry in last.get("not_counted") or []:
+        not_counted.append(entry)
+        stage = str(entry).split(":", 1)[0]
+        if stage in DEFERRED_STAGES:
+            if stage not in deferred:
+                deferred.append(stage)
+        elif stage not in blind:
+            blind.append(stage)
+
+    radiod = None
+    if any(isinstance(r, dict) and r.get("kind") == "radiod"
+           for r in raw.get("rows") or []):
+        radiod = _map_radiod_integrity(raw)
+
+    parts = []
+    for stage, v in by_stage.items():
+        causes = ", ".join(v["causes"]) or "unknown"
+        parts.append(f"{stage} {v['events']} events ({causes})")
+    reason = ", ".join(parts)
+    if parts and unnoted:
+        reason += f"; {unnoted} without a note"
+    radiod_loss = radiod is not None and radiod["verdict"] == "INVALID"
+    if radiod_loss:
+        reason = "; ".join(x for x in (reason, radiod["reason"]) if x)
+    if events or radiod_loss:
+        verdict = "INVALID"
+    elif blind or (radiod is not None and radiod["verdict"] == "INDETERMINATE"):
+        verdict = "INDETERMINATE"
+        reason = "; ".join(x for x in (
+            f"{', '.join(blind)} not counted" if blind else "",
+            radiod["reason"] if radiod is not None
+            and radiod["verdict"] == "INDETERMINATE" else "") if x)
+    else:
+        verdict = "VALID"
+        reason = f"no loss events; {role} stages counted"
+        if radiod is not None:
+            reason += "; " + radiod["reason"]
+    if verdict != "INDETERMINATE" and deferred:
+        reason += "; not counted yet: " + ", ".join(
+            f"{d} ({DEFERRED_STAGES[d]})" for d in deferred)
+    data = dict((radiod or {}).get("data") or {"radiods": {}, "load": None})
+    data.update(role=role, events=listed, events_total=len(events),
+                events_unnoted=unnoted, by_stage=by_stage,
+                not_counted=not_counted)
+    return _block(verdict, reason, data)
+
+
+def _map_radiod_integrity(raw) -> dict:
+    """An hour of per-radiod sample-integrity rows -> one verdict.
 
     A loss event: an input minute whose shortfall passes the floor (against
     zero where the station keeps a running total, against the hour's median
@@ -1603,14 +1710,23 @@ def _read_integrity(directory: str = INTEGRITY_DIR,
     now = time.time() if now is None else now
     if not os.path.isdir(directory):
         raise ReaderUnavailable(f"{directory} missing — integrity sampler never ran")
+    from sigmond import integrity_events      # here, not at top: see INTEGRITY_TRANSFER_SAMPLES
     every = _integrity_rows(directory, now)
     rows = [r for r in every if r.get("kind") == "radiod"]
-    newest = max((r["_t"] for r in rows), default=None)
+    machine = [r for r in every if r.get("kind") == "machine"]
+    # The machine row is the sampler's per-minute heartbeat; a sampler that
+    # predates it has radiod rows only, and they keep the reader fresh.
+    newest = max((r["_t"] for r in (machine or rows)), default=None)
     if newest is None or now - newest > INTEGRITY_MAX_AGE_SEC:
         raise ReaderUnavailable(
             f"integrity sampler has no row in the last {INTEGRITY_MAX_AGE_SEC} s")
-    return {"rows": rows, "now": now,
-            "load": [r for r in every if r.get("kind") == "load"]}
+    out = {"rows": rows, "now": now,
+           "load": [r for r in every if r.get("kind") == "load"]}
+    if machine:
+        out["machine"] = machine
+        out["events"] = integrity_events.read_events(
+            directory, now - INTEGRITY_WINDOW_SEC, now)
+    return out
 
 
 def _with_levels(raw, directory: str, now: Optional[float] = None):
@@ -1651,6 +1767,19 @@ def _read_gaps(paths: HeartbeatPaths) -> dict:
 
 
 def _read_integrity_here(paths: HeartbeatPaths) -> dict:
+    # Not applicable: the newest machine row says role "none".  Where no
+    # machine row exists (a sampler not yet upgraded), keep the older rule: no
+    # radiod conf, nothing to measure, so an un-upgraded client machine does not
+    # read INDETERMINATE.
+    try:
+        machine = [r for r in _integrity_rows(paths.integrity_dir, time.time())
+                   if r.get("kind") == "machine"]
+    except OSError:
+        machine = []
+    if machine:
+        if max(machine, key=lambda r: r["_t"]).get("role") == "none":
+            raise NotApplicable("no role on this machine")
+        return _read_integrity(paths.integrity_dir)
     try:
         names = os.listdir(paths.radio_conf_dir)
     except FileNotFoundError:

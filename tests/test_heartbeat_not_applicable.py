@@ -97,3 +97,35 @@ def test_missing_radio_dir_is_not_applicable(tmp_path):
     paths.radio_conf_dir = str(tmp_path / "absent")
     env = assemble(NOW, CONFIG, heartbeat.default_readers(paths=paths))
     assert env["not_applicable"]["integrity"] == "no radiod on this station"
+
+
+def _write_machine(paths, role, utc="2026-12-21T15:59:30Z"):
+    import json
+    import os
+    os.makedirs(paths.integrity_dir, exist_ok=True)
+    row = {"kind": "machine", "utc": utc, "machine": "AC0G-B2", "role": role,
+           "radiods": [], "clients": [], "stages": {"wire": {"reasm_fails": 0}},
+           "not_counted": [], "cause_evidence": {}}
+    with open(os.path.join(paths.integrity_dir, "20261221.jsonl"), "w") as fh:
+        fh.write(json.dumps(row) + "\n")
+
+
+def test_client_only_machine_with_rows_gets_a_block(tmp_path, monkeypatch):
+    monkeypatch.setattr(heartbeat.time, "time", lambda: NOW.timestamp())
+    paths = _paths(tmp_path, radiod=False)
+    _write_machine(paths, "client")
+    env = assemble(NOW, CONFIG, heartbeat.default_readers(paths=paths))
+    assert env["blocks"]["integrity"]["verdict"] == "VALID"
+    assert env["blocks"]["integrity"]["data"]["role"] == "client"
+    assert "integrity" not in env.get("not_applicable", {})
+    assert heartbeat_schema.validate(env) == []
+
+
+def test_role_none_is_not_applicable(tmp_path, monkeypatch):
+    monkeypatch.setattr(heartbeat.time, "time", lambda: NOW.timestamp())
+    paths = _paths(tmp_path)          # even with a radiod conf present
+    _write_machine(paths, "none")
+    env = assemble(NOW, CONFIG, heartbeat.default_readers(paths=paths))
+    assert "integrity" not in env["blocks"]
+    assert env["not_applicable"]["integrity"] == "no role on this machine"
+    assert heartbeat_schema.validate(env) == []

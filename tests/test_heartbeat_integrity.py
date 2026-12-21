@@ -541,3 +541,135 @@ def test_old_rows_naming_rob_beside_fork_lines_pick_fork():
     assert b["data"]["radiods"]["b4"]["ruler"] == "fork"
     assert b["verdict"] == "VALID", b["reason"]
 
+
+
+# --- the machine's events by stage (per-machine integrity, Task 6) ---------------
+
+def mrow(t=None, role="client", stages=None, not_counted=None, **kw):
+    t = NOW - 30 if t is None else t
+    if stages is None:
+        stages = {"wire": {"reasm_fails": 0, "udp_in_errors": 0},
+                  "receive_queue": {"w2naf": 0, "rcvbuf_errors": 0},
+                  "client": {}}
+    r = {"kind": "machine", "utc": utc(t), "machine": "AC0G-B2", "role": role,
+         "radiods": [], "clients": [], "stages": stages,
+         "not_counted": not_counted or [], "cause_evidence": {}}
+    r.update(kw)
+    return r
+
+
+def ev(n=1, stage="receive_queue", cause="cpu_at_cap", notes=None, **kw):
+    e = {"id": f"B2-20261212T18{n:02d}00Z-{stage}-{n}", "t": utc(NOW - 600 * n),
+         "end": utc(NOW - 600 * n), "machine": "AC0G-B2", "stage": stage,
+         "counter": "drops", "amount": 5, "unit": "packets", "client": "w2naf",
+         "stream": None, "cause": cause, "causes": [cause], "evidence": {},
+         "note": None, "notes": notes or []}
+    e.update(kw)
+    return e
+
+
+def machine_raw(machine=None, events=None, rows=None):
+    return {"rows": rows or [], "machine": machine or [mrow()],
+            "events": events or [], "now": NOW}
+
+
+def assembled(raw):
+    readers = {n: (lambda: None) for n in heartbeat_schema.BLOCK_NAMES}
+    readers["integrity"] = lambda: raw
+    env = assemble(NOW, CONFIG, readers)
+    assert heartbeat_schema.validate(env) == []
+    return env["blocks"]["integrity"]
+
+
+def test_deferred_stages_match_the_events_module():
+    from sigmond import integrity_events
+    assert heartbeat.DEFERRED_STAGES == integrity_events.DEFERRED_STAGES
+    assert heartbeat.DEFERRED_STAGES == {"client": "stream-quality snapshot, v3.101"}
+
+
+def test_client_machine_with_an_event_reads_invalid_by_stage():
+    es = [ev(1), ev(2), ev(3, notes=[{"text": "known"}])]
+    b = assembled(machine_raw(events=es))
+    assert b["verdict"] == "INVALID"
+    assert b["reason"].startswith("receive_queue 3 events (cpu_at_cap); 2 without a note")
+    d = b["data"]
+    assert d["role"] == "client"
+    assert d["events_total"] == 3 and d["events_unnoted"] == 2
+    assert d["by_stage"]["receive_queue"] == {
+        "events": 3, "amount": 15, "unit": "packets", "causes": ["cpu_at_cap"]}
+    e = d["events"][0]
+    assert set(e) == {"id", "t", "end", "stage", "counter", "amount", "unit",
+                      "client", "stream", "cause", "noted"}
+    assert e["t"] >= d["events"][-1]["t"]            # newest first
+    assert [x["noted"] for x in d["events"]].count(True) == 1
+
+
+def test_events_listed_at_most_fifty_but_counted_all():
+    es = [ev(1, id=f"x{i}") for i in range(60)]
+    d = assembled(machine_raw(events=es))["data"]
+    assert len(d["events"]) == 50 and d["events_total"] == 60
+
+
+def test_all_noted_events_still_invalid():
+    b = assembled(machine_raw(events=[ev(1, notes=[{"text": "n"}])]))
+    assert b["verdict"] == "INVALID" and b["data"]["events_unnoted"] == 0
+    assert "without a note" not in b["reason"]
+
+
+def test_deferred_client_stage_is_valid_and_listed():
+    row = mrow(not_counted=["client:psk-recorder"])
+    b = assembled(machine_raw(machine=[row]))
+    assert b["verdict"] == "VALID"
+    assert b["data"]["not_counted"] == ["client:psk-recorder"]
+    assert "stream-quality snapshot, v3.101" in b["reason"]
+
+
+def test_receiver_with_sending_unread_is_indeterminate():
+    stages = {"usb": {"failed": 0}, "fft": {"late": 0}, "sending": None}
+    b = assembled(machine_raw(machine=[mrow(role="receiver", stages=stages)]))
+    assert b["verdict"] == "INDETERMINATE"
+    assert "sending" in b["reason"]
+
+
+def test_clean_machine_valid():
+    b = assembled(machine_raw())
+    assert b["verdict"] == "VALID" and b["data"]["events_total"] == 0
+    assert b["data"]["events"] == [] and b["data"]["by_stage"] == {}
+
+
+def test_stale_machine_row_is_indeterminate_in_the_mapper():
+    b = assembled(machine_raw(machine=[mrow(t=NOW - 400)]))
+    assert b["verdict"] == "INDETERMINATE"
+
+
+def test_radiod_loss_without_events_still_invalid():
+    rows = hour()
+    rows[30]["input_shortfall_samples"] = 300_000
+    b = assembled(machine_raw(machine=[mrow(role="receiver", stages={
+        "usb": {"failed": 0}, "fft": {"late": 0}, "sending": {"sndbuf_errors": 0}})],
+        rows=rows))
+    assert b["verdict"] == "INVALID"
+    assert b["data"]["radiods"]["b4"]["loss_minutes"] == 1
+    assert b["data"]["events_total"] == 0
+
+
+def test_reader_returns_machine_rows_and_events(tmp_path):
+    write(tmp_path, [mrow()])
+    e = ev(1)
+    day = datetime.fromtimestamp(NOW, tz=timezone.utc).strftime("%Y%m%d")
+    (tmp_path / f"events-{day}.jsonl").write_text(json.dumps(e) + "\n")
+    raw = _read_integrity(str(tmp_path), now=NOW)
+    assert [r["kind"] for r in raw["machine"]] == ["machine"]
+    assert [x["id"] for x in raw["events"]] == [e["id"]]
+    assert assembled(raw)["verdict"] == "INVALID"
+
+
+def test_reader_machine_rows_alone_are_fresh(tmp_path):
+    write(tmp_path, [mrow()])
+    assert _read_integrity(str(tmp_path), now=NOW)["rows"] == []
+
+
+def test_reader_stale_machine_row_is_unavailable(tmp_path):
+    write(tmp_path, [mrow(t=NOW - 400)])
+    with pytest.raises(ReaderUnavailable):
+        _read_integrity(str(tmp_path), now=NOW)
