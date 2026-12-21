@@ -3692,9 +3692,10 @@ class AlignVerifyTests(unittest.TestCase):
                            "wire": {"reasm_fails": None if stamp in blind else 0},
                            "receive_queue": {"rcvbuf_errors": 0}, "client": {}}}
                 if stamp not in skip:
-                    rows.append(json.dumps(row) + "\n")
+                    rows.append((stamp[:10].replace("-", ""), json.dumps(row) + "\n"))
                 t += timedelta(minutes=1)
-            Path(idir, "20260924.jsonl").write_text("".join(rows))
+            for day in sorted({d for d, _ in rows}):
+                Path(idir, f"{day}.jsonl").write_text("".join(r for d, r in rows if d == day))
         if events:
             Path(idir, "events-20260924.jsonl").write_text(
                 "".join(json.dumps(e) + "\n" for e in events))
@@ -3737,9 +3738,10 @@ class AlignVerifyTests(unittest.TestCase):
                      "stage": "receive_queue", "counter": "rcvbuf_errors",
                      "amount": 3, "unit": "datagrams"}, **kw)
 
-    def _loss_run(self, events, notes=(), loss=None, **kw):
+    def _loss_run(self, events, notes=(), loss=None, at="2026-09-24T11:00:00Z",
+                  live_at="2026-09-24T12:05:00Z", **kw):
         with tempfile.TemporaryDirectory() as tmp:
-            p = _write_aligned(tmp, at="2026-09-24T11:00:00Z", live_at="2026-09-24T12:05:00Z")
+            p = _write_aligned(tmp, at=at, live_at=live_at)
             return self._verify(p, self._gap("2026-09-24T13:05Z"), self.GOOD_BACKLOG,
                                 events=events, notes=notes, loss=loss, **kw)
 
@@ -3841,6 +3843,34 @@ class AlignVerifyTests(unittest.TestCase):
         rc, out = self._loss_run([], blind={"2026-09-24T11:40:00Z"},
                                  skip={"2026-09-24T11:30:00Z"})
         self.assertEqual(rc, 0, out)
+
+    # -- F2: coverage starts at the first counted minute, at most 24 h back --
+
+    def test_a_blind_first_minute_after_the_alignment_then_counted_passes(self):
+        # A reboot at the align, or the first v3.100 minute: no baseline yet.
+        rc, out = self._loss_run([], machine_from="2026-09-24T12:05:00Z",
+                                 blind={"2026-09-24T12:05:00Z"})
+        self.assertEqual(rc, 0, out)
+        self.assertIn("  loss:    none since the alignment", out)
+
+    def test_a_hole_two_hours_ago_fails(self):
+        skip = {f"2026-09-24T11:{m:02d}:00Z" for m in range(10, 20)}
+        rc, out = self._loss_run([], at="2026-09-24T08:00:00Z", live_at=None,
+                                 machine_from="2026-09-24T07:59:00Z", skip=skip)
+        self.assertEqual(rc, 1)
+        self.assertIn("10 minutes without a sampler row", out)
+
+    def test_a_hole_thirty_hours_ago_lies_past_the_window_and_passes(self):
+        skip = {f"2026-09-23T07:{m:02d}:00Z" for m in range(10, 20)}
+        rc, out = self._loss_run([], at="2026-09-23T06:00:00Z", live_at=None,
+                                 machine_from="2026-09-23T05:59:00Z", skip=skip)
+        self.assertEqual(rc, 0, out)
+
+    def test_no_counted_minute_since_the_alignment_is_indeterminate(self):
+        blind = {f"2026-09-24T{h:02d}:{m:02d}:00Z" for h in (12, 13) for m in range(60)}
+        rc, out = self._loss_run([], machine_from="2026-09-24T12:05:00Z", blind=blind)
+        self.assertEqual(rc, 1)
+        self.assertIn("  loss:    INDETERMINATE — no counted minute since the alignment", out)
 
     def test_verify_reads_only_the_days_it_needs(self):
         # B8: never thirty days of rows for one freshness check.

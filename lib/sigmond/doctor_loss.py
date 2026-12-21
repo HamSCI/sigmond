@@ -26,6 +26,9 @@ LIMIT_MEM_FREE_PCT = 33        # memory: a third free
 LIMIT_LINK_PCT = 50            # network: half the link
 
 INTEGRITY_DIR = "/var/lib/sigmond/integrity"
+#: `smd doctor loss`'s default window; `smd align --verify` judges coverage
+#: over no more than this, so one old uncounted minute cannot fail it forever.
+DEFAULT_HOURS = 24.0
 SINCE_FORMAT = "%Y-%m-%dT%H:%MZ"
 
 _STAGES = ("usb", "fft", "sending", "wire", "receive_queue", "client")
@@ -201,6 +204,22 @@ def coverage(rows: list, start: float, end: float) -> dict:
             blind += 1
             names += [s for s in hit if s not in names]
     return {"missing": missing, "blind": blind, "blind_stages": names}
+
+
+def first_counted(rows: list, start: float, end: float) -> Optional[float]:
+    """The stamp of the first machine row in [start, end] whose played stages
+    all counted (deferred stages excepted), or None."""
+    best = None
+    for r in rows:
+        if not (isinstance(r, dict) and r.get("kind") == "machine"):
+            continue
+        t = _epoch(r)
+        if t is None or not start <= t <= end:
+            continue
+        if any(s not in DEFERRED_STAGES for s in blind_stages(r)):
+            continue
+        best = t if best is None or t < best else best
+    return best
 
 
 def coverage_text(cov: dict) -> str:

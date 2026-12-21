@@ -9046,14 +9046,16 @@ def _align_verify_loss(at) -> tuple:
     which a stage the machine plays read not counted (`doctor_loss.coverage`,
     the rule `smd doctor loss` and the heartbeat share).
 
-    Freshness reads today's day file (and yesterday's within an hour of
-    midnight UTC); coverage reads only the days since `at`, back at most the
-    sampler's retention.  An event counts when it is still open whatever its
+    Coverage starts at the first counted minute since `at`, or at most
+    `doctor_loss.DEFAULT_HOURS` back, whichever comes later; no counted minute
+    at all reads INDETERMINATE.  Freshness reads today's day file (and
+    yesterday's within an hour of midnight UTC); coverage reads only the
+    days inside its window.  An event counts when it is still open whatever its
     `end` (a stale open end means the sampler stopped, not that the loss
     did), or when it ends at or after `at`: one that began before the
     alignment and ran past it counts too."""
     import time
-    from sigmond import integrity_events, doctor_loss, heartbeat, integrity_sources
+    from sigmond import integrity_events, doctor_loss, heartbeat
     if not os.path.isdir(_INTEGRITY_DIR):
         return 0, 0, 'no-record'
     utc_epoch = integrity_events.integrity._utc_epoch
@@ -9073,12 +9075,25 @@ def _align_verify_loss(at) -> tuple:
             end = utc_epoch(e.get('end')) or t0
             if e.get('open') or (end is not None and end >= at.timestamp()):
                 since.append(e)
-        start = max(at.timestamp(), now - integrity_sources.KEEP_DAYS * 86400)
-        rows = doctor_loss.read_rows(_INTEGRITY_DIR, start, now)
-        gaps = doctor_loss.coverage_text(doctor_loss.coverage(rows, start, now))
+        # Coverage starts at the later of the first counted minute since the
+        # alignment and doctor's window: a reboot's blind first minute, or the
+        # first minute of a new sampler, must not fail every verify until the
+        # next align.  Uncounted minutes after that start still fail.
+        window = now - doctor_loss.DEFAULT_HOURS * 3600
+        lo = max(at.timestamp(), window)
+        rows = doctor_loss.read_rows(_INTEGRITY_DIR, lo, now)
+        first = doctor_loss.first_counted(rows, at.timestamp(), now)
+        if first is None:
+            gaps = None
+        else:
+            start = first if at.timestamp() >= window else window
+            gaps = doctor_loss.coverage_text(doctor_loss.coverage(rows, start, now))
     except Exception as exc:
         return 0, 0, str(exc) or exc.__class__.__name__
-    state = (gaps.replace('machine row', 'sampler row') + ' since the alignment') if gaps else ''
+    if gaps is None:
+        state = 'no counted minute since the alignment'
+    else:
+        state = (gaps.replace('machine row', 'sampler row') + ' since the alignment') if gaps else ''
     return len(since), sum(1 for e in since if not e.get('notes')), state
 
 
