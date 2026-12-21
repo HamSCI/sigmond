@@ -192,6 +192,176 @@ IRQ landing on wrong core           | `irqs.<handler>.observed_cores` vs `expect
 Switch port congestion              | (Phase 3 — not yet implemented)
 IGMP querier flapping               | (Phase 3 — not yet implemented)
 
+## Per-machine loss accounting
+
+The sections above chase one fault by hand.  This section describes the check
+that runs on every machine, every minute, and answers four questions: did the
+machine lose anything, at which stage, why, and has someone written it down?
+
+The rule behind it: sigmond sets no level of loss below which it takes no
+action.  Any counter that moves makes an event.  A "not counted" stage never
+passes as zero.
+
+### Roles and stages
+
+`sigmond-integrity` reads what runs on the machine and gives it a role.
+
+| Role | How sigmond decides | Stages it accounts |
+|---|---|---|
+| receiver | a radiod is configured | USB, FFT, sending |
+| client | a client unit runs (recorder, decoder, sounder) | wire, receive queue, client gaps |
+| both | both of the above | all six |
+| none | neither | none; the machine writes a row that says so |
+
+What each stage counts:
+
+| Stage | Counter | Unit |
+|---|---|---|
+| USB | radiod's failed, short and zero-filled transfers; STEPPED shortfalls | samples |
+| FFT | garbled blocks from FFT LATE | blocks |
+| sending | `Udp SndbufErrors` | packets |
+| wire | `Ip ReasmFails`, `ReasmTimeout`; `Udp InErrors`; NIC receive drops | packets |
+| receive queue | each socket's drop count in `/proc/net/udp`, summed per client by the socket's owner | packets |
+| client gaps | the client's own count of lost RTP packets and zero-filled samples | packets, samples |
+
+### Causes
+
+When an event happens, the sampler checks the same minute's evidence against
+a short list of rules.  An event lists every cause whose evidence moved,
+strongest first.  When no rule fits, the cause reads `unknown`, and that
+stays visible.
+
+| Cause | Evidence in the same minute |
+|---|---|
+| `compaction` | `compact_stall` or `pgscan_direct` rose, and THP does not read `never` |
+| `cpu_at_cap` | a client CPU ran above 90 % busy, or PSI cpu avg10 passed 20 %, with the clock at its cap (a guest that cannot see the clock needs busy or PSI alone) |
+| `fragmentation` | `ReasmFails` or `ReasmTimeout` rose |
+| `sender_buffer` | `SndbufErrors` rose on this machine; the fleetboard also adds it from the sending station (below) |
+| `fft_late` | radiod logged garbled FFT blocks |
+| `minute_burst` | FFT LATE fell in the first seconds of the minute |
+| `usb` | failed or short USB transfers |
+| `restart` | radiod or a client restarted |
+
+A cause names the likely mechanism.  It fixes nothing.
+
+### Read `smd doctor loss`
+
+```
+smd doctor loss [--hours N] [--since 2026-12-19T21:30Z]
+```
+
+The default window runs 24 hours.  `--since` takes UTC and replaces `--hours`.
+Here a client machine reads its own day:
+
+```
+Loss, AC0G-B2 (client; radiod on AC0G-B1, Firebat), last 24 h
+
+Demand   18 streams in, 7.4 MB/s; 9 client instances, 3.1 cores (2 unmeasured)
+Supply   16 CPUs, cap 3200 MHz; 12.0 GB, 5.1 free; eth0 1 Gb/s, MTU 1500; THP madvise
+Reserve  clients 38 % avg (limit 60) · memory 42 % free (limit 33) · link 6 % (limit 50)
+
+Stage            events  amount         cause                      noted
+USB              -       (no radiod here)
+FFT              -       (no radiod here)
+wire             0       0 packets
+receive queue    3       1,204 packets  cpu_at_cap (3)             1 of 3
+  hf-timestd     2       1,190          cpu_at_cap
+  hfdl           1       14             cpu_at_cap
+client gaps      2       1,190 packets  (same as above)            2 of 2
+  psk, wspr      not counted (no stream-quality snapshot yet)
+
+5 events, 2 without a note.  Not counted: client gaps for psk, wspr.
+```
+
+The top three lines compare what sigmond asked of the machine (demand) with
+what the machine can do (supply), against the reserve limits in
+`HOST-CAPACITY-PLANNING.md`.  Those limits remain proposals.  A machine
+inside every limit that still loses data shows a limit set wrong.
+
+Each stage row counts events, sums the amount, lists the causes, and shows
+how many events carry a note.  Under receive queue and client gaps, one line
+per client follows.
+
+The command exits 1 when any event lacks a note, or when a stage the machine
+plays reads "not counted".  It exits 0 otherwise.  It never folds an event
+into a summary.  `smd doctor` without an argument runs the deploy report and
+then this section.  It exits 1 on un-noted events and prints a `loss:` line,
+which `smd fleet doctor` shows for each station.
+
+### Write a note
+
+Every event has an id such as `AC0G-B2-20261219T213412Z-queue-1`.  Attach what
+you learned:
+
+```
+smd doctor loss --note AC0G-B2-20261219T213412Z-queue-1 "cron job ate the CPUs; moved to 03:00"
+```
+
+`--note` needs root.  `smd` elevates itself, then writes `events-notes.jsonl`
+as the owner of the integrity directory, `/var/lib/sigmond/integrity`.  The
+note records your name.  The sampler never rewrites an event; the note sits
+beside it.
+
+A note documents loss.  It never excuses it.  A noted event still counts in
+the doctor tally, in the heartbeat verdict and in `smd align --verify`.  The
+note only removes the "no note" complaint.
+
+### Not counted
+
+A stage reads "not counted" when sigmond cannot measure it.  Three cases
+occur.
+
+- The first minute after a reboot, or after the sampler stood silent for more
+  than 10 minutes, has no earlier reading to subtract from.  That minute's
+  counters read "not counted".  The heartbeat's integrity block then reads
+  INDETERMINATE for one minute.  Events in the same hour still make it
+  INVALID.
+- A client has not yet written its own stream-quality snapshot.
+- The machine hides a counter, as some guests hide the CPU clock.
+
+Not counted never reads as zero.  A stage nobody counted cannot pass.
+
+The client gaps stage waits for v3.101.  Each client that uses ka9q-python
+must write a snapshot of its own lost-packet counts, and those changes ride
+that release.  Until then doctor shows the stage as "not counted", yet the
+exit code and the heartbeat verdict ignore it.  Emptying
+`DEFERRED_STAGES` in `integrity_events.py` at v3.101 makes the stage count
+in full.
+
+### The heartbeat verdict
+
+Each hour the heartbeat folds the events into the `integrity` block.
+
+- INVALID: the hour holds any event.  The reason names stages and causes.
+- INDETERMINATE: the newest sampler row lies more than three minutes back, or
+  a stage the machine plays reads "not counted" (client gaps excepted until
+  v3.101).
+- VALID: no events, and every stage counted.
+
+The block joins the fleetboard's headline rollup.  A machine that writes a
+machine row with role `none`, or a station with no machine row and no radiod,
+reads n/a and stays out of the verdict.
+
+The fleetboard joins the two ends of a stream.  A sender that fails a packet
+and a receiver that loses it can describe the same packet, yet each machine
+sees only its half.  When a receiver's wire or receive-queue event shares a
+status address and an overlapping time window with a `sending` event on any
+station, the board adds `sender_buffer (joined)` to the receiver's causes.
+The station itself never reports this cause.
+
+### Check a release with `smd align --verify`
+
+`smd align --verify` reads the loss events since the alignment.  Under the
+default `--loss fail` it exits 1 when:
+
+- an event since the alignment has no note;
+- any event remains open;
+- the newest sampler row lies older than the heartbeat's three-minute limit
+  (180 s), or no row exists, or the integrity directory does not exist.
+
+`--loss report` prints the `loss:` line and does not fail on it.  Gaps and
+uploads still decide the exit.
+
 ## Related
 
 - `docs/PRODUCER-THREAT-MODEL.md` — the complement to this document: what

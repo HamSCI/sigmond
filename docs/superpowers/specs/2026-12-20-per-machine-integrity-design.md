@@ -201,10 +201,10 @@ wire             0       0 packets
 receive queue    3       1,204 packets  cpu_at_cap (3)             1 of 3
   hf-timestd     2       1,190          cpu_at_cap
   hfdl           1       14             cpu_at_cap
-client gaps      2       1,190 packets  (same as above)            
+client gaps      2       1,190 packets  (same as above)            2 of 2
   psk, wspr      not counted (no stream-quality snapshot yet)
 
-3 events, 2 without a note.  Not counted: client gaps for psk, wspr.
+5 events, 2 without a note.  Not counted: client gaps for psk, wspr.
 ```
 
 Doctor exits non-zero when the window holds an event with no note, or a stage the machine plays that
