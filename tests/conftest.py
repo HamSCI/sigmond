@@ -26,6 +26,9 @@ os.environ.setdefault("SIGMOND_FIRSTRUN_MARKER", "/nonexistent/sigmond-test/.fir
 # call itself delete this variable.
 os.environ.setdefault("SIGMOND_NO_RAC", "1")
 
+# `smd doctor` reads the integrity rows; the suite never reads the host's own.
+os.environ.setdefault("SIGMOND_INTEGRITY_DIR", "/nonexistent/sigmond-test/integrity")
+
 # No elevation from the suite (Task 20 incident, 2026-10-23: a test ran the
 # real `bin/smd sink fill`; `_need_root` re-executed it through passwordless
 # sudo and it wrote this host's /etc).  Unless SIGMOND_TEST_ALLOW_SUDO=1,

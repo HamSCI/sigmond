@@ -13142,7 +13142,51 @@ def collect_findings(base='/opt/git/sigmond', strict: bool = True) -> tuple:
     return clean, findings
 
 
+_INTEGRITY_DIR = os.environ.get('SIGMOND_INTEGRITY_DIR', '/var/lib/sigmond/integrity')
+
+
+def _loss_author() -> str:
+    """Who writes a note: the person who ran smd, even after it elevated."""
+    import getpass
+    return os.environ.get('SUDO_USER') or getpass.getuser()
+
+
+def _doctor_loss(args, *, section: bool = True) -> int:
+    """`smd doctor loss`: the machine's loss events, and `--note` on one.
+
+    Alone it prints the section and exits 1 on an un-noted event or a counted
+    stage that read null.  Inside the full doctor run it prints the same text
+    after the deploy findings; there a missing sampler is a line, not a failure.
+    """
+    if not _HAS_SIGMOND_LIB:
+        _err('doctor loss: sigmond library not importable')
+        return 1
+    from sigmond import doctor_loss
+    note = getattr(args, 'note', None)
+    if note:
+        if _need_root('doctor loss --note'):
+            return 1
+        return doctor_loss.add_note(_INTEGRITY_DIR, note[0], note[1],
+                                    _loss_author(), time.time())
+    text, rc = doctor_loss.run(_INTEGRITY_DIR, getattr(args, 'hours', 24.0),
+                               getattr(args, 'since', None), time.time(),
+                               os.uname().nodename.split('.')[0].upper())
+    print(text)
+    if not section and not os.path.isdir(_INTEGRITY_DIR):
+        return 0
+    return rc
+
+
 def cmd_doctor(args) -> int:
+    """`smd doctor [loss]`: the deploy-tree report, then the loss section."""
+    if getattr(args, 'section', None) == 'loss' or getattr(args, 'note', None):
+        return _doctor_loss(args)
+    rc = _doctor_deploy(args)
+    print()
+    return max(rc, _doctor_loss(args, section=False))
+
+
+def _doctor_deploy(args) -> int:
     """Report deploy-tree damage: ownership, git state, venv skew, image
     drift, and running-vs-installed binary mismatches.
 
@@ -35901,6 +35945,16 @@ def _build_parser() -> argparse.ArgumentParser:
     p.add_argument('--fix', action='store_true',
                    help='repair ownership (the only auto-repairable class)')
     p.add_argument('--base', help='component checkout root (default /opt/git/sigmond)')
+    p.add_argument('section', nargs='?', choices=['loss'],
+                   help='loss: this machine\'s loss events by stage, with causes '
+                        'and notes (exit 1 on an event with no note, or a '
+                        'stage the machine plays that nothing counts)')
+    p.add_argument('--hours', type=float, default=24.0, metavar='N',
+                   help='loss window in hours (default 24; 168 is the seven-day pass)')
+    p.add_argument('--since', metavar='T',
+                   help='loss window start, UTC, like 2026-12-19T21:30Z (replaces --hours)')
+    p.add_argument('--note', nargs=2, metavar=('EVENT_ID', 'TEXT'),
+                   help='annotate a loss event; smd elevates itself to write it')
 
     # fleet — the same Observe verbs, multiplexed across the inventory.
     # Read-only verbs only for now; `fleet update` is gated behind
