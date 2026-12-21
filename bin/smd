@@ -8948,8 +8948,9 @@ def _align_verify(args) -> int:
     board means: gaps (`_read_gap_tsv` -> `_map_gaps`) and uploads
     (`_read_backlog` -> `_map_uploads`); a third input is loss: integrity
     events since the alignment (`_align_verify_loss`).  With `--loss fail`
-    (default) an event nobody noted, an unreadable record (INDETERMINATE) or
-    a missing integrity dir makes the exit 1; `--loss report` only prints.
+    (default) an event nobody noted, an unreadable record, a minute since the
+    alignment that no sampler row counted (INDETERMINATE) or a missing
+    integrity dir makes the exit 1; `--loss report` only prints.
 
     Exit 0 when both are VALID, loss is clean (or `--loss report`) and the gap row was written at least an
     hour after the alignment (the row covers the trailing hour) (the live record's `at`, else the record's own `at`); 1
@@ -9012,15 +9013,16 @@ def _align_verify(args) -> int:
     loss_total, loss_unnoted, loss_state = _align_verify_loss(at)
     if loss_state == 'no-record':
         print('  loss:    no integrity record on this machine')
-    elif loss_state:
-        print(f'  loss:    INDETERMINATE — {loss_state}')
-    elif loss_total:
-        print(f'  loss:    {loss_total} events since the alignment, '
-              f'{loss_unnoted} without a note')
-        if loss_unnoted:
-            print('           note each with: smd doctor loss --note')
     else:
-        print('  loss:    none since the alignment')
+        if loss_state:
+            print(f'  loss:    INDETERMINATE — {loss_state}')
+        if loss_total:
+            print(f'  loss:    {loss_total} events since the alignment, '
+                  f'{loss_unnoted} without a note')
+            if loss_unnoted:
+                print('           note each with: smd doctor loss --note')
+        elif not loss_state:
+            print('  loss:    none since the alignment')
     # Under --loss fail, un-noted loss and an unreadable or absent record
     # (the sampler writes every minute from v3.100) both stop the exit.
     loss_ok = not ((loss_unnoted or loss_state)
@@ -9035,32 +9037,47 @@ def _align_verify(args) -> int:
 def _align_verify_loss(at) -> tuple:
     """(events, events without a note, state) since the alignment `at`.
 
-    state is '' when read; 'no-record' when the integrity dir is missing;
-    else INDETERMINATE text: the exception, or no machine row within
-    `heartbeat.INTEGRITY_MAX_AGE_SEC` (a stopped sampler cannot say there
-    was no loss).  An event counts when it starts at or after `at`, or is
-    still open whatever its `end`: a stale open end means the sampler
-    stopped, not that the loss did."""
+    state is '' when read and fully counted; 'no-record' when the integrity
+    dir is missing; else INDETERMINATE text: the exception, no machine row
+    within `heartbeat.INTEGRITY_MAX_AGE_SEC` (a stopped sampler cannot say
+    there was no loss), or minutes since `at` that no row counted, or in
+    which a stage the machine plays read not counted (`doctor_loss.coverage`,
+    the rule `smd doctor loss` and the heartbeat share).
+
+    Freshness reads today's day file (and yesterday's within an hour of
+    midnight UTC); coverage reads only the days since `at`, back at most the
+    sampler's retention.  An event counts when it is still open whatever its
+    `end` (a stale open end means the sampler stopped, not that the loss
+    did), or when it ends at or after `at`: one that began before the
+    alignment and ran past it counts too."""
     import time
-    from sigmond import integrity_events, doctor_loss, heartbeat
+    from sigmond import integrity_events, doctor_loss, heartbeat, integrity_sources
     if not os.path.isdir(_INTEGRITY_DIR):
         return 0, 0, 'no-record'
+    utc_epoch = integrity_events.integrity._utc_epoch
     try:
         now = time.time()
-        rows = doctor_loss.read_rows(_INTEGRITY_DIR, now - 30 * 86400, now)
-        newest = doctor_loss._newest(rows, 'machine')
-        t_row = integrity_events.integrity._utc_epoch(newest.get('utc')) if newest else None
+        day0 = now - now % 86400
+        recent = doctor_loss.read_rows(_INTEGRITY_DIR,
+                                       day0 - 3600 if now - day0 < 3600 else day0, now)
+        newest = doctor_loss._newest(recent, 'machine')
+        t_row = utc_epoch(newest.get('utc')) if newest else None
         if t_row is None or now - t_row > heartbeat.INTEGRITY_MAX_AGE_SEC:
             return 0, 0, (f'no sampler row since {newest["utc"] if t_row is not None else "ever"}')
         events = integrity_events.read_events(_INTEGRITY_DIR, 0.0, now)
         since = []
         for e in events:
-            t0 = integrity_events.integrity._utc_epoch(e.get('t'))
-            if e.get('open') or (t0 is not None and t0 >= at.timestamp()):
+            t0 = utc_epoch(e.get('t'))
+            end = utc_epoch(e.get('end')) or t0
+            if e.get('open') or (end is not None and end >= at.timestamp()):
                 since.append(e)
+        start = max(at.timestamp(), now - integrity_sources.KEEP_DAYS * 86400)
+        rows = doctor_loss.read_rows(_INTEGRITY_DIR, start, now)
+        gaps = doctor_loss.coverage_text(doctor_loss.coverage(rows, start, now))
     except Exception as exc:
         return 0, 0, str(exc) or exc.__class__.__name__
-    return len(since), sum(1 for e in since if not e.get('notes')), ''
+    state = (gaps.replace('machine row', 'sampler row') + ' since the alignment') if gaps else ''
+    return len(since), sum(1 for e in since if not e.get('notes')), state
 
 
 _ALIGN_BYTE_UNITS = {'': 1, 'K': 1024, 'M': 1024 ** 2, 'G': 1024 ** 3}
@@ -13216,6 +13233,10 @@ def _doctor_loss(args, *, section: bool = True) -> int:
     from sigmond import doctor_loss
     note = getattr(args, 'note', None)
     if note:
+        if not str(note[1] or '').strip():
+            # Refused before elevating: a blank note clears the count, says nothing.
+            return doctor_loss.add_note(_INTEGRITY_DIR, note[0], note[1],
+                                        _loss_author(), time.time())
         if _need_root('doctor loss --note'):
             return 1
         return doctor_loss.add_note(_INTEGRITY_DIR, note[0], note[1],

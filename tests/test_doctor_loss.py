@@ -156,12 +156,29 @@ def test_limits_are_the_planning_doc_section_5_values():
 
 # --- reading from disk, notes, the CLI ------------------------------------
 
-def write_dir(tmp_path):
+def minute_rows(start, end, step=60, **kw):
+    """A machine row each minute, stamped :12, from ``start`` to ``end``."""
+    out, t = [], end - 48
+    while t >= start:
+        out.append(machine_row(utc=integrity._utc_text(t), **kw))
+        t -= step
+    return out[::-1]
+
+
+def write_rows(d, rows):
+    by = {}
+    for r in rows:
+        by.setdefault(r["utc"][:10].replace("-", ""), []).append(r)
+    for day, rs in by.items():
+        with open(d / f"{day}.jsonl", "a") as fh:
+            fh.write("".join(json.dumps(r) + "\n" for r in rs))
+
+
+def write_dir(tmp_path, rows=None):
     d = tmp_path / "integrity"
     d.mkdir()
-    (d / "20261219.jsonl").write_text(
-        "\n".join(json.dumps(r) for r in
-                  [machine_row(), demand_row(), supply_row()]) + "\n")
+    write_rows(d, (rows if rows is not None else minute_rows(NOW - 25 * 3600, NOW))
+               + [demand_row(), supply_row()])
     e = event(1, "receive_queue", 9, "hfdl")
     e.pop("notes")
     (d / "events-20261219.jsonl").write_text(json.dumps(e) + "\n")
@@ -263,3 +280,108 @@ def test_doctor_loss_alone_prints_no_kind_line(tmp_path, capsys, monkeypatch):
     ns = type("A", (), {"hours": 24.0, "since": None, "note": None})()
     assert smd._doctor_loss(ns, section=True) == 1
     assert "loss" not in report_kinds(capsys.readouterr().out)
+
+
+# --- final fix wave ------------------------------------------------------------
+
+def test_a_stale_sampler_exits_1_even_with_no_events(tmp_path):
+    """B6: a sampler dead for 20 hours cannot say there was no loss."""
+    d = tmp_path / "integrity"
+    d.mkdir()
+    write_rows(d, minute_rows(NOW - 24 * 3600, NOW - 20 * 3600))
+    text, rc = doctor_loss.run(str(d), 24, None, NOW, "AC0G-B2")
+    assert rc == 1
+    assert "0 events" in text and "newest machine row" in text
+
+
+def test_a_hole_in_the_rows_is_counted_and_exits_1(tmp_path):
+    rows = minute_rows(NOW - 25 * 3600, NOW)
+    del rows[-200:-190]                                  # ten minutes missing
+    d = tmp_path / "integrity"
+    d.mkdir()
+    write_rows(d, rows)
+    text, rc = doctor_loss.run(str(d), 24, None, NOW, "AC0G-B2")
+    assert rc == 1 and "10 minutes without a machine row" in text
+
+
+def test_a_blind_stage_in_the_middle_of_the_window_exits_1(tmp_path):
+    rows = minute_rows(NOW - 25 * 3600, NOW)
+    rows[-600]["stages"] = dict(rows[-600]["stages"],
+                                wire={"reasm_fails": None, "reasm_timeout": 0})
+    d = tmp_path / "integrity"
+    d.mkdir()
+    write_rows(d, rows)
+    text, rc = doctor_loss.run(str(d), 24, None, NOW, "AC0G-B2")
+    assert rc == 1 and "1 minutes with a stage not counted (wire)" in text
+    assert "Not counted: wire" not in text               # the newest row counted it
+
+
+def test_full_coverage_and_no_events_exits_0(tmp_path):
+    d = tmp_path / "integrity"
+    d.mkdir()
+    write_rows(d, minute_rows(NOW - 25 * 3600, NOW))
+    text, rc = doctor_loss.run(str(d), 24, None, NOW, "AC0G-B2")
+    assert rc == 0, text
+    assert "Counted  every minute of the window" in text
+
+
+def test_a_deferred_stage_never_fails_coverage(tmp_path):
+    d = tmp_path / "integrity"
+    d.mkdir()
+    write_rows(d, minute_rows(NOW - 25 * 3600, NOW, not_counted=["client:psk"]))
+    _, rc = doctor_loss.run(str(d), 24, None, NOW, "AC0G-B2")
+    assert rc == 0
+
+
+def test_one_row_one_verdict_in_heartbeat_doctor_and_align():
+    """B7: the same row reads counted, or not, in all three readers."""
+    from sigmond import heartbeat
+    ok = {"usb": {"failed_samples": None, "short_xfers": 0, "zero_blocks": 0,
+                  "stepped_lost_samples": 0},
+          "fft": {"garbled_blocks": 0, "worst_lag": None},
+          "sending": {"sndbuf_errors": 0}}
+    bad = dict(ok, fft={"garbled_blocks": None, "worst_lag": None})
+    for stages, counted in ((ok, True), (bad, False)):
+        row = machine_row(role="receiver", stages=stages, utc=integrity._utc_text(NOW - 30))
+        hb = heartbeat._map_integrity({"rows": [], "machine": [row], "events": [], "now": NOW})
+        _, rc = doctor_loss.report([row], [], 24, "AC0G-B2")
+        cov = doctor_loss.coverage([row], NOW - 60, NOW)
+        assert (hb["verdict"] == "VALID") is counted
+        assert (rc == 0) is counted
+        assert (cov["blind"] == 0) is counted
+
+
+def test_a_blank_note_is_refused_and_writes_nothing(tmp_path, capsys):
+    """C1: a blank note would clear the "no note" complaint and say nothing."""
+    d, eid = write_dir(tmp_path)
+    for text in ("", "   ", "\t\n"):
+        assert doctor_loss.add_note(str(d), eid, text, "mjh", NOW) == 2
+    assert not (d / integrity_events.NOTES_FILE).exists()
+    assert "blank" in capsys.readouterr().err
+    with pytest.raises(ValueError):
+        integrity_events.add_note(str(d), eid, " ", "mjh", NOW)
+
+
+def test_usb_amounts_never_sum_different_units():
+    """C2: samples and transfers each get their own total."""
+    row = machine_row(role="receiver", stages={
+        "usb": {"failed_samples": 0, "short_xfers": 0, "zero_blocks": 0,
+                "stepped_lost_samples": 0},
+        "fft": {"garbled_blocks": 0, "worst_lag": None}, "sending": {"sndbuf_errors": 0}})
+    events = [event(1, "usb", 8192, unit="samples", cause="usb"),
+              event(2, "usb", 3, unit="transfers", cause="usb"),
+              event(3, "usb", 8, unit="samples", cause="usb")]
+    text, _ = doctor_loss.report([row], events, 24, "AC0G-F1")
+    line = [l for l in text.splitlines() if l.startswith("USB")][0]
+    assert "8,200 samples, 3 transfers" in line
+
+
+def test_cli_blank_note_exits_2_before_elevating(monkeypatch, tmp_path):
+    seen = []
+    monkeypatch.setattr(smd, "_need_root", lambda name: seen.append(name) or False)
+    d, eid = write_dir(tmp_path)
+    monkeypatch.setattr(smd, "_INTEGRITY_DIR", str(d))
+    ns = type("A", (), {"section": "loss", "hours": 24.0, "since": None,
+                        "note": [eid, "  "], "fix": False, "base": None})()
+    assert smd.cmd_doctor(ns) == 2
+    assert seen == [] and not (d / integrity_events.NOTES_FILE).exists()

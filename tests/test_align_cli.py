@@ -3671,14 +3671,30 @@ def _write_aligned(tmp, at="2026-09-24T12:00:00Z", live_at=None):
 class AlignVerifyTests(unittest.TestCase):
     def _verify(self, aligned_path, gap_raw, backlog_raw, gaps_na=None,
                 events=(), notes=(), loss=None, integrity_dir=None,
-                machine_utc="2026-09-24T13:09:00Z"):
+                machine_utc="2026-09-24T13:09:00Z", machine_from="2026-09-24T10:59:00Z",
+                skip=(), blind=()):
+        from datetime import datetime, timedelta
         from sigmond import heartbeat
         tmp_int = tempfile.TemporaryDirectory()
         self.addCleanup(tmp_int.cleanup)
         idir = integrity_dir or tmp_int.name
         if machine_utc and os.path.isdir(idir):
-            Path(idir, "20260924.jsonl").write_text(json.dumps(
-                {"kind": "machine", "utc": machine_utc, "machine": "AC0G-B2"}) + "\n")
+            # A machine row each minute (B6 counts the minutes since the
+            # alignment); `skip` leaves some out, `blind` reads a stage null.
+            fmt = "%Y-%m-%dT%H:%M:%SZ"
+            t = datetime.strptime(machine_from, fmt)
+            end = datetime.strptime(machine_utc, fmt)
+            rows = []
+            while t <= end:
+                stamp = t.strftime(fmt)
+                row = {"kind": "machine", "utc": stamp, "machine": "AC0G-B2",
+                       "role": "client", "not_counted": [], "stages": {
+                           "wire": {"reasm_fails": None if stamp in blind else 0},
+                           "receive_queue": {"rcvbuf_errors": 0}, "client": {}}}
+                if stamp not in skip:
+                    rows.append(json.dumps(row) + "\n")
+                t += timedelta(minutes=1)
+            Path(idir, "20260924.jsonl").write_text("".join(rows))
         if events:
             Path(idir, "events-20260924.jsonl").write_text(
                 "".join(json.dumps(e) + "\n" for e in events))
@@ -3801,6 +3817,46 @@ class AlignVerifyTests(unittest.TestCase):
             rc, out = self._loss_run([], integrity_dir=idir)
         self.assertEqual(rc, 1)
         self.assertIn("  loss:    INDETERMINATE", out)
+
+    def test_closed_event_straddling_the_alignment_counts(self):
+        # C6: it began before the alignment and ended after it.
+        rc, out = self._loss_run([self._ev("B2-7", "2026-09-24T12:00:00Z",
+                                           "2026-09-24T12:20:00Z")])
+        self.assertEqual(rc, 1)
+        self.assertIn("1 events since the alignment, 1 without a note", out)
+
+    def test_minutes_without_a_row_since_the_alignment_fail(self):
+        # B6: the sampler skipped ten minutes after the alignment.
+        skip = {f"2026-09-24T12:{m:02d}:00Z" for m in range(20, 30)}
+        rc, out = self._loss_run([], skip=skip)
+        self.assertEqual(rc, 1)
+        self.assertIn("  loss:    INDETERMINATE — 10 minutes without a sampler row", out)
+
+    def test_a_blind_minute_since_the_alignment_fails(self):
+        rc, out = self._loss_run([], blind={"2026-09-24T12:40:00Z"})
+        self.assertEqual(rc, 1)
+        self.assertIn("1 minutes with a stage not counted (wire)", out)
+
+    def test_a_blind_minute_before_the_alignment_does_not_count(self):
+        rc, out = self._loss_run([], blind={"2026-09-24T11:40:00Z"},
+                                 skip={"2026-09-24T11:30:00Z"})
+        self.assertEqual(rc, 0, out)
+
+    def test_verify_reads_only_the_days_it_needs(self):
+        # B8: never thirty days of rows for one freshness check.
+        from sigmond import doctor_loss
+        calls = []
+        real = doctor_loss.read_rows
+
+        def spy(directory, since, until):
+            calls.append(since)
+            return real(directory, since, until)
+
+        with mock.patch("sigmond.doctor_loss.read_rows", side_effect=spy):
+            rc, _ = self._loss_run([])
+        self.assertEqual(rc, 0)
+        self.assertTrue(calls)
+        self.assertGreaterEqual(min(calls), 1790255400.0 - 86400 - 3600)
 
     def test_stale_machine_row_is_indeterminate(self):
         rc, out = self._loss_run([], machine_utc="2026-09-24T12:00:00Z")

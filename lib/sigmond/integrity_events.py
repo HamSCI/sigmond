@@ -365,7 +365,10 @@ def _all_event_ids(directory: Path) -> set:
 
 
 def add_note(directory: str, event_id: str, text: str, author: str, now: float) -> None:
-    """Append a note beside the events; the event files are never rewritten."""
+    """Append a note beside the events; the event files are never rewritten.
+    Raises KeyError on an unknown id, ValueError on a blank note."""
+    if not str(text or "").strip():
+        raise ValueError("a blank note says nothing")
     d = Path(directory)
     if event_id not in _all_event_ids(d):
         raise KeyError(event_id)

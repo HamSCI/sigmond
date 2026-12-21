@@ -16,7 +16,7 @@ from typing import Optional
 from . import integrity, integrity_events
 from .integrity_capacity import UNMEASURED
 from .integrity_events import DEFERRED_STAGES
-from .integrity_machine import STAGES_BY_ROLE
+from .integrity_machine import STAGES_BY_ROLE, blind_stages, stage_blind
 
 # The reserve limits, from docs/HOST-CAPACITY-PLANNING.md section 5 ("The
 # reserve: when do we call a machine full?").  Proposals there; the data may
@@ -149,17 +149,83 @@ def _cause_text(events: list) -> str:
 
 def _uncounted(stage: str, row: dict) -> list:
     """What a stage the machine plays could not count: client names for the
-    client stage, else ``[stage]`` when the stage or one counter reads null."""
+    client stage, else ``[stage]`` when ``integrity_machine.stage_blind``
+    says so (the rule the heartbeat and align share)."""
     if stage == "client":
         return [n.partition(":")[2] or n for n in row.get("not_counted") or []]
-    counters = (row.get("stages") or {}).get(stage)
-    if not isinstance(counters, dict) or any(v is None for v in counters.values()):
+    if stage_blind(stage, (row.get("stages") or {}).get(stage)):
         return [stage]
     return []
 
 
-def report(rows: list, events: list, hours: float, machine: str) -> tuple:
-    """(text, exit code) for the window the caller read."""
+def _amounts(events: list) -> dict:
+    """Totals per unit, in first-seen order: never a sum across units."""
+    out = {}
+    for e in events:
+        if _num(e.get("amount")):
+            unit = e.get("unit") or "packets"
+            out[unit] = out.get(unit, 0) + e["amount"]
+    return out
+
+
+def _epoch(r: dict) -> Optional[float]:
+    return integrity._utc_epoch(r.get("utc")) if isinstance(r, dict) else None
+
+
+def coverage(rows: list, start: float, end: float) -> dict:
+    """How much of [start, end] the machine rows counted.
+
+    ``missing``: minutes with no machine row, from the gaps between rows (and
+    from ``start`` to the first); the gap after the newest row belongs to the
+    freshness check.  ``blind``: rows in which a stage the role plays read not
+    counted (``integrity_machine.blind_stages``), deferred stages excepted;
+    ``blind_stages`` names them.  Shared by ``smd doctor loss`` and ``smd
+    align --verify``."""
+    times = sorted(t for t in (_epoch(r) for r in rows
+                               if isinstance(r, dict) and r.get("kind") == "machine")
+                   if t is not None and start <= t <= end)
+    if not times:
+        return {"missing": int(max(0.0, end - start) // 60), "blind": 0, "blind_stages": []}
+    missing = 0
+    for a, b in zip([start] + times, times):
+        missing += max(0, int((b - a + 30) // 60) - 1)
+    blind, names = 0, []
+    for r in rows:
+        if not (isinstance(r, dict) and r.get("kind") == "machine"):
+            continue
+        t = _epoch(r)
+        if t is None or not start <= t <= end:
+            continue
+        hit = [s for s in blind_stages(r) if s not in DEFERRED_STAGES]
+        if hit:
+            blind += 1
+            names += [s for s in hit if s not in names]
+    return {"missing": missing, "blind": blind, "blind_stages": names}
+
+
+def coverage_text(cov: dict) -> str:
+    """'' when every minute was counted, else what was not."""
+    parts = []
+    if cov["missing"]:
+        parts.append(f"{cov['missing']} minutes without a machine row")
+    if cov["blind"]:
+        parts.append(f"{cov['blind']} minutes with a stage not counted "
+                     f"({', '.join(cov['blind_stages'])})")
+    return "; ".join(parts)
+
+
+def _max_row_age() -> float:
+    from .heartbeat import INTEGRITY_MAX_AGE_SEC     # the heartbeat's own limit
+    return INTEGRITY_MAX_AGE_SEC
+
+
+def report(rows: list, events: list, hours: float, machine: str,
+           window: Optional[tuple] = None) -> tuple:
+    """(text, exit code) for the window the caller read.
+
+    ``window`` = (start, end) when the window ends now: then the newest
+    machine row must be fresh, and every minute of the window counted
+    (``coverage``); either failing exits 1."""
     mrow = _newest(rows, "machine")
     if mrow is None:
         return (f"Loss, {machine}, last {hours:g} h\n\n"
@@ -189,13 +255,12 @@ def report(rows: list, events: list, hours: float, machine: str) -> tuple:
             not_counted.append((stage, missing, deferred))
             if not deferred:
                 fail = True
-        unit = (evs[0].get("unit") if evs else None) or _UNIT.get(stage, "packets")
-        total = sum(e["amount"] for e in evs if _num(e.get("amount")))
+        totals = _amounts(evs) or {_UNIT.get(stage, "packets"): 0}
         cause = _cause_text(evs)
         if stage == "client" and evs and cause and \
                 {c for c, _ in _causes(evs)} == {c for c, _ in _causes(by_stage["receive_queue"])}:
             cause = "(same as above)"
-        amount = f"{total:,} {unit}"
+        amount = ", ".join(f"{n:,} {u}" for u, n in totals.items())
         if missing and stage != "client" and not evs:
             amount = "not counted"
         noted = f"{sum(1 for e in evs if e.get('notes'))} of {len(evs)}" if evs else ""
@@ -207,7 +272,8 @@ def report(rows: list, events: list, hours: float, machine: str) -> tuple:
             for n in names:
                 mine = [e for e in evs if e.get("client") == n]
                 out.append(_line("  " + n, len(mine),
-                                 f"{sum(e['amount'] for e in mine):,}", ", ".join(c for c, _ in _causes(mine))))
+                                 ", ".join(f"{v:,}" for v in _amounts(mine).values()),
+                                 ", ".join(c for c, _ in _causes(mine))))
         if stage == "client" and missing:
             why = ("no stream-quality snapshot yet" if deferred else "no counter yet")
             out.append("  " + ", ".join(missing).ljust(_W[0] - 2) + f"not counted ({why})")
@@ -219,6 +285,22 @@ def report(rows: list, events: list, hours: float, machine: str) -> tuple:
                       else _LABEL[stage])
     if pieces:
         tail += "  Not counted: " + "; ".join(pieces) + "."
+    if window is not None:
+        start, end = window
+        newest = _epoch(mrow)
+        limit = _max_row_age()
+        lines = []
+        if newest is None or end - newest > limit:
+            fail = True
+            lines.append(f"Sampler  newest machine row {mrow.get('utc')}, older than "
+                         f"{limit:g} s: the sampler stopped, so nothing says there was no loss")
+        gaps = coverage_text(coverage(rows, start, end))
+        if gaps:
+            fail = True
+            lines.append(f"Counted  {gaps}")
+        else:
+            lines.append("Counted  every minute of the window")
+        out += [""] + lines
     out += ["", tail]
     return "\n".join(out), 1 if (unnoted or fail) else 0
 
@@ -284,7 +366,7 @@ def run(directory: str, hours: float, since: Optional[str], now: float,
     mrow = _newest(rows, "machine")
     if mrow and mrow.get("machine"):
         machine = mrow["machine"]
-    text, rc = report(rows, events, hours, machine)
+    text, rc = report(rows, events, hours, machine, window=(start, now))
     if kind_line and fleet_line(events):
         text += "\n\n" + fleet_line(events)
     return text, rc
@@ -292,7 +374,12 @@ def run(directory: str, hours: float, since: Optional[str], now: float,
 
 def add_note(directory: str, event_id: str, text: str, author: str,
              now: Optional[float] = None) -> int:
-    """Write a note beside the event; 0 on success, 2 on an unknown id."""
+    """Write a note beside the event; 0 on success, 2 on an unknown id or a
+    blank note (a blank note would clear the "no note" count and say nothing)."""
+    if not str(text or "").strip():
+        print("smd doctor loss: a blank note says nothing; write what you learned",
+              file=sys.stderr)
+        return 2
     try:
         integrity_events.add_note(directory, event_id, text, author,
                                   time.time() if now is None else now)
