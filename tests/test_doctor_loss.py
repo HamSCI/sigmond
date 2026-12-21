@@ -236,3 +236,23 @@ def test_doctor_loss_with_fix_is_an_error(capsys):
                         "note": None, "fix": True, "base": None})()
     assert smd.cmd_doctor(ns) == 2
     assert "--fix" in capsys.readouterr().out
+
+
+def test_full_doctor_run_prints_a_loss_kind_line_fleet_reads(tmp_path, capsys, monkeypatch):
+    from sigmond.fleet import report_kinds
+    d, _ = write_dir(tmp_path)
+    monkeypatch.setattr(smd, "_INTEGRITY_DIR", str(d))
+    monkeypatch.setattr(smd.time, "time", lambda: NOW)
+    ns = type("A", (), {"hours": 24.0, "since": None, "note": None})()
+    assert smd._doctor_loss(ns, section=False) == 1
+    assert "loss" in report_kinds(capsys.readouterr().out)
+
+
+def test_doctor_loss_alone_prints_no_kind_line(tmp_path, capsys, monkeypatch):
+    from sigmond.fleet import report_kinds
+    d, _ = write_dir(tmp_path)
+    monkeypatch.setattr(smd, "_INTEGRITY_DIR", str(d))
+    monkeypatch.setattr(smd.time, "time", lambda: NOW)
+    ns = type("A", (), {"hours": 24.0, "since": None, "note": None})()
+    assert smd._doctor_loss(ns, section=True) == 1
+    assert "loss" not in report_kinds(capsys.readouterr().out)

@@ -283,21 +283,60 @@ def add_note(directory: str, event_id: str, text: str, author: str, now: float) 
         raise KeyError(event_id)
     note = {"id": event_id, "t": integrity._utc_text(now), "author": author, "note": text}
     line = (json.dumps(note, separators=(",", ":")) + "\n").encode("utf-8")
-    # The directory belongs to the sampler's account and this may run as root,
-    # so never follow a link planted there: open the directory, then the file
-    # beneath it with O_NOFOLLOW, and write only to a regular file.
+    # The directory belongs to the sampler's account.  Root never writes inside
+    # it (a planted link could make root write, or chown, a file of its
+    # choosing): a child drops to the directory's owner first.  When root owns
+    # the directory there is no boundary to cross, and root writes directly.
+    if os.geteuid() == 0:
+        dfd = os.open(d, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+        try:
+            owner = os.fstat(dfd).st_uid
+        finally:
+            os.close(dfd)
+        if owner != 0:
+            _in_child(lambda: _write_note(d, line, _drop_to_owner))
+            return
+    _write_note(d, line, None)
+
+
+def _drop_to_owner(st) -> None:
+    """Give up root: groups, then gid, then uid, to the directory's owner."""
+    os.setgroups([])
+    os.setgid(st.st_gid)
+    os.setuid(st.st_uid)
+
+
+def _in_child(fn) -> None:
+    """Run ``fn`` in a forked child; raise OSError unless it exits 0."""
+    pid = os.fork()
+    if pid == 0:
+        code = 1
+        try:
+            fn()
+            code = 0
+        except BaseException:           # noqa: BLE001 - any refusal is a failure
+            pass
+        finally:
+            os._exit(code)
+    _, status = os.waitpid(pid, 0)
+    if status != 0:
+        raise OSError(f"could not append to {NOTES_FILE} as the directory's owner")
+
+
+def _write_note(d, line: bytes, drop) -> None:
+    """Append one line.  ``drop(dir_stat)`` runs after the directory is open
+    and before the notes file is: nothing is opened with the higher privilege."""
     dfd = os.open(d, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
     try:
+        if drop is not None:
+            drop(os.fstat(dfd))
         fd = os.open(NOTES_FILE,
                      os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC,
                      0o664, dir_fd=dfd)
         try:
             st = os.fstat(fd)
-            if not stat.S_ISREG(st.st_mode):
-                raise OSError(f"{NOTES_FILE} is not a regular file")
-            if os.geteuid() == 0 and st.st_size == 0:
-                dst = os.fstat(dfd)       # a file root just made stays the sampler's to read
-                os.fchown(fd, dst.st_uid, dst.st_gid)
+            if not stat.S_ISREG(st.st_mode) or st.st_nlink != 1:
+                raise OSError(f"{NOTES_FILE} is not a plain single-link file")
             os.write(fd, line)
         finally:
             os.close(fd)

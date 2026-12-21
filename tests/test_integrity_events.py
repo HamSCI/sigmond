@@ -1,5 +1,6 @@
 """Events by stage, with their likely causes (per-machine integrity, Task 3)."""
 import json
+import os
 import re
 import pytest
 
@@ -415,3 +416,66 @@ def test_a_normal_note_write_still_works_after_hardening(tmp_path):
     ev.add_note(str(tmp_path), closed["id"], "ok", "mjh", NOW)
     assert (tmp_path / "events-notes.jsonl").stat().st_mode & 0o777 in (0o664, 0o644, 0o640, 0o660)
     assert ev.notes_by_event(str(tmp_path))[closed["id"]][0]["note"] == "ok"
+
+
+def test_a_hard_linked_notes_file_is_refused_and_untouched(tmp_path):
+    closed, _ = _noted_dir(tmp_path)
+    other = tmp_path / "elsewhere"
+    other.write_text("")
+    os.link(other, tmp_path / "events-notes.jsonl")      # nlink == 2
+    with pytest.raises(OSError):
+        ev.add_note(str(tmp_path), closed["id"], "x", "mjh", NOW)
+    assert other.read_text() == ""
+
+
+def test_the_drop_runs_before_the_notes_file_is_opened(tmp_path, monkeypatch):
+    calls = []
+    real_open = os.open
+
+    def spy_open(path, *a, **kw):
+        calls.append(("open", str(path)))
+        return real_open(path, *a, **kw)
+
+    monkeypatch.setattr(os, "open", spy_open)
+    ev._write_note(tmp_path, b"{}\n", lambda st: calls.append(("drop", st.st_uid)))
+    names = [c[0] for c in calls]
+    assert names == ["open", "drop", "open"]
+    assert calls[0][1] == str(tmp_path) and calls[2][1] == ev.NOTES_FILE
+
+
+def test_root_writes_through_a_child_that_drops_to_the_dir_owner(tmp_path, monkeypatch):
+    closed, _ = _noted_dir(tmp_path)
+    order = []
+    monkeypatch.setattr(os, "geteuid", lambda: 0)
+    monkeypatch.setattr(ev, "_drop_to_owner", lambda st: order.append("drop"))
+    monkeypatch.setattr(ev, "_in_child", lambda fn: (order.append("child"), fn()))
+    ev.add_note(str(tmp_path), closed["id"], "x", "mjh", NOW)
+    assert order == ["child", "drop"]
+    assert ev.notes_by_event(str(tmp_path))[closed["id"]][0]["note"] == "x"
+
+
+def test_root_owned_directory_is_written_directly(tmp_path, monkeypatch):
+    closed, _ = _noted_dir(tmp_path)
+    monkeypatch.setattr(os, "geteuid", lambda: 0)
+    real = os.fstat
+
+    class Root:                     # the directory looks root-owned
+        def __init__(self, st): self._st = st
+        st_uid = 0
+        def __getattr__(self, k): return getattr(self._st, k)
+
+    monkeypatch.setattr(ev.os, "fstat", lambda fd: Root(real(fd)) if _is_dir(fd) else real(fd))
+    monkeypatch.setattr(ev, "_in_child", lambda fn: pytest.fail("forked"))
+    ev.add_note(str(tmp_path), closed["id"], "x", "mjh", NOW)
+    assert (tmp_path / "events-notes.jsonl").exists()
+
+
+def _is_dir(fd):
+    import stat as _s
+    return _s.S_ISDIR(os.stat(fd).st_mode)
+
+
+def test_the_child_exit_code_decides(monkeypatch):
+    with pytest.raises(OSError):
+        ev._in_child(lambda: (_ for _ in ()).throw(OSError("no")))
+    ev._in_child(lambda: None)
