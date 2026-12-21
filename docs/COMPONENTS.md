@@ -41,7 +41,7 @@ test fails when the two disagree, so it lists exactly what sigmond installs.
 | **wsjtx** | native build, upstream | WSJT-X's `wsprd` and `jt9`: the fallback decoders and the parity reference (built natively) | [WSJTX/wsjtx](https://github.com/WSJTX/wsjtx) | [README](https://github.com/WSJTX/wsjtx#readme) | `ccdfaf3c` |
 | **sigmond-proxmox** | image | Build pipeline for the Proxmox USB image: a Proxmox host with the station in a VM | [HamSCI/sigmond-proxmox](https://github.com/HamSCI/sigmond-proxmox) | [INDEX](https://github.com/HamSCI/sigmond-proxmox/blob/main/docs/INDEX.md) | `1f982c24` |
 | **chirp-recorder** | other | CODAR chirp sounder: raw-IQ dechirp, sigmondb arrivals, ionospheric records | [HamSCI/chirp-recorder](https://github.com/HamSCI/chirp-recorder) | [INDEX](https://github.com/HamSCI/chirp-recorder/blob/main/docs/INDEX.md) | `3a358008` |
-| **live-publisher** | other | Live public feeds out to the HamSCI relay (magnetometer first); outbound only, operator opt-out | [HamSCI/live-publisher](https://github.com/HamSCI/live-publisher) | [INDEX](https://github.com/HamSCI/live-publisher/blob/main/docs/INDEX.md) | not yet released |
+| **live-publisher** | other | Live public feeds out to the HamSCI relay (magnetometer first); outbound only, operator opt-out | [HamSCI/live-publisher](https://github.com/HamSCI/live-publisher) | [DESIGN](https://github.com/HamSCI/live-publisher/blob/main/docs/DESIGN.md) | not yet released |
 
 <!-- END components -->
 
