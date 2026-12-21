@@ -804,11 +804,16 @@ def sample_once(now: float, paths: dict, sources, write: bool = True) -> list:
     closed = []
     try:
         radiod_rows = [r for r in out if r.get("kind") == "radiod"]
-        today = datetime.fromtimestamp(now, tz=timezone.utc)
-        demand = integrity_events.newest_demand(
-            directory, (today.strftime("%Y%m%d"),
-                        (today - timedelta(days=1)).strftime("%Y%m%d")))
-        new = integrity_events.minute_events(mrow, radiod_rows, clients, 1, demand=demand)
+        seen = state.get("_client_n") if isinstance(state.get("_client_n"), dict) else {}
+        cl = []
+        for c in clients:
+            n, old = c.get("nrestarts"), seen.get(c.get("client"))
+            rose = (n - old) if isinstance(n, int) and isinstance(old, int) and n > old else 0
+            cl.append(dict(c, restarts=rose))
+        state["_client_n"] = {c.get("client"): c["nrestarts"] for c in clients
+                              if isinstance(c.get("nrestarts"), int)}
+        demand = state.get("_demand")     # Task 5 keeps the newest demand map here
+        new = integrity_events.minute_events(mrow, radiod_rows, cl, 1, demand=demand)
         opened = state.get("_open_events")
         state["_open_events"], closed = integrity_events.merge(
             opened if isinstance(opened, list) else [], new, now)

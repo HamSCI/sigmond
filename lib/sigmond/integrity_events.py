@@ -23,6 +23,7 @@ MAX_OPEN_S = 3600.0
 #: Two minutes continue one event when their stamps lie this far apart.
 CONTINUE_S = 90.0
 BURST_SECONDS = 10
+MINUTE_S = 60.0
 
 _UNIT = {"usb": "samples", "fft": "blocks"}
 _STAGE_ORDER = ("usb", "fft", "sending", "wire", "receive_queue", "client")
@@ -57,7 +58,13 @@ def _restarted(radiod_rows: list, client_lines: list) -> bool:
         if isinstance(r, dict) and (_pos(r.get("restarts")) or _pos(r.get("radiod_down_s"))):
             return True
     for c in client_lines or []:
-        if isinstance(c, dict) and (_pos(c.get("restarts")) or _pos(c.get("down_s"))):
+        if not isinstance(c, dict):
+            continue
+        if _pos(c.get("restarts")):                 # NRestarts rose (sampler's delta)
+            return True
+        # Down for part of the minute and up now.  A unit stopped all minute
+        # (down_s == the minute, or not active) is stopped, not restarted.
+        if c.get("active") and _pos(c.get("down_s")) and c["down_s"] < MINUTE_S:
             return True
     return False
 
@@ -81,7 +88,7 @@ def causes_for(stage: str, row: dict, radiod_rows: list, client_lines: list) -> 
         hit.append("sender_buffer")
     if _pos(_stage(row, "fft").get("garbled_blocks")):
         hit.append("fft_late")
-    if not hit and _late_in_burst(radiod_rows):
+    if _late_in_burst(radiod_rows):
         hit.append("minute_burst")
     if _pos(usb.get("failed_samples")) or _pos(usb.get("short_xfers")):
         hit.append("usb")
@@ -236,25 +243,6 @@ def append_closed(directory: Path, closed: list) -> None:
             continue
         with open(Path(directory) / f"events-{day}.jsonl", "a", encoding="utf-8") as fh:
             fh.write(json.dumps(e, separators=(",", ":")) + "\n")
-
-
-def newest_demand(directory: Path, days: tuple) -> Optional[dict]:
-    """The newest ``kind: "demand"`` row from the given day files (newest first)."""
-    for day in days:
-        try:
-            lines = (Path(directory) / f"{day}.jsonl").read_text().splitlines()
-        except OSError:
-            continue
-        for line in reversed(lines):
-            if '"demand"' not in line:
-                continue
-            try:
-                d = json.loads(line)
-            except ValueError:
-                continue
-            if isinstance(d, dict) and d.get("kind") == "demand":
-                return d
-    return None
 
 
 def read_events(directory: str, since: float, until: float) -> list:

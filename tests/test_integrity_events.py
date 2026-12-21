@@ -53,7 +53,6 @@ def test_cpu_at_cap_in_a_guest_fires_on_busy_or_psi_alone():
     g = dict(cpu_at_cap=None, freq_cap_mhz=None, clock="not visible in a guest")
     r = row(receive_queue=Q, cpu_busy_max_pct=97, **g)
     assert causes(r) == ["cpu_at_cap"]
-    assert row(receive_queue=Q, psi_cpu_avg10=25.0, **g)
     assert causes(row(receive_queue=Q, psi_cpu_avg10=25.0, **g)) == ["cpu_at_cap"]
     assert causes(row(receive_queue=Q, **g)) == []
     e = ev.minute_events(row(receive_queue=Q, cpu_busy_max_pct=97, **g), [], [], 1)[0]
@@ -79,13 +78,16 @@ def test_fft_late():
     assert causes(row(fft={"garbled_blocks": 0, "worst_lag": 17.6}), stage="fft") == []
 
 
-def test_minute_burst_needs_a_late_time_in_seconds_0_to_10_and_no_earlier_cause():
+def test_minute_burst_rides_beside_other_causes_when_a_late_start_is_in_seconds_0_to_10():
     t5 = epoch("2026-12-19T21:34:05Z")
     t30 = epoch("2026-12-19T21:34:30Z")
     assert causes(row(receive_queue=Q), [{"fft_late_starts": [t5]}]) == ["minute_burst"]
     assert causes(row(receive_queue=Q), [{"fft_late_starts": [t30]}]) == []
     assert causes(row(receive_queue=Q, compact_stall=1),
-                  [{"fft_late_starts": [t5]}]) == ["compaction"]
+                  [{"fft_late_starts": [t5]}]) == ["compaction", "minute_burst"]
+    fft = row(fft={"garbled_blocks": 9, "worst_lag": 5.0})
+    assert causes(fft, [{"fft_late_starts": [t5]}], stage="fft") == ["fft_late", "minute_burst"]
+    assert causes(fft, [{"fft_late_starts": [t30]}], stage="fft") == ["fft_late"]
 
 
 def test_usb():
@@ -98,7 +100,15 @@ def test_restart_of_a_radiod_or_a_client():
     assert causes(row(receive_queue=Q), [{"restarts": 1}]) == ["restart"]
     assert causes(row(receive_queue=Q), [{"restarts": 0, "radiod_down_s": 0.0}]) == []
     assert causes(row(receive_queue=Q), [], [{"restarts": 1}]) == ["restart"]
-    assert causes(row(receive_queue=Q), [], [{"down_s": 12.0}]) == ["restart"]
+    # a unit down for part of the minute and active now restarted
+    assert causes(row(receive_queue=Q), [],
+                  [{"down_s": 12.0, "active": True}]) == ["restart"]
+
+
+def test_a_stopped_client_unit_is_not_a_restart():
+    stopped = {"down_s": 60.0, "active": False, "nrestarts": 0}
+    assert causes(row(receive_queue=Q), [], [stopped]) == []
+    assert causes(row(receive_queue=Q), [], [{"down_s": 60.0, "active": True}]) == []
 
 
 # --- events -----------------------------------------------------------------
@@ -307,3 +317,22 @@ def test_radiod_row_carries_the_late_start_times():
     from test_integrity_fft_late import row as late_row, LATE, RATE
     r = late_row(RATE, LATE)
     assert isinstance(r["fft_late_starts"], list) and len(r["fft_late_starts"]) == 1
+
+
+def test_sampler_deltas_client_nrestarts_and_keeps_the_demand_map_in_state(tmp_path):
+    s = Lossy()
+    p = {"integrity_dir": str(tmp_path)}
+    src.sample_once(NOW, p, s)
+    n = {"v": 0}
+    base = s.client_lines
+    s.client_lines = lambda now, since: [dict(c, nrestarts=n["v"]) for c in base(now, since)]
+    src.sample_once(NOW + 60, p, s)
+    st = json.loads((tmp_path / "state.json").read_text())
+    assert "restart" not in st["_open_events"][0]["causes"]
+    n["v"] = 1
+    st["_demand"] = {"clients": {"hfdl-recorder": {"status": "b1a-status.local"}}}
+    (tmp_path / "state.json").write_text(json.dumps(st))
+    src.sample_once(NOW + 120, p, s)
+    e = json.loads((tmp_path / "state.json").read_text())["_open_events"]
+    assert any("restart" in x["causes"] for x in e)
+    assert any(x["stream"] == {"status": "b1a-status.local"} for x in e)
