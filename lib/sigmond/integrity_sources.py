@@ -562,19 +562,33 @@ class Sources:
         return integrity_machine.uid_names(pairs)
 
     def cpu_freq(self):
-        """{"cur_khz", "max_khz"} (median across cores), or None in a guest."""
+        """{cpu: {"cur_khz", "max_khz"}} per core, or None in a guest."""
         base = Path("/sys/devices/system/cpu")
-        cur, top = [], []
+        out = {}
         for d in sorted(base.glob("cpu[0-9]*/cpufreq")):
             try:
-                cur.append(int((d / "scaling_cur_freq").read_text()))
-                top.append(int((d / "scaling_max_freq").read_text()))
+                out[int(d.parent.name[3:])] = {
+                    "cur_khz": int((d / "scaling_cur_freq").read_text()),
+                    "max_khz": int((d / "scaling_max_freq").read_text())}
             except (OSError, ValueError):
                 continue
-        if not cur:
-            return None
-        cur.sort()
-        return {"cur_khz": cur[len(cur) // 2], "max_khz": max(top)}
+        return out or None
+
+    def radiod_cpus(self, rids):
+        """{rid: [CPUs radiod@rid holds]} from systemd: the FFT marker in its
+        Environment where sigmond set one (a non-SMT radiod's CPUAffinity
+        also spans the shared worker CPUs; sigmond.cpu reads it the same
+        way), else its CPUAffinity.  Empty where the unit is not pinned."""
+        from .cpu import radiod_fft_cpus_from_env
+        out = {}
+        for rid in rids:
+            text = _run(["systemctl", "show", "-p", "CPUAffinity", "-p", "Environment",
+                         f"radiod@{rid}.service"], timeout=10).stdout
+            props = dict(l.split("=", 1) for l in text.splitlines() if "=" in l)
+            own = radiod_fft_cpus_from_env(props.get("Environment", ""))
+            out[rid] = sorted(own) if own else integrity_capacity.parse_cpus(
+                props.get("CPUAffinity", ""))
+        return out
 
     # -- demand and supply (hourly) ------------------------------------
 
@@ -654,12 +668,8 @@ class Sources:
                  "rmem_max": read("/proc/sys/net/core/rmem_max"),
                  "wmem_max": read("/proc/sys/net/core/wmem_max"),
                  "freq_cap_khz": read("/sys/devices/system/cpu/cpu0/cpufreq/scaling_max_freq")}
-        aff = {}
-        for rid, _addr, _active in self.configured_radiods():
-            out = _run(["systemctl", "show", "-p", "CPUAffinity",
-                        f"radiod@{rid}.service"], timeout=10).stdout
-            aff[rid] = out.strip()
-        texts["radiod_affinity"] = aff
+        cpus = self.radiod_cpus([r[0] for r in self.configured_radiods()])
+        texts["radiod_affinity"] = {rid: ",".join(map(str, c)) for rid, c in cpus.items()}
         ifaces = {}
         for d in sorted(Path("/sys/class/net").glob("*")):
             if d.name != "lo":
@@ -945,8 +955,15 @@ def sample_once(now: float, paths: dict, sources, write: bool = True) -> list:
             [c["client"] for c in clients if integrity_machine.is_active(c)])
         stages, not_counted = integrity_machine.for_role(mrole, counters, not_counted)
         freq = getattr(sources, "cpu_freq", lambda: None)()
+        fenced = set()
+        try:
+            got = getattr(sources, "radiod_cpus", lambda rids: {})([r[0] for r in radiods])
+            fenced = {c for cs in (got or {}).values() for c in cs}
+        except Exception as exc:                                 # noqa: BLE001
+            errors.append(f"radiod-cpus: {exc.__class__.__name__}: {exc}")
         evidence, vstate = integrity_machine.cause_evidence(
-            texts, state.get("_machine"), now, load.get("cpu_busy_max_pct"), freq)
+            texts, state.get("_machine"), now, load.get("cpu_core_busy_pct"), freq,
+            radiod_cpus=fenced)
         mstate["vm"] = vstate["vm"]
         state["_machine"] = mstate
     except Exception as exc:                                     # noqa: BLE001

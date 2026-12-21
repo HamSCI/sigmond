@@ -313,11 +313,18 @@ def stage_counters(texts: dict, prev: dict, now: float, uid_to_client: dict,
     return stages, state, not_counted
 
 
-def cause_evidence(texts: dict, prev: dict, now: float, busy_max_pct,
-                   cpu_freq: Optional[dict]) -> tuple:
+def cause_evidence(texts: dict, prev: dict, now: float, core_busy,
+                   cpu_freq: Optional[dict], radiod_cpus=()) -> tuple:
     """What the cause rules read: (evidence, state for next run).
 
-    ``cpu_freq`` is {"cur_khz", "max_khz"} or None where a guest hides cpufreq."""
+    ``core_busy`` is the load line's per-core busy list.  ``cpu_at_cap``
+    judges the client (worker) cores only: radiod's fenced CPUs
+    (``radiod_cpus``) leave the busy test and the clock test alike, so
+    radiod's own core at 100 % never names the clients' cause.
+    ``cpu_freq`` is {cpu: {"cur_khz", "max_khz"}}, or None where a guest hides
+    cpufreq (Ruling 9: busy or PSI on the worker cores alone suffices).  On
+    bare metal the worker cores count as at the cap when their median clock
+    reaches 95 % of their own cap."""
     texts = texts or {}
     prev = prev if isinstance(prev, dict) else {}
     fresh = _fresh(prev, now)
@@ -325,10 +332,19 @@ def cause_evidence(texts: dict, prev: dict, now: float, busy_max_pct,
     old = prev.get("vm") if isinstance(prev.get("vm"), dict) else {}
     ev = {k: _delta(fresh, vm[k], old.get(k)) for k in _VMSTAT_KEYS}
     ev["psi_cpu_avg10"] = psi_cpu_avg10(texts.get("pressure_cpu"))
-    ev["cpu_busy_max_pct"] = busy_max_pct
-    if cpu_freq and cpu_freq.get("max_khz"):
-        ev["cpu_at_cap"] = cpu_freq["cur_khz"] >= 0.95 * cpu_freq["max_khz"]
-        ev["freq_cap_mhz"] = round(cpu_freq["max_khz"] / 1000.0)
+    fenced = {int(c) for c in radiod_cpus or ()}
+    busy = core_busy if isinstance(core_busy, list) else []
+    workers = [b for i, b in enumerate(busy)
+               if i not in fenced and isinstance(b, (int, float))]
+    ev["cpu_busy_max_pct"] = max(workers) if workers else None
+    ev["radiod_cpus"] = sorted(fenced)
+    clocks = [v for i, v in (cpu_freq or {}).items()
+              if int(i) not in fenced and isinstance(v, dict)
+              and v.get("max_khz") and v.get("cur_khz") is not None]
+    if clocks:
+        ratios = sorted(v["cur_khz"] / v["max_khz"] for v in clocks)
+        ev["cpu_at_cap"] = ratios[len(ratios) // 2] >= 0.95
+        ev["freq_cap_mhz"] = round(max(v["max_khz"] for v in clocks) / 1000.0)
     else:
         ev["cpu_at_cap"] = None
         ev["freq_cap_mhz"] = None

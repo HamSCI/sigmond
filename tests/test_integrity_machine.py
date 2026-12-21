@@ -245,7 +245,7 @@ def test_only_the_roles_stages_appear():
 
 def test_cause_evidence_guest_has_no_clock():
     ev, st = im.cause_evidence({"vmstat": fx("vmstat"), "pressure_cpu": fx("pressure_cpu"),
-                                "thp": "always [madvise] never\n"}, {}, T0, 41.0, None)
+                                "thp": "always [madvise] never\n"}, {}, T0, [41.0], None)
     assert ev["cpu_at_cap"] is None and ev["freq_cap_mhz"] is None
     assert ev["clock"] == "not visible in a guest"
     assert ev["thp"] == "madvise" and ev["cpu_busy_max_pct"] == 41.0
@@ -255,11 +255,70 @@ def test_cause_evidence_guest_has_no_clock():
     assert ev2["compact_stall"] is not None and ev2["compact_stall"] > 0
 
 
+def freqs(*pairs):
+    return {i: {"cur_khz": c, "max_khz": m} for i, (c, m) in enumerate(pairs)}
+
+
 def test_cause_evidence_at_cap_where_cpufreq_exists():
-    ev, _ = im.cause_evidence({}, {}, T0, None, {"cur_khz": 3190000, "max_khz": 3200000})
+    ev, _ = im.cause_evidence({}, {}, T0, None, freqs((3190000, 3200000)))
     assert ev["cpu_at_cap"] is True and ev["freq_cap_mhz"] == 3200
-    ev, _ = im.cause_evidence({}, {}, T0, None, {"cur_khz": 1400000, "max_khz": 3200000})
+    ev, _ = im.cause_evidence({}, {}, T0, None, freqs((1400000, 3200000)))
     assert ev["cpu_at_cap"] is False
+
+
+# --- B3: cpu_at_cap judges the client (worker) cores, not radiod's fence -------
+
+def _cpu_causes(ev_):
+    from sigmond import integrity_events
+    row = {"stages": {"receive_queue": {"x": 3}}, "cause_evidence": ev_}
+    return integrity_events.causes_for("receive_queue", row, [], [])
+
+
+def test_radiod_core_at_full_with_idle_workers_is_not_cpu_at_cap():
+    f = freqs((3200000, 3200000), (3200000, 3200000), (1400000, 3200000), (1400000, 3200000))
+    ev_, _ = im.cause_evidence({}, {}, T0, [100.0, 100.0, 10.0, 12.0], f, radiod_cpus={0, 1})
+    assert ev_["cpu_busy_max_pct"] == 12.0 and ev_["radiod_cpus"] == [0, 1]
+    assert ev_["cpu_at_cap"] is False
+    assert "cpu_at_cap" not in _cpu_causes(ev_)
+
+
+def test_busy_workers_at_their_own_cap_are_cpu_at_cap():
+    # radiod's cores run faster (their own cap); the workers sit at theirs.
+    f = freqs((4500000, 4500000), (4500000, 4500000), (1390000, 1400000), (1400000, 1400000))
+    ev_, _ = im.cause_evidence({}, {}, T0, [20.0, 30.0, 97.0, 95.0], f, radiod_cpus={0, 1})
+    assert ev_["cpu_busy_max_pct"] == 97.0
+    assert ev_["cpu_at_cap"] is True and ev_["freq_cap_mhz"] == 1400
+    assert "cpu_at_cap" in _cpu_causes(ev_)
+
+
+def test_busy_workers_below_their_cap_are_not_cpu_at_cap():
+    f = freqs((4500000, 4500000), (4500000, 4500000), (900000, 3200000), (900000, 3200000))
+    ev_, _ = im.cause_evidence({}, {}, T0, [10.0, 10.0, 97.0, 95.0], f, radiod_cpus={0, 1})
+    assert ev_["cpu_at_cap"] is False
+    assert "cpu_at_cap" not in _cpu_causes(ev_)
+
+
+def test_in_a_guest_busy_workers_alone_suffice():
+    ev_, _ = im.cause_evidence({}, {}, T0, [100.0, 100.0, 96.0], None, radiod_cpus={0, 1})
+    assert ev_["cpu_busy_max_pct"] == 96.0 and ev_["cpu_at_cap"] is None
+    assert "cpu_at_cap" in _cpu_causes(ev_)
+    ev_, _ = im.cause_evidence({}, {}, T0, [100.0, 100.0, 15.0], None, radiod_cpus={0, 1})
+    assert "cpu_at_cap" not in _cpu_causes(ev_)
+
+
+def test_the_sampler_passes_core_busy_and_radiod_cpus(tmp_path, monkeypatch):
+    seen = {}
+    real = im.cause_evidence
+
+    def spy(texts, prev, now, core_busy, cpu_freq, radiod_cpus=()):
+        seen.update(core_busy=core_busy, radiod_cpus=set(radiod_cpus))
+        return real(texts, prev, now, core_busy, cpu_freq, radiod_cpus)
+
+    monkeypatch.setattr(im, "cause_evidence", spy)
+    fake = Sources(radiods=[("b4", "b4-status.local")])
+    fake.radiod_cpus = lambda rids: {"b4": [0, 1]}
+    src.sample_once(T0, {"integrity_dir": str(tmp_path)}, fake)
+    assert seen["radiod_cpus"] == {0, 1}
 
 
 def test_machine_row_carries_stages_and_evidence(tmp_path):

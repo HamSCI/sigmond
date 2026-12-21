@@ -154,7 +154,7 @@ def _cited(cause: str, row: dict, radiod_rows: list, client_lines: list) -> dict
     ev = row.get("cause_evidence") or {}
     keys = {"compaction": ("compact_stall", "pgscan_direct", "thp"),
             "cpu_at_cap": ("cpu_busy_max_pct", "psi_cpu_avg10", "cpu_at_cap",
-                           "freq_cap_mhz", "clock")}.get(cause, ())
+                           "freq_cap_mhz", "clock", "radiod_cpus")}.get(cause, ())
     out = {k: ev[k] for k in keys if k in ev}
     if cause == "fragmentation":
         out.update({k: v for k, v in _stage(row, "wire").items()
