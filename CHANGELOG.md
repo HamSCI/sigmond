@@ -10,7 +10,7 @@ what has run on real hardware.  A release that no station has yet installed says
 
 ---
 
-## sigmond v3.99.1 (draft)
+## sigmond v3.99.1 — blessed 2026-12-20
 
 ### What moves, and why
 
@@ -42,7 +42,15 @@ what has run on real hardware.  A release that no station has yet installed says
 
 - Test shim with the same lock and settings on KJ6MKI, AI6VN-1, KPH1 and KPH2, 12 h
   (2026-12-19 00:18-12:46Z): zero reader stalls, zero sample loss.  Before, KJ6MKI stalled
-  19 times in 19.5 h.  The release build itself: not yet on a station.
+  19 times in 19.5 h.
+- The release build on AC0G-B4 and SIGMA, 24 h (aligned 2026-12-19 20:22-20:23Z, checked
+  2026-12-20 20:27Z).  On both: `smd align --verify` passed; no failed units; radiod never
+  restarted; radiod held its memory locked (5.2 GB on SIGMA, 4.5 GB on B4) and the kernel
+  settings stayed in force, with `smd doctor` reporting nothing about them.  radiod's
+  per-minute FFT check overwrote 0 blocks in 1,440 minutes on each, worst lag 0.80 of 3.8
+  blocks; no USB failures, no zero-filled samples.  The hourly gap count read 0 in every hour
+  after the align on both.  At the align on B4, a file in an `upload-held/` GRAPE
+  package listed as pinned for the trim.
 
 ---
 
