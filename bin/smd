@@ -8942,7 +8942,10 @@ def _align_verify(args) -> int:
 
     Exit 0 when both are VALID and the gap row was written at least an
     hour after the alignment (the row covers the trailing hour) (the live record's `at`, else the record's own `at`); 1
-    otherwise; 2 when there is no aligned record to measure from."""
+    otherwise; 2 when there is no aligned record to measure from.
+
+    v3.100: on a station without hf-timestd no gap sampler runs, so gaps
+    reads n/a (`heartbeat.gaps_not_applicable`) and uploads alone decide."""
     import json
     from datetime import datetime, timezone
     from sigmond import align_apply, heartbeat
@@ -8960,12 +8963,16 @@ def _align_verify(args) -> int:
     which = 'live record' if live and live.get('at') else 'alignment record'
     print(f'smd align --verify — aligned {rec.get("release") or "?"} at {at_text} ({which})')
 
-    try:
-        gap_raw = heartbeat._read_gap_tsv()
-        gaps = heartbeat._map_gaps(gap_raw)
-    except heartbeat.ReaderUnavailable as exc:
-        gap_raw = {}
-        gaps = {'verdict': 'INDETERMINATE', 'reason': str(exc)}
+    gaps_na = heartbeat.gaps_not_applicable(heartbeat.HeartbeatPaths())
+    gap_raw = {}
+    if gaps_na:
+        gaps = {'verdict': 'n/a', 'reason': gaps_na}
+    else:
+        try:
+            gap_raw = heartbeat._read_gap_tsv()
+            gaps = heartbeat._map_gaps(gap_raw)
+        except heartbeat.ReaderUnavailable as exc:
+            gaps = {'verdict': 'INDETERMINATE', 'reason': str(exc)}
     try:
         uploads = heartbeat._map_uploads(heartbeat._read_backlog(heartbeat.HeartbeatPaths()))
     except heartbeat.ReaderUnavailable as exc:
@@ -8990,6 +8997,8 @@ def _align_verify(args) -> int:
     if row_utc and not newer:
         print('  gap sampler has not run since the alignment — '
               're-run --verify after the next hour')
+    if gaps_na:
+        return 0 if uploads['verdict'] == 'VALID' else 1
     ok = gaps['verdict'] == 'VALID' and uploads['verdict'] == 'VALID' and newer
     return 0 if ok else 1
 

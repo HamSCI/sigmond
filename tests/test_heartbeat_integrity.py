@@ -1,4 +1,4 @@
-"""The heartbeat's integrity block, kept out of the rollup; timing names its
+"""The heartbeat's integrity block, counted in the rollup; timing names its
 A-level (plan Task 6)."""
 import json
 from datetime import datetime, timezone
@@ -49,10 +49,13 @@ def test_integrity_is_a_station_block():
         heartbeat_schema.BLOCK_NAMES.index("gaps") + 1
 
 
-def test_integrity_not_in_rollup():
+def test_integrity_counts_in_rollup():
+    """No tolerable loss level (Michael, 12-19): a lost transfer turns the
+    headline INVALID, and the headline names the integrity block."""
     blocks = {n: valid() for n in heartbeat_schema.BLOCK_NAMES}
     blocks["integrity"] = {"verdict": "INVALID", "reason": "b4: input 1 xfer"}
-    assert rollup(blocks)["verdict"] == "VALID"
+    assert rollup(blocks) == {"verdict": "INVALID",
+                              "reason": "integrity: b4: input 1 xfer"}
 
 
 def test_integrity_block_validates():

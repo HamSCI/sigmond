@@ -18,6 +18,11 @@ Three rules shape everything below.
    ``verdict=INDETERMINATE`` with the exception in the reason.  A block
    that vanished on failure would let a broken probe read as a clean
    bill of health, which is the exact defect class this exists to catch.
+   One exception, and it is a positive fact, not a failure: a block with
+   nothing to measure on this station (gaps without hf-timestd, integrity
+   without a radiod) raises ``NotApplicable``; the block is left out and
+   the envelope's ``not_applicable`` says why.  A check that cannot tell
+   (an unreadable directory) never counts as "not applicable".
 3. **Verdicts are worst-wins.**  The rollup is the worst block, named,
    with that block's reason — so the one line an operator reads always
    points at the evidence.
@@ -54,6 +59,10 @@ AUTHORITY_PATH = "/run/hf-timestd/authority.json"
 AUTHORITY_FRESHNESS_SEC = 60.0
 
 GAP_TSV_PATH = "/var/log/gap-hourly.tsv"
+# Present when hf-timestd is installed: the gap sampler reads its sidecars.
+HF_TIMESTD_DIR = "/opt/git/sigmond/hf-timestd"
+# radiod@<id>.conf here means this station runs a radiod to watch.
+RADIO_CONF_DIR = "/etc/radio"
 # The sample-integrity sampler's rows (sigmond.integrity_sources).
 INTEGRITY_DIR = "/var/lib/sigmond/integrity"
 # The sampler runs every minute; three minutes without a row means it stopped.
@@ -65,10 +74,11 @@ INTEGRITY_TRANSFER_SAMPLES = 259_200
 # Say "close" when radiod's FFT passed this share of the lag that garbles
 # input, as sigmond.fft_late.CLOSE (a test pins the match; not imported, above).
 FFT_LAG_CLOSE = 0.8
-# Blocks the board shows but the headline ignores.  `integrity` stays out
-# until Michael sets the tolerable loss level (12-12): with a zero threshold a
-# single zero block would turn most stations' headline INVALID for an hour.
-ROLLUP_EXCLUDED = ("integrity",)
+# Blocks the board shows but the headline ignores.  None now: `integrity`
+# was held out (12-12) until Michael set the tolerable loss level, and on
+# 12-19 he set it: no level is tolerable.  A single lost transfer or zero
+# block turns the headline INVALID for the hour, which is the point.
+ROLLUP_EXCLUDED = ()
 # 2x the sampler's hourly cadence: one missed run is a hiccup, two means
 # the sampler is not running and the last row is no longer evidence.
 GAP_ROW_MAX_AGE_SEC = 7200
@@ -94,6 +104,13 @@ SPOOL_MAX_AGE_SEC = 24 * 3600
 
 _EMITTED_AT_FORMAT = "%Y-%m-%dT%H:%M:%SZ"
 _FILENAME_STAMP_FORMAT = "%Y%m%dT%H%M%SZ"
+
+
+class NotApplicable(Exception):
+    """This station has nothing the block measures: gaps without hf-timestd,
+    integrity without a radiod.  ``assemble`` leaves the block out (so it
+    cannot drag the headline to INDETERMINATE) and records the reader's
+    sentence under the envelope's ``not_applicable``."""
 
 
 class ReaderUnavailable(Exception):
@@ -126,6 +143,8 @@ class HeartbeatPaths:
     hs_uploader_src: str = HS_UPLOADER_SRC
     spool_dir: str = SPOOL_DIR
     drift_json: str = DRIFT_JSON_PATH
+    hf_timestd_dir: str = HF_TIMESTD_DIR
+    radio_conf_dir: str = RADIO_CONF_DIR
 
 
 # ---------------------------------------------------------------------------
@@ -161,8 +180,12 @@ def assemble(now, config: dict, readers, uptime_s: Optional[float] = None) -> di
     emitted = _as_utc(now)
 
     blocks: Dict[str, dict] = {}
+    not_applicable: Dict[str, str] = {}
     for name in BLOCK_NAMES:
-        blocks[name] = _assemble_block(name, readers)
+        try:
+            blocks[name] = _assemble_block(name, readers)
+        except NotApplicable as exc:
+            not_applicable[name] = str(exc)
 
     grid = config.get("grid")
     if isinstance(grid, str):
@@ -186,6 +209,8 @@ def assemble(now, config: dict, readers, uptime_s: Optional[float] = None) -> di
         "uptime_s": uptime_s,
         "rollup": rollup(blocks),
         "blocks": blocks,
+        # Additive: only when some block does not apply here.
+        **({"not_applicable": not_applicable} if not_applicable else {}),
     }
 
 
@@ -243,6 +268,8 @@ def _assemble_block(name: str, readers) -> dict:
         reader = _reader(readers, name)
         raw = reader()
         return _MAPPERS[name](raw)
+    except NotApplicable:
+        raise
     except ReaderUnavailable as exc:
         # Verbatim: the reader already said the useful thing.
         return _block("INDETERMINATE", str(exc))
@@ -1350,8 +1377,8 @@ def default_readers(paths: Optional[HeartbeatPaths] = None,
         "manifest": lambda: _read_manifest(paths),
         "timing": lambda: _with_levels(_read_authority(paths.authority_json),
                                        paths.integrity_dir),
-        "gaps": lambda: _read_gap_tsv(paths.gap_tsv),
-        "integrity": lambda: _read_integrity(paths.integrity_dir),
+        "gaps": lambda: _read_gaps(paths),
+        "integrity": lambda: _read_integrity_here(paths),
         "uploads": _uploads,
         "doctor": doctor_reader or _doctor_not_wired,
         "resources": _read_resources,
@@ -1605,6 +1632,35 @@ def _with_levels(raw, directory: str, now: Optional[float] = None):
                       "a_measured": r.get("a_measured")}
             break
     return dict(raw, integrity_levels=levels)
+
+
+def gaps_not_applicable(paths: Optional[HeartbeatPaths] = None) -> Optional[str]:
+    """Why the gaps block does not apply here, or None when it does.  The gap
+    sampler counts hf-timestd's sidecars; without hf-timestd it has none."""
+    paths = paths or HeartbeatPaths()
+    if not os.path.isdir(paths.hf_timestd_dir):
+        return "no hf-timestd on this station"
+    return None
+
+
+def _read_gaps(paths: HeartbeatPaths) -> dict:
+    why = gaps_not_applicable(paths)
+    if why:
+        raise NotApplicable(why)
+    return _read_gap_tsv(paths.gap_tsv)
+
+
+def _read_integrity_here(paths: HeartbeatPaths) -> dict:
+    try:
+        names = os.listdir(paths.radio_conf_dir)
+    except FileNotFoundError:
+        names = []
+    except OSError:
+        # Cannot tell: measure, and let the reader say what it finds.
+        names = ["radiod@?.conf"]
+    if not any(n.startswith("radiod@") and n.endswith(".conf") for n in names):
+        raise NotApplicable("no radiod on this station")
+    return _read_integrity(paths.integrity_dir)
 
 
 def _read_gap_tsv(path: str = GAP_TSV_PATH, now: Optional[float] = None) -> dict:

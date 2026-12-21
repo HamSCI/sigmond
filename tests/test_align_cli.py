@@ -3669,7 +3669,7 @@ def _write_aligned(tmp, at="2026-09-24T12:00:00Z", live_at=None):
 
 
 class AlignVerifyTests(unittest.TestCase):
-    def _verify(self, aligned_path, gap_raw, backlog_raw):
+    def _verify(self, aligned_path, gap_raw, backlog_raw, gaps_na=None):
         from sigmond import heartbeat
         gap = (mock.patch("sigmond.heartbeat._read_gap_tsv", side_effect=gap_raw)
                if isinstance(gap_raw, Exception)
@@ -3679,6 +3679,7 @@ class AlignVerifyTests(unittest.TestCase):
         # --verify must never fall through to the dry run: that would
         # reach the network and this box's own checkouts.
         with gap, mock.patch("sigmond.heartbeat._read_backlog", m_backlog), \
+             mock.patch("sigmond.heartbeat.gaps_not_applicable", return_value=gaps_na), \
              mock.patch("sigmond.align.fetch_release",
                         side_effect=AssertionError("--verify reached the dry run")), \
              mock.patch.object(smd, "_align_live_state",
@@ -3752,6 +3753,27 @@ class AlignVerifyTests(unittest.TestCase):
         self.assertEqual(rc, 1)
         self.assertIn("INDETERMINATE", out)
         self.assertIn("gap-hourly.tsv missing", out)
+
+    def test_gaps_not_applicable_reads_na_and_uploads_alone_decide(self):
+        # v3.100: a station without hf-timestd has no gap sampler to wait
+        # for; --verify says so and judges by uploads alone.
+        with tempfile.TemporaryDirectory() as tmp:
+            p = _write_aligned(tmp, live_at="2026-09-24T12:05:00Z")
+            rc, out = self._verify(p, AssertionError("read the gap TSV"),
+                                   self.GOOD_BACKLOG,
+                                   gaps_na="no hf-timestd on this station")
+        self.assertEqual(rc, 0)
+        self.assertIn("  gaps:    n/a — no hf-timestd on this station", out)
+        self.assertNotIn("has not run since", out)
+
+    def test_gaps_not_applicable_still_needs_valid_uploads(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p = _write_aligned(tmp, live_at="2026-09-24T12:05:00Z")
+            rc, out = self._verify(p, AssertionError("read the gap TSV"),
+                                   {"readable": False},
+                                   gaps_na="no hf-timestd on this station")
+        self.assertEqual(rc, 1)
+        self.assertIn("n/a", out)
 
     def test_no_aligned_record_exits_2(self):
         with tempfile.TemporaryDirectory() as tmp:
