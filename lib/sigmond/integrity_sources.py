@@ -723,6 +723,9 @@ def _load_state(path: Path) -> dict:
 
 def _save_state(path: Path, state: dict) -> None:
     fd, tmp = tempfile.mkstemp(dir=str(path.parent), prefix=".state.")
+    # mkstemp makes 0600; doctor and align read the open events here as the
+    # operator, so the state must stay readable (A1).
+    os.fchmod(fd, integrity_events.SHARED_MODE)
     with os.fdopen(fd, "w") as fh:
         json.dump(state, fh)
     os.replace(tmp, path)
@@ -986,9 +989,9 @@ def sample_once(now: float, paths: dict, sources, write: bool = True) -> list:
 
     if write:
         day = datetime.fromtimestamp(now, tz=timezone.utc).strftime("%Y%m%d")
-        with open(directory / f"{day}.jsonl", "a", encoding="utf-8") as fh:
-            for line in out:
-                fh.write(json.dumps(line, separators=(",", ":")) + "\n")
+        integrity_events.append_shared(
+            directory / f"{day}.jsonl",
+            "".join(json.dumps(line, separators=(",", ":")) + "\n" for line in out))
         integrity_events.append_closed(directory, closed)
         state["_last_run"] = now
         state["_sidecar_mtime"] = sidecar_mtime

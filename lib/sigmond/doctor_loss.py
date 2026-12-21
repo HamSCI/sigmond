@@ -276,7 +276,11 @@ def run(directory: str, hours: float, since: Optional[str], now: float,
         return (f"Loss, {machine}: {directory} is missing; the integrity sampler never "
                 "ran here.  Nothing counted.", 1)
     rows = read_rows(directory, start, now)
-    events = integrity_events.read_events(directory, start, now)
+    try:
+        events = integrity_events.read_events(directory, start, now)
+    except (OSError, ValueError) as exc:
+        return (f"Loss, {machine}: cannot read the events in {directory} "
+                f"({exc.__class__.__name__}: {exc}).  Nothing can be said about loss.", 1)
     mrow = _newest(rows, "machine")
     if mrow and mrow.get("machine"):
         machine = mrow["machine"]

@@ -237,14 +237,29 @@ def event_day(e: dict) -> str:
     return re.sub(r"-", "", (e.get("t") or "")[:10])
 
 
+#: Mode of every file the sampler writes.  Doctor and align run as the
+#: operator, not as the sampler's account, and must read them all.
+SHARED_MODE = 0o644
+
+
+def append_shared(path, text: str) -> None:
+    """Append ``text`` to ``path``, which ends mode 0644 whatever the umask."""
+    fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_CLOEXEC, SHARED_MODE)
+    try:
+        os.fchmod(fd, SHARED_MODE)
+        os.write(fd, text.encode("utf-8"))
+    finally:
+        os.close(fd)
+
+
 def append_closed(directory: Path, closed: list) -> None:
     """One line per event, in the file of the day it started; never rewritten."""
     for e in closed:
         day = event_day(e)
         if not re.fullmatch(r"\d{8}", day):
             continue
-        with open(Path(directory) / f"events-{day}.jsonl", "a", encoding="utf-8") as fh:
-            fh.write(json.dumps(e, separators=(",", ":")) + "\n")
+        append_shared(Path(directory) / f"events-{day}.jsonl",
+                      json.dumps(e, separators=(",", ":")) + "\n")
 
 
 NOTES_FILE = "events-notes.jsonl"
@@ -337,6 +352,9 @@ def _write_note(d, line: bytes, drop) -> None:
             st = os.fstat(fd)
             if not stat.S_ISREG(st.st_mode) or st.st_nlink != 1:
                 raise OSError(f"{NOTES_FILE} is not a plain single-link file")
+            if st.st_uid == os.geteuid() and st.st_mode & SHARED_MODE != SHARED_MODE:
+                # A tight umask must not hide the notes from other readers.
+                os.fchmod(fd, (st.st_mode | SHARED_MODE) & 0o777)
             os.write(fd, line)
         finally:
             os.close(fd)
@@ -373,6 +391,9 @@ def read_events(directory: str, since: float, until: float) -> list:
 
 
 def _read_events(directory: str, since: float, until: float) -> list:
+    """Raises OSError or ValueError when an events file or state.json exists
+    but cannot be read: a reader blind to the open events must never answer
+    "no events".  A file that vanished (pruned meanwhile) reads as absent."""
     d = Path(directory)
     out = []
 
@@ -386,7 +407,7 @@ def _read_events(directory: str, since: float, until: float) -> list:
             continue
         try:
             lines = path.read_text().splitlines()
-        except OSError:
+        except FileNotFoundError:
             continue
         for line in lines:
             try:
@@ -397,7 +418,7 @@ def _read_events(directory: str, since: float, until: float) -> list:
                 out.append(e)
     try:
         state = json.loads((d / "state.json").read_text())
-    except (OSError, ValueError):
+    except FileNotFoundError:
         state = {}
     for e in (state.get("_open_events") or []) if isinstance(state, dict) else []:
         if isinstance(e, dict) and inside(e):

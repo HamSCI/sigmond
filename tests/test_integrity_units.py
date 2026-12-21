@@ -33,6 +33,8 @@ def test_service_oneshot_unprivileged_and_sandboxed():
     assert s["Service"]["Nice"] == "10"
     assert s["Service"]["ExecStart"] == "/usr/local/sbin/sigmond-integrity"
     assert "ConditionPathExistsGlob" not in s["Unit"]
+    # Doctor and align read these files as the operator (A1).
+    assert s["Service"]["UMask"] == "0022"
 
 
 def test_install_sh_wires_it():

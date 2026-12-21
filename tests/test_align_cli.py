@@ -3793,6 +3793,15 @@ class AlignVerifyTests(unittest.TestCase):
         self.assertEqual(rc, 1)
         self.assertIn("1 events since the alignment, 1 without a note", out)
 
+    def test_unreadable_state_file_is_indeterminate(self):
+        # The open events live in state.json; one the reader cannot open must
+        # never read as "no loss" (A1).
+        with tempfile.TemporaryDirectory() as idir:
+            os.mkdir(os.path.join(idir, "state.json"))
+            rc, out = self._loss_run([], integrity_dir=idir)
+        self.assertEqual(rc, 1)
+        self.assertIn("  loss:    INDETERMINATE", out)
+
     def test_stale_machine_row_is_indeterminate(self):
         rc, out = self._loss_run([], machine_utc="2026-09-24T12:00:00Z")
         self.assertEqual(rc, 1)

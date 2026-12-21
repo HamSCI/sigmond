@@ -305,6 +305,49 @@ def test_sampler_keeps_open_events_and_writes_a_closed_one_once(tmp_path):
     assert len(day.read_text().splitlines()) == 1            # never rewritten
 
 
+def test_sampler_files_stay_readable_whatever_the_umask(tmp_path):
+    """Doctor and align run as the operator, not as sigmond: every file they
+    read must stay world-readable even under a tight umask (A1)."""
+    old = os.umask(0o077)
+    try:
+        s = Lossy()
+        p = {"integrity_dir": str(tmp_path)}
+        src.sample_once(NOW, p, s)
+        src.sample_once(NOW + 60, p, s)
+        s.load_texts = lambda: {"udp_sockets": "sl\n 0: 0100007F:1F90 0 0 0 0 0 1001 0 555 "
+                                f"1 0 0 {s.drops}\n"}
+        src.sample_once(NOW + 120, p, s)                    # closes the event
+    finally:
+        os.umask(old)
+    for name in ("state.json", "20261212.jsonl", "events-20261212.jsonl"):
+        assert (tmp_path / name).stat().st_mode & 0o777 == 0o644, name
+
+
+def test_a_note_file_stays_readable_whatever_the_umask(tmp_path):
+    closed, _ = _noted_dir(tmp_path)
+    old = os.umask(0o077)
+    try:
+        ev.add_note(str(tmp_path), closed["id"], "x", "mjh", NOW)
+    finally:
+        os.umask(old)
+    assert (tmp_path / ev.NOTES_FILE).stat().st_mode & 0o044 == 0o044
+
+
+def test_an_unreadable_state_file_raises_never_reads_as_no_events(tmp_path):
+    """A reader that cannot see the open events must not answer "none" (A1)."""
+    (tmp_path / "state.json").mkdir()                   # exists, cannot be read
+    with pytest.raises(OSError):
+        ev.read_events(str(tmp_path), 0.0, NOW)
+    (tmp_path / "state.json").rmdir()
+    assert ev.read_events(str(tmp_path), 0.0, NOW) == []  # absent: nothing open
+
+
+def test_an_unreadable_event_file_raises(tmp_path):
+    (tmp_path / "events-20261219.jsonl").mkdir()
+    with pytest.raises(OSError):
+        ev.read_events(str(tmp_path), 0.0, NOW)
+
+
 def test_prune_covers_event_files_but_never_the_notes(tmp_path):
     for name in ("20260101", "20261211"):
         (tmp_path / f"{name}.jsonl").write_text("")

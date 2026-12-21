@@ -13,6 +13,9 @@ SupplementaryGroups=systemd-journal
 NoNewPrivileges=yes
 ProtectSystem=strict
 ReadWritePaths=/var/lib/sigmond/integrity
+# Doctor and align read the rows, events and state as the operator; the
+# sampler also sets 0644 on each file it writes, whatever the umask.
+UMask=0022
 PrivateTmp=yes
 ProtectKernelTunables=yes
 ProtectControlGroups=yes

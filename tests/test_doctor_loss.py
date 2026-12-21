@@ -181,6 +181,13 @@ def test_run_absent_directory_does_not_crash(tmp_path):
     assert rc == 1 and "never ran" in text
 
 
+def test_run_with_an_unreadable_state_file_exits_1(tmp_path):
+    d, _ = write_dir(tmp_path)
+    (d / "state.json").mkdir()                          # exists, cannot be read
+    text, rc = doctor_loss.run(str(d), 24, None, NOW, "AC0G-B2")
+    assert rc == 1 and "cannot read" in text
+
+
 def test_since_overrides_hours(tmp_path):
     d, _ = write_dir(tmp_path)
     text, _ = doctor_loss.run(str(d), 24, "2026-12-19T22:00Z", NOW, "AC0G-B2")
