@@ -324,7 +324,7 @@ def test_a_deadline_hit_keeps_earlier_entries_and_leaves_the_pass_due(tmp_path, 
                                                          else "b4-status.local")
         assert entry["status"] == want, name
     assert st["_demand_at"] == first_at                      # still due
-    assert "run deadline" in next(r for r in out if r["kind"] == "demand")["unknown"].values()
+    assert "demand" not in kinds(out)                        # F1: rows wait for the round
     # The next run starts elsewhere in the list: no client always comes last.
     calls.clear()
     src.sample_once(NOW + 3660, p(tmp_path), s)
@@ -391,3 +391,82 @@ def test_sources_supply_texts_stops_its_radiod_loop_at_the_deadline(monkeypatch)
     monkeypatch.setattr(src.Sources, "radiod_cpus", fake_cpus)
     texts = src.Sources().supply_texts(deadline=0.0)          # already past
     assert calls == [] and texts["radiod_affinity"] is None
+
+
+# -- F1: completion accumulates across passes ---------------------------------
+
+def _slow_three(clock, step=30.0):
+    s = _three()
+    calls = []
+    real = s.client_inventory
+
+    def slow(name):
+        calls.append(name)
+        clock.t += step
+        return real(name)
+
+    s.client_inventory = slow
+    return s, calls
+
+
+def test_inventories_needing_three_passes_complete_in_three_then_rest(tmp_path, monkeypatch):
+    clock = Clock()
+    monkeypatch.setattr(src.time, "monotonic", clock)
+    s, calls = _slow_three(clock)
+    outs = [src.sample_once(NOW + 60 * i, p(tmp_path), s) for i in range(3)]
+    assert len(calls) == 3 and len(set(calls)) == 3           # each client read once
+    assert [kinds(o).count("demand") for o in outs] == [0, 0, 1]
+    assert [kinds(o).count("supply") for o in outs] == [0, 0, 1]
+    d = next(r for r in outs[2] if r["kind"] == "demand")
+    assert d["unknown"] == {}                                 # every client read
+    assert len(d["streams_in"]) == 3
+    st = json.loads((tmp_path / "state.json").read_text())
+    assert st["_demand_at"] == NOW + 120 and "_demand_round" not in st
+    calls.clear()
+    for i in range(3, 10):                                    # not due till the hour
+        assert "demand" not in kinds(src.sample_once(NOW + 60 * i, p(tmp_path), s))
+    assert calls == []
+
+
+def test_an_incomplete_pass_writes_no_rows_and_keeps_the_hour_load(tmp_path, monkeypatch):
+    clock = Clock()
+    monkeypatch.setattr(src.time, "monotonic", clock)
+    s, calls = _slow_three(clock)
+    src.sample_once(NOW, p(tmp_path), s)
+    out = src.sample_once(NOW + 60, p(tmp_path), s)
+    assert "demand" not in kinds(out) and "supply" not in kinds(out)
+    st = json.loads((tmp_path / "state.json").read_text())
+    assert len(st["_hour_load"]) == 2                         # never reset mid-round
+    assert "_demand_at" not in st
+
+
+def test_a_client_already_read_is_not_rerun_on_the_resumed_pass(tmp_path, monkeypatch):
+    clock = Clock()
+    monkeypatch.setattr(src.time, "monotonic", clock)
+    s = _three()
+    calls = []
+    real = s.client_inventory
+
+    def timed(name):                    # hf-timestd answers fast, the rest slowly
+        calls.append(name)
+        clock.t += 5.0 if name == "hf-timestd" else 30.0
+        return real(name)
+
+    s.client_inventory = timed
+    src.sample_once(NOW, p(tmp_path), s)
+    assert calls == ["hf-timestd", "psk-recorder"]
+    calls.clear()
+    src.sample_once(NOW + 60, p(tmp_path), s)
+    assert calls == ["wspr-recorder"]
+
+
+def test_a_round_older_than_an_hour_starts_fresh(tmp_path, monkeypatch):
+    clock = Clock()
+    monkeypatch.setattr(src.time, "monotonic", clock)
+    s, calls = _slow_three(clock)
+    src.sample_once(NOW, p(tmp_path), s)
+    calls.clear()
+    src.sample_once(NOW + 3700, p(tmp_path), s)
+    st = json.loads((tmp_path / "state.json").read_text())
+    assert st["_demand_round"]["started"] == NOW + 3700
+    assert list(st["_demand_round"]["invs"]) == calls        # only this pass's read
