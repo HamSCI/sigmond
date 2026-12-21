@@ -32,7 +32,7 @@ def test_service_oneshot_unprivileged_and_sandboxed():
     assert s["Service"]["PrivateTmp"] == "yes"
     assert s["Service"]["Nice"] == "10"
     assert s["Service"]["ExecStart"] == "/usr/local/sbin/sigmond-integrity"
-    assert s["Unit"]["ConditionPathExistsGlob"] == "/etc/radio/radiod@*.conf"
+    assert "ConditionPathExistsGlob" not in s["Unit"]
 
 
 def test_install_sh_wires_it():

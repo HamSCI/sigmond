@@ -26,7 +26,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Optional
 
-from . import integrity
+from . import integrity, integrity_machine
 
 INTEGRITY_DIR = "/var/lib/sigmond/integrity"
 RAW_BUFFER = "/var/lib/timestd/raw_buffer"
@@ -539,6 +539,16 @@ class Sources:
                           "nrestarts": d["nrestarts"], "active": d.get("active")})
         return lines
 
+    def station_name(self):
+        """[station] name from coordination.toml, or None."""
+        import tomllib
+        try:
+            with open(COORDINATION_PATH, "rb") as fh:
+                raw = tomllib.load(fh)
+        except (OSError, ValueError):
+            return None
+        return str((raw.get("station") or {}).get("name") or "") or None
+
     def authority(self):
         # A stale snapshot says nothing about the T-level now; treat it as
         # absent rather than let it claim a floor the station may have lost.
@@ -726,6 +736,13 @@ def sample_once(now: float, paths: dict, sources, write: bool = True) -> list:
         c.get("active") if "active" in c else c.get("down_s") == 0)]
     load, state["_load"] = load_minute(texts, state.get("_load"), now, iface, active)
     out.append(load)
+    try:
+        station = getattr(sources, "station_name", lambda: None)()
+    except Exception:                                            # noqa: BLE001
+        station = None
+    mrole = integrity_machine.role(radiods, clients)
+    out.append(integrity_machine.machine_row(
+        now, mrole, radiods, clients, {}, [], name=station))
     sampler = {"kind": "sampler", "utc": integrity._utc_text(now),
                "radiods": len(radiods),
                "cpu_s": round(time.process_time() - cpu0, 4),
@@ -759,7 +776,9 @@ def main(argv=None) -> int:
     lines = sample_once(time.time(), paths, Sources(), write=not args.dry_run)
     if args.dry_run:
         if not any(l.get("kind") == "radiod" for l in lines):
-            print("no radiod running")
+            role_ = next((l.get("role") for l in lines
+                          if l.get("kind") == "machine"), "none")
+            print(f"no radiod here; machine role: {role_}")
         for line in lines:
             print(json.dumps(line))
     return 0
