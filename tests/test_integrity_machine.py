@@ -60,7 +60,7 @@ def test_sample_once_writes_a_machine_row_with_no_radiod(tmp_path):
 
 def test_sample_once_uses_station_name_and_radiods(tmp_path):
     s = Sources(radiods=[("b4", "b4-status.local")], station="AC0G-B4",
-                clients=[{"client": "c.service", "active": True}])
+                clients=[{"kind": "client", "client": "c.service", "active": True}])
     lines = src.sample_once(NOW, {"integrity_dir": str(tmp_path)}, s)
     m = [l for l in lines if l["kind"] == "machine"][0]
     assert m["machine"] == "AC0G-B4" and m["role"] == "both"
