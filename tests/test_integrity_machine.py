@@ -91,11 +91,11 @@ def sock(uid, drops, inode=1234):
             f"00000000  {uid}        0 {inode} 2 0000000000000000 {drops}")
 
 
-def snmp(reasm_fails=0, reasm_timeout=0):
+def snmp(reasm_fails=0, reasm_timeout=0, in_errors=0, rcvbuf=0):
     return ("Ip: Forwarding DefaultTTL ReasmTimeout ReasmReqds ReasmOKs ReasmFails\n"
             f"Ip: 2 64 {reasm_timeout} 0 0 {reasm_fails}\n"
             "Udp: InDatagrams NoPorts InErrors OutDatagrams RcvbufErrors SndbufErrors\n"
-            "Udp: 5 0 0 5 0 0\n")
+            f"Udp: 5 0 {in_errors} 5 {rcvbuf} 0\n")
 
 
 def texts(drops=0, reasm_fails=0, socks=None):
@@ -118,8 +118,8 @@ def test_vmstat_from_real_text():
 
 
 def test_real_udp_files_parse():
-    d = im.socket_drops([fx("udp"), fx("udp6")], {})
-    assert d and all(k.startswith("uid:") for k in d)
+    d = im.socket_table([fx("udp"), fx("udp6")])
+    assert d and all(isinstance(uid, int) and isinstance(n, int) for uid, n in d.values())
 
 
 def test_psi_avg10_from_real_text():
@@ -127,8 +127,64 @@ def test_psi_avg10_from_real_text():
 
 
 def test_socket_drops_by_client_uid():
-    udp = HEADER + "\n" + sock(1003, 7) + "\n" + sock(1003, 5) + "\n" + sock(999, 1)
-    assert im.socket_drops([udp, ""], {1003: "wspr-recorder"}) == {"wspr-recorder": 12, "uid:999": 1}
+    """The per-socket table sums by uid in stage_counters (socket_drops left
+    with no production caller, C3)."""
+    assert not hasattr(im, "socket_drops")
+    body = [sock(1003, 7, inode=1), sock(1003, 5, inode=2), sock(999, 1, inode=3)]
+    _, st, _ = im.stage_counters(texts(socks=body), {}, T0, UIDS, [], None)
+    body = [sock(1003, 9, inode=1), sock(1003, 8, inode=2), sock(999, 2, inode=3)]
+    s, _, _ = im.stage_counters(texts(socks=body), st, T0 + 60, UIDS, [], None)
+    assert s["receive_queue"]["wspr-recorder"] == 5 and s["receive_queue"]["uid:999"] == 1
+
+
+def test_wire_in_errors_leave_out_the_receive_queue_drops():
+    """Linux bumps Udp InErrors with every RcvbufErrors; the receive queue
+    already counts those, so the wire keeps only the rest (B1)."""
+    t = lambda i, r: dict(texts(), snmp=snmp(in_errors=i, rcvbuf=r))
+    _, st, _ = im.stage_counters(t(100, 40), {}, T0, UIDS, [], None)
+    s, st, _ = im.stage_counters(t(107, 47), st, T0 + 60, UIDS, [], None)
+    assert s["wire"]["udp_in_errors"] == 0
+    assert s["receive_queue"]["rcvbuf_errors"] == 7
+    s, st, _ = im.stage_counters(t(110, 47), st, T0 + 120, UIDS, [], None)
+    assert s["wire"]["udp_in_errors"] == 3
+    s, _, _ = im.stage_counters(t(110, 49), st, T0 + 180, UIDS, [], None)
+    assert s["wire"]["udp_in_errors"] == 0              # clamped, never negative
+    no_rb = dict(texts(), snmp=snmp().replace("RcvbufErrors", "Other"))
+    _, st, _ = im.stage_counters(no_rb, {}, T0, UIDS, [], None)
+    s, _, _ = im.stage_counters(no_rb, st, T0 + 60, UIDS, [], None)
+    assert s["wire"]["udp_in_errors"] is None
+
+
+def test_rcvbuf_rise_alone_makes_no_wire_event():
+    from sigmond import integrity_events
+    t = lambda i, r: dict(texts(), snmp=snmp(in_errors=i, rcvbuf=r))
+    _, st, _ = im.stage_counters(t(100, 40), {}, T0, UIDS, [], None)
+    s, _, _ = im.stage_counters(t(112, 52), st, T0 + 60, UIDS, [], None)
+    row = im.machine_row(T0 + 60, "client", [], [], s, [], name="AC0G-B2")
+    stages = {e["stage"] for e in integrity_events.minute_events(row, [], [], 1)}
+    assert "wire" not in stages and "receive_queue" in stages
+
+
+# --- one "not counted" rule (B7) ---------------------------------------------
+
+def test_stage_blind_ignores_levels_and_build_only_counters():
+    assert im.stage_blind("fft", {"garbled_blocks": 0, "worst_lag": None}) is False
+    assert im.stage_blind("usb", {"failed_samples": None, "short_xfers": 0,
+                                  "zero_blocks": 0, "stepped_lost_samples": 0}) is False
+    assert im.stage_blind("usb", {"failed_samples": 0, "short_xfers": 0,
+                                  "zero_blocks": None, "stepped_lost_samples": 0}) is True
+    assert im.stage_blind("wire", {"reasm_fails": None, "reasm_timeout": 0}) is True
+    assert im.stage_blind("sending", None) is True
+    assert im.NOT_DECIDING == {"worst_lag", "failed_samples"}
+
+
+def test_blind_stages_reads_the_roles_stages_absent_ones_included():
+    row = {"role": "both", "stages": {}, "not_counted": []}
+    assert im.blind_stages(row) == list(im.STAGES_BY_ROLE["both"])
+    row = {"role": "client", "not_counted": ["client:psk"], "stages": {
+        "wire": {"reasm_fails": 0}, "receive_queue": {"x": 0}, "client": {}}}
+    assert im.blind_stages(row) == ["client"]
+    assert im.blind_stages({"role": "none", "stages": {}}) == []
 
 
 def test_a_falling_socket_count_restarts_from_zero_not_negative():

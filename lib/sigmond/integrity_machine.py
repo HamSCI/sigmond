@@ -19,6 +19,37 @@ STAGES_BY_ROLE = {
     "none": (),
 }
 
+#: Fields a stage carries that never decide whether it was counted.
+#: ``worst_lag`` is a level (how far behind the FFT ran), not a loss counter;
+#: ``failed_samples`` comes only from the fork's rate line, so a radiod built
+#: without that line (Rob's build) reads it null every minute while its other
+#: USB counters still count.  Every other counter that reads null means the
+#: stage was not counted that minute.
+NOT_DECIDING = frozenset({"worst_lag", "failed_samples"})
+
+
+def stage_blind(name: str, counters) -> bool:
+    """One rule, shared by the heartbeat, ``smd doctor loss`` and ``smd align
+    --verify``: a stage reads not counted when its counters are absent or any
+    counter outside ``NOT_DECIDING`` reads null.  (The client stage's own gaps
+    ride in the row's ``not_counted`` list; see ``blind_stages``.)"""
+    if not isinstance(counters, dict):
+        return True
+    return any(v is None for k, v in counters.items() if k not in NOT_DECIDING)
+
+
+def blind_stages(row: dict) -> list:
+    """The stages a machine row's role plays that read not counted, in role
+    order: a stage absent from the row (the sampler's counter step failed),
+    one ``stage_blind`` names, or one the row's ``not_counted`` list names.
+    Deferred stages are included; the caller decides what they cost."""
+    if not isinstance(row, dict):
+        return []
+    stages = row.get("stages") if isinstance(row.get("stages"), dict) else {}
+    named = {str(n).split(":", 1)[0] for n in row.get("not_counted") or []}
+    return [s for s in STAGES_BY_ROLE.get(row.get("role"), ())
+            if s not in stages or stage_blind(s, stages.get(s)) or s in named]
+
 
 def is_active(client) -> bool:
     """One definition of an active client: the unit's ``active`` flag, else
@@ -138,23 +169,6 @@ def socket_table(texts: list) -> dict:
     return out
 
 
-def socket_drops(texts: list, uid_to_client: dict) -> dict:
-    """Drops summed per client from /proc/net/udp and udp6, by the uid column."""
-    out = {}
-    for text in texts:
-        for line in (text or "").splitlines()[1:]:
-            f = line.split()
-            if len(f) < 13:
-                continue
-            try:
-                uid, drops = int(f[7]), int(f[-1])
-            except ValueError:
-                continue
-            name = uid_to_client.get(uid, f"uid:{uid}")
-            out[name] = out.get(name, 0) + drops
-    return out
-
-
 def _net_rx_drops(text: str) -> Optional[int]:
     total, seen = 0, False
     for line in (text or "").splitlines():
@@ -196,6 +210,17 @@ def _delta(fresh: bool, new, old):
     if not fresh or new is None or old is None or new < old:
         return None
     return new - old
+
+
+def _wire_in_errors(fresh: bool, udp: dict, old_udp: dict):
+    """Udp InErrors less RcvbufErrors.  Linux bumps InErrors together with
+    RcvbufErrors, and the receive-queue stage already counts the latter; the
+    wire keeps only what is left.  Null when either delta is null."""
+    d_in = _delta(fresh, udp.get("InErrors"), old_udp.get("InErrors"))
+    d_rb = _delta(fresh, udp.get("RcvbufErrors"), old_udp.get("RcvbufErrors"))
+    if d_in is None or d_rb is None:
+        return None
+    return max(0, d_in - d_rb)
 
 
 def _sum(rows: list, key: str):
@@ -268,7 +293,7 @@ def stage_counters(texts: dict, prev: dict, now: float, uid_to_client: dict,
                                             old_udp.get("SndbufErrors"))},
         "wire": {"reasm_fails": _delta(fresh, reasm[0] if reasm else None, old_reasm[0]),
                  "reasm_timeout": _delta(fresh, reasm[1] if reasm else None, old_reasm[1]),
-                 "udp_in_errors": _delta(fresh, udp["InErrors"], old_udp.get("InErrors")),
+                 "udp_in_errors": _wire_in_errors(fresh, udp, old_udp),
                  "nic_rx_drops": _delta(fresh, nic, prev.get("nic_rx_drops"))},
         "receive_queue": queue,
     }
