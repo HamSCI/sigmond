@@ -61,10 +61,13 @@ LOAD_FILES = {"stat": "/proc/stat", "meminfo": "/proc/meminfo",
               "pressure_cpu": "/proc/pressure/cpu",
               "pressure_memory": "/proc/pressure/memory",
               "pressure_io": "/proc/pressure/io",
-              "snmp": "/proc/net/snmp", "netdev": "/proc/net/dev"}
+              "snmp": "/proc/net/snmp", "netdev": "/proc/net/dev",
+              "vmstat": "/proc/vmstat", "udp_sockets": "/proc/net/udp",
+              "udp6_sockets": "/proc/net/udp6",
+              "thp": "/sys/kernel/mm/transparent_hugepage/enabled"}
 #: A gap between two load reads longer than this gives no delta: an average
 #: over an hour the sampler missed would smear whatever happened in it.
-MAX_LOAD_GAP_S = 600.0
+MAX_LOAD_GAP_S = integrity_machine.MAX_GAP_S
 CGROUP_ROOT = "/sys/fs/cgroup"
 
 
@@ -539,6 +542,40 @@ class Sources:
                           "nrestarts": d["nrestarts"], "active": d.get("active")})
         return lines
 
+    def client_uids(self):
+        """{uid: client name} for each active client unit, from its User=."""
+        import pwd
+        out = _run(["systemctl", "list-units", "--plain", "--no-legend",
+                    *CLIENT_UNIT_PATTERNS]).stdout
+        units = sorted({w for w in out.split() if w.endswith(".service")})
+        if not units:
+            return {}
+        shown = _run(["systemctl", "show", "-p", "User", "--", *units]).stdout
+        users = [b.strip().partition("=")[2] for b in shown.strip().split("\n\n")]
+        mapping = {}
+        for unit, user in zip(units, users):
+            try:
+                uid = pwd.getpwnam(user).pw_uid
+            except (KeyError, ValueError):
+                continue
+            mapping[uid] = unit.split("@")[0].removesuffix(".service")
+        return mapping
+
+    def cpu_freq(self):
+        """{"cur_khz", "max_khz"} (median across cores), or None in a guest."""
+        base = Path("/sys/devices/system/cpu")
+        cur, top = [], []
+        for d in sorted(base.glob("cpu[0-9]*/cpufreq")):
+            try:
+                cur.append(int((d / "scaling_cur_freq").read_text()))
+                top.append(int((d / "scaling_max_freq").read_text()))
+            except (OSError, ValueError):
+                continue
+        if not cur:
+            return None
+        cur.sort()
+        return {"cur_khz": cur[len(cur) // 2], "max_khz": max(top)}
+
     def station_name(self):
         """[station] name from coordination.toml, or None."""
         import tomllib
@@ -732,8 +769,7 @@ def sample_once(now: float, paths: dict, sources, write: bool = True) -> list:
             iface = next((i for i in (find(r[0]) for r in radiods) if i), None)
     except Exception:                                            # noqa: BLE001
         iface = None
-    active = [c["client"] for c in clients if isinstance(c, dict) and (
-        c.get("active") if "active" in c else c.get("down_s") == 0)]
+    active = [c["client"] for c in clients if integrity_machine.is_active(c)]
     load, state["_load"] = load_minute(texts, state.get("_load"), now, iface, active)
     out.append(load)
     try:
@@ -741,8 +777,27 @@ def sample_once(now: float, paths: dict, sources, write: bool = True) -> list:
     except Exception:                                            # noqa: BLE001
         station = None
     mrole = integrity_machine.role(radiods, clients)
+    stages, not_counted, evidence = {}, [], {}
+    try:
+        uids = getattr(sources, "client_uids", lambda: {})() or {}
+        radiod_rows = [r for r in out if r.get("kind") == "radiod"]
+        fills = [r["client_fill_samples"] for r in radiod_rows
+                 if isinstance(r.get("client_fill_samples"), int)]
+        fills += [r["client_fill_samples"] for r in out if r.get("kind") == "timestd"]
+        counters, mstate, not_counted = integrity_machine.stage_counters(
+            texts, state.get("_machine"), now, uids, radiod_rows,
+            sum(fills) if fills else None)
+        stages, not_counted = integrity_machine.for_role(mrole, counters, not_counted)
+        freq = getattr(sources, "cpu_freq", lambda: None)()
+        evidence, vstate = integrity_machine.cause_evidence(
+            texts, state.get("_machine"), now, load.get("cpu_busy_max_pct"), freq)
+        mstate["vm"] = vstate["vm"]
+        state["_machine"] = mstate
+    except Exception as exc:                                     # noqa: BLE001
+        errors.append(f"machine: {exc.__class__.__name__}: {exc}")
     out.append(integrity_machine.machine_row(
-        now, mrole, radiods, clients, {}, [], name=station))
+        now, mrole, radiods, clients, stages, not_counted, name=station,
+        cause_evidence=evidence))
     sampler = {"kind": "sampler", "utc": integrity._utc_text(now),
                "radiods": len(radiods),
                "cpu_s": round(time.process_time() - cpu0, 4),

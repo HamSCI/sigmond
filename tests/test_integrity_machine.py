@@ -70,3 +70,148 @@ def test_sample_once_uses_station_name_and_radiods(tmp_path):
 def test_service_runs_without_a_radiod_conf():
     text = (REPO / "systemd/sigmond-integrity.service").read_text()
     assert "ConditionPathExistsGlob" not in text
+
+
+# ---------------------------------------------------------------------------
+# stage counters (Task 2)
+# ---------------------------------------------------------------------------
+
+FIX = REPO / "tests" / "fixtures" / "integrity"
+T0 = 1_700_000_000.0
+UIDS = {1003: "wspr-recorder"}
+HEADER = "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode ref pointer drops"
+
+
+def fx(name):
+    return (FIX / name).read_text()
+
+
+def sock(uid, drops):
+    return (f"  1: 00000000:1F90 00000000:0000 07 00000000:00000000 00:00000000 "
+            f"00000000  {uid}        0 1234 2 0000000000000000 {drops}")
+
+
+def snmp(reasm_fails=0, reasm_timeout=0):
+    return ("Ip: Forwarding DefaultTTL ReasmTimeout ReasmReqds ReasmOKs ReasmFails\n"
+            f"Ip: 2 64 {reasm_timeout} 0 0 {reasm_fails}\n"
+            "Udp: InDatagrams NoPorts InErrors OutDatagrams RcvbufErrors SndbufErrors\n"
+            "Udp: 5 0 0 5 0 0\n")
+
+
+def texts(drops=0, reasm_fails=0):
+    return {"snmp": snmp(reasm_fails), "netdev": "", "vmstat": fx("vmstat"),
+            "udp_sockets": HEADER + "\n" + sock(1003, drops), "udp6_sockets": HEADER}
+
+
+def test_ip_reasm_from_real_snmp():
+    r = im.ip_reasm(fx("snmp"))
+    assert isinstance(r, tuple) and len(r) == 2 and all(isinstance(x, int) for x in r)
+    assert im.ip_reasm("") is None
+
+
+def test_vmstat_from_real_text():
+    v = im.vmstat(fx("vmstat"))
+    assert set(v) == {"compact_stall", "pgscan_direct", "thp_fault_fallback"}
+    assert all(isinstance(x, int) for x in v.values())
+    assert im.vmstat("")["compact_stall"] is None
+
+
+def test_real_udp_files_parse():
+    d = im.socket_drops([fx("udp"), fx("udp6")], {})
+    assert d and all(k.startswith("uid:") for k in d)
+
+
+def test_psi_avg10_from_real_text():
+    assert isinstance(im.psi_cpu_avg10(fx("pressure_cpu")), float)
+
+
+def test_socket_drops_by_client_uid():
+    udp = HEADER + "\n" + sock(1003, 7) + "\n" + sock(1003, 5) + "\n" + sock(999, 1)
+    assert im.socket_drops([udp, ""], {1003: "wspr-recorder"}) == {"wspr-recorder": 12, "uid:999": 1}
+
+
+def test_a_falling_socket_count_restarts_from_zero_not_negative():
+    s1, st, _ = im.stage_counters(texts(drops=500), {}, T0, UIDS, [], None)
+    s2, st, _ = im.stage_counters(texts(drops=500), st, T0 + 60, UIDS, [], None)
+    s3, _, _ = im.stage_counters(texts(drops=20), st, T0 + 120, UIDS, [], None)
+    assert s2["receive_queue"]["wspr-recorder"] == 0
+    assert s3["receive_queue"]["wspr-recorder"] == 20
+
+
+def test_first_run_has_no_deltas():
+    stages, _, _ = im.stage_counters(texts(reasm_fails=40), {}, T0, UIDS, [], None)
+    assert stages["wire"]["reasm_fails"] is None
+
+
+def test_a_gap_gives_no_delta():
+    _, st, _ = im.stage_counters(texts(reasm_fails=40), {}, T0, UIDS, [], None)
+    s, _, _ = im.stage_counters(texts(reasm_fails=90), st, T0 + 3600, UIDS, [], None)
+    assert s["wire"]["reasm_fails"] is None
+
+
+def test_wire_delta_between_runs():
+    _, st, _ = im.stage_counters(texts(reasm_fails=40), {}, T0, UIDS, [], None)
+    s, _, _ = im.stage_counters(texts(reasm_fails=45), st, T0 + 60, UIDS, [], None)
+    assert s["wire"]["reasm_fails"] == 5
+
+
+def test_client_stage_not_counted_except_hf_timestd():
+    _, _, nc = im.stage_counters(texts(), {}, T0, {1: "wspr-recorder", 2: "hf-timestd"}, [], 0)
+    assert "client:wspr-recorder" in nc and "client:hf-timestd" not in nc
+
+
+def test_client_fill_lands_on_hf_timestd():
+    s, _, _ = im.stage_counters(texts(), {}, T0, {2: "hf-timestd"}, [], 12)
+    assert s["client"] == {"hf-timestd": 12}
+
+
+def test_usb_and_fft_sum_the_radiod_rows():
+    rows = [{"usb_failed_samples": 10, "rob_xfers_short": 1, "fork_xfers_short": 2,
+             "zero_blocks": 3, "steps": [{"samples": 400, "missing": True},
+                                         {"samples": 9, "missing": False}],
+             "fft_garbled_blocks": 4, "fft_worst_lag": 7},
+            {"usb_failed_samples": 5, "rob_xfers_short": None, "fork_xfers_short": 1,
+             "zero_blocks": None, "steps": [], "fft_garbled_blocks": 1, "fft_worst_lag": 9}]
+    s, _, _ = im.stage_counters(texts(), {}, T0, {}, rows, None)
+    assert s["usb"] == {"failed_samples": 15, "short_xfers": 4, "zero_blocks": 3,
+                        "stepped_lost_samples": 400}
+    assert s["fft"] == {"garbled_blocks": 5, "worst_lag": 9}
+
+
+def test_only_the_roles_stages_appear():
+    s, _, nc = im.stage_counters(texts(), {}, T0, {1: "wspr-recorder"}, [], None)
+    k, knc = im.for_role("receiver", s, nc)
+    assert set(k) == {"usb", "fft", "sending"} and knc == []
+    k, knc = im.for_role("client", s, nc)
+    assert set(k) == {"wire", "receive_queue", "client"} and knc == ["client:wspr-recorder"]
+
+
+def test_cause_evidence_guest_has_no_clock():
+    ev, st = im.cause_evidence({"vmstat": fx("vmstat"), "pressure_cpu": fx("pressure_cpu"),
+                                "thp": "always [madvise] never\n"}, {}, T0, 41.0, None)
+    assert ev["cpu_at_cap"] is None and ev["freq_cap_mhz"] is None
+    assert ev["clock"] == "not visible in a guest"
+    assert ev["thp"] == "madvise" and ev["cpu_busy_max_pct"] == 41.0
+    assert ev["compact_stall"] is None            # first run
+    ev2, _ = im.cause_evidence({"vmstat": fx("vmstat").replace("compact_stall ", "compact_stall 1")},
+                               st, T0 + 60, None, None)
+    assert ev2["compact_stall"] is not None and ev2["compact_stall"] > 0
+
+
+def test_cause_evidence_at_cap_where_cpufreq_exists():
+    ev, _ = im.cause_evidence({}, {}, T0, None, {"cur_khz": 3190000, "max_khz": 3200000})
+    assert ev["cpu_at_cap"] is True and ev["freq_cap_mhz"] == 3200
+    ev, _ = im.cause_evidence({}, {}, T0, None, {"cur_khz": 1400000, "max_khz": 3200000})
+    assert ev["cpu_at_cap"] is False
+
+
+def test_machine_row_carries_stages_and_evidence(tmp_path):
+    fake = Sources(radiods=[], clients=[{"kind": "client", "client": "wspr-recorder@x.service",
+                                         "active": True, "down_s": 0}])
+    fake.client_uids = lambda: {1003: "wspr-recorder"}
+    lines = src.sample_once(T0, {"integrity_dir": str(tmp_path)}, fake)
+    row = [l for l in lines if l["kind"] == "machine"][0]
+    assert row["role"] == "client"
+    assert set(row["stages"]) == {"wire", "receive_queue", "client"}
+    assert row["not_counted"] == ["client:wspr-recorder"]
+    assert "cause_evidence" in row and "thp" in row["cause_evidence"]

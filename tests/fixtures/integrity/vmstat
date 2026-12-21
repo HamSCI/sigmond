@@ -1,0 +1,12 @@
+nr_free_pages 906930
+nr_zone_inactive_anon 30530
+pgfault 152768229364
+pgmajfault 42819825
+pgscan_kswapd 1498012294
+pgscan_direct 1181743684
+compact_stall 61578724
+compact_fail 61527951
+compact_success 50773
+thp_fault_alloc 24381053
+thp_fault_fallback 28156325
+thp_collapse_alloc 265343
