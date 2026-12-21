@@ -327,20 +327,23 @@ def _local_causes(event):
     return out
 
 
-def join_sender_buffer(envelopes):
-    """Event id -> causes the join ADDS, at render time, no schema change.
+def join_by_station(envelopes):
+    """{(station, event id): added causes}; the join proper.
+
+    Event ids are not guaranteed unique across stations (a machine with no
+    name yields an empty id prefix), so the key carries the station.
 
     A receiving station's ``wire`` or ``receive_queue`` event gains
     ``sender_buffer`` when some station's ``sending`` event names the same
     ``stream.status`` address and the two (closed) time intervals intersect.
     A same-station pair joins too: one machine can be both ends of a
-    loopback stream, and the match is by address, not by station name.
+    loopback stream, and the match is by address, not station name.
     Envelopes that lack an integrity block, or carry malformed events, are
     skipped.  A cause the event already holds locally is not added.
     """
     senders = {}
     receivers = []
-    for envelope in (envelopes or {}).values():
+    for station, envelope in (envelopes or {}).items():
         for event in _events_of(envelope):
             addr, span = _stream_addr(event), _span(event)
             if addr is None or span is None:
@@ -349,14 +352,25 @@ def join_sender_buffer(envelopes):
                 senders.setdefault(addr, []).append(span)
             elif event.get("stage") in _RECEIVING_STAGES:
                 if isinstance(event.get("id"), str):
-                    receivers.append((event, addr, span))
+                    receivers.append((station, event, addr, span))
     joined = {}
-    for event, addr, (start, end) in receivers:
+    for station, event, addr, (start, end) in receivers:
         if _SENDER_BUFFER in _local_causes(event):
             continue
         if any(s <= end and start <= e for s, e in senders.get(addr, ())):
-            joined[event["id"]] = [_SENDER_BUFFER]
+            joined[(station, event["id"])] = [_SENDER_BUFFER]
     return joined
+
+
+def join_sender_buffer(envelopes):
+    """Event id -> causes the join adds (see ``join_by_station``).  If two
+    stations share an id, their added causes merge under it; the board
+    itself uses the station-keyed form."""
+    out = {}
+    for (_station, eid), causes in join_by_station(envelopes).items():
+        merged = out.setdefault(eid, [])
+        merged.extend(c for c in causes if c not in merged)
+    return out
 
 
 def _interval_of(payload, default):
@@ -625,7 +639,7 @@ def render_html(statuses, unexpected, rejects, generated_at):
 
     envelopes = {st.get("station"): st.get("integrity_envelope")
                  for st in statuses}
-    joined = join_sender_buffer(envelopes)
+    joined = join_by_station(envelopes)
     if joined:
         out.append("<h2>Loss joined across a stream's two ends</h2>")
         out.append('<p class="sub">A receiver\'s loss gains a cause when '
@@ -636,7 +650,9 @@ def render_html(statuses, unexpected, rejects, generated_at):
                    "<th>stage</th><th>causes</th></tr></thead><tbody>")
         for name, envelope in envelopes.items():
             for event in _events_of(envelope):
-                extra = joined.get(event.get("id"))
+                if event.get("stage") not in _RECEIVING_STAGES:
+                    continue
+                extra = joined.get((name, event.get("id")))
                 if not extra:
                     continue
                 local = ", ".join(_local_causes(event))

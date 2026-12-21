@@ -1717,3 +1717,19 @@ def test_render_shows_joined_cause_marked_joined():
     page = fleetboard.render_html([status, sender], [], {}, 0)
     assert "sender_buffer (joined)" in page
     assert "m1" in page
+
+
+def test_render_joined_mark_is_per_station_when_ids_collide():
+    def st(name, events):
+        return {"station": name, "blocks": {},
+                "integrity_envelope": _integ_env(events)}
+    main = st("MAIN", [_ev("1", "receive_queue", "2026-12-21T12:01:00Z",
+                           "2026-12-21T12:03:00Z")])
+    omni = st("OMNI", [_ev("1", "sending", "2026-12-21T12:02:00Z")])
+    other = st("OTHER", [_ev("1", "wire", "2026-12-21T15:00:00Z",
+                             status="elsewhere.local"),
+                         _ev("1", "fft", "2026-12-21T12:02:00Z")])
+    page = fleetboard.render_html([main, omni, other], [], {}, 0)
+    assert page.count("(joined)") == 1
+    row = [r for r in page.split("<tr>") if "(joined)" in r][0]
+    assert "MAIN" in row and "OMNI" not in row and "OTHER" not in row
