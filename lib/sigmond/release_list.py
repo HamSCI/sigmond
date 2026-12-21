@@ -174,6 +174,10 @@ def compare_manifest(rl: ReleaseList, manifest_text: str) -> list:
 EXTRA_URLS = {
     "ka9q-python": "https://github.com/HamSCI/ka9q-python",
     "sigmond-proxmox": "https://github.com/HamSCI/sigmond-appliance",
+    # Retired in v3.100: load_catalog() hides a [deprecated.*] client, but a
+    # station the cutover cannot move still runs codar-sounder, so its row and
+    # pin stay until the fleet has retired.  Drop this entry with the row.
+    "codar-sounder": "https://github.com/HamSCI/codar-sounder",
 }
 
 

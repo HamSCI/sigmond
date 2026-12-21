@@ -287,3 +287,14 @@ def test_every_catalog_repo_has_a_row():
              for name, entry in section.items()
              if isinstance(entry, dict) and entry.get("repo")}
     assert repos - set(ROWS) == set()
+
+
+def test_every_headed_row_has_a_url_from_the_live_catalog():
+    # load_catalog() hides a [deprecated.*] client, yet a retired client can
+    # keep its row while stations still run it (codar-sounder in v3.100).
+    # Without a URL, `release-list --write` refuses "no source for row(s)".
+    from sigmond.catalog import load_catalog
+    from sigmond.release_list import NATIVE_CONSTANTS, repo_urls
+    derived = set(NATIVE_CONSTANTS) | {"ka9q-radio", "ft8_lib"}
+    urls = repo_urls(load_catalog())
+    assert set(ROWS) - derived - set(urls) == set()
