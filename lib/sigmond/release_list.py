@@ -127,6 +127,14 @@ def ft8lib_from_install_sh(text: str) -> str:
     return m.group(1)
 
 
+# Rows of retired clients ([deprecated.*] in etc/catalog.toml) that stay on the
+# list for the stations that still run them.  A fresh image or install carries
+# no such checkout, so an absent row passes; a present one must still match.
+# codar-sounder: retired in v3.100; drop it here and from ROWS together once no
+# station runs it (tasks/v3100-retire-codar-report.md, item 9).
+RETIRED_ROWS = frozenset({"codar-sounder"})
+
+
 def compare_live(rl: ReleaseList, live: dict, *, require_all: bool = False) -> list:
     out = []
     skip = ("sigmond", PROXMOX_ROW)
@@ -136,7 +144,7 @@ def compare_live(rl: ReleaseList, live: dict, *, require_all: bool = False) -> l
         want = rl.components[name]
         have = live.get(name)
         if have is None:
-            if require_all:
+            if require_all and name not in RETIRED_ROWS:
                 out.append(Mismatch(name, want, None, "listed but not checked out"))
         elif not _sha_equal(want, have):
             out.append(Mismatch(name, want, have, "checkout differs from the list"))
@@ -159,7 +167,8 @@ def compare_manifest(rl: ReleaseList, manifest_text: str) -> list:
         want = rl.components[name]
         have = rows.get(name)
         if have is None:
-            out.append(Mismatch(name, want, None, "listed but not in the manifest"))
+            if name not in RETIRED_ROWS:
+                out.append(Mismatch(name, want, None, "listed but not in the manifest"))
         elif not _sha_equal(want, have):
             out.append(Mismatch(name, want, have, "manifest differs from the list"))
     for name in sorted(rows):

@@ -156,7 +156,7 @@ def test_compare_live_absent_only_with_require_all():
     assert compare_live(rlist, live) == []
     out = compare_live(rlist, live, require_all=True)
     names = {m.component for m in out}
-    assert names == set(ROWS) - {"callhash", "sigmond-proxmox"}
+    assert names == set(ROWS) - {"callhash", "sigmond-proxmox"} - rl.RETIRED_ROWS
     assert all(m.have is None and m.want for m in out)
 
 
@@ -298,3 +298,35 @@ def test_every_headed_row_has_a_url_from_the_live_catalog():
     derived = set(NATIVE_CONSTANTS) | {"ka9q-radio", "ft8_lib"}
     urls = repo_urls(load_catalog())
     assert set(ROWS) - derived - set(urls) == set()
+
+
+# A retired client keeps its row for the stations that still run it (codar-sounder
+# in v3.100), yet a fresh image or install no longer carries its checkout.  Absent
+# is fine; present at the wrong commit still counts.
+def test_retired_row_absent_from_manifest_is_fine():
+    rlist = parse_list(GOOD)
+    assert "codar-sounder" in rlist.components
+    m = "".join(l for l in manifest_for(rlist).splitlines(True)
+                if "codar-sounder" not in l)
+    assert compare_manifest(rlist, m) == []
+
+
+def test_retired_row_at_wrong_commit_still_differs():
+    rlist = parse_list(GOOD)
+    out = compare_manifest(rlist, manifest_for(rlist, **{"codar-sounder": "eeeeeee"}))
+    assert [x.component for x in out] == ["codar-sounder"]
+
+
+def test_retired_row_absent_from_checkouts_passes_require_all():
+    rlist = parse_list(GOOD)
+    live = {n: s for n, s in rlist.components.items()
+            if n not in ("codar-sounder", "sigmond-proxmox")}
+    assert compare_live(rlist, live, require_all=True) == []
+
+
+def test_retired_rows_are_deprecated_listed_rows():
+    import tomllib
+    cat = tomllib.loads(
+        (Path(__file__).resolve().parent.parent / "etc" / "catalog.toml").read_text())
+    assert rl.RETIRED_ROWS <= set(cat.get("deprecated", {}))
+    assert rl.RETIRED_ROWS <= set(ROWS)
