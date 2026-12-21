@@ -97,3 +97,61 @@ def test_serial_stop_issues_one_call_per_unit_radiod_last(monkeypatch):
     assert len(stops) == 4
     assert all(len(s) == 3 for s in stops)
     assert stops[-1] == ["systemctl", "stop", "radiod@X.service"]
+
+
+# AI6VN-1 / KJ6MKI, 2026-12-21: a stale hfdl-recorder@<old> instance (renamed
+# to <radiod>-status.local in Nov) kept running beside the configured one, and
+# a bare `smd stop` left its 7 dumphfdl running because orphans were filtered
+# out silently.  A bulk stop now stops a RUNNING orphan too, and says so.
+def _stop_orphans(monkeypatch, argv, *, orphan_active, only=None):
+    units = [_unit("radiod@X.service", "ka9q-radio"),
+             _unit("hfdl-recorder@X-status.local.service", "hfdl-recorder"),
+             SimpleNamespace(unit="hfdl-recorder@old.service", component="hfdl-recorder",
+                             kind="service", orphaned=True, instance="old")]
+    calls, warned = [], []
+
+    def fake_run(argv, sudo=False, **kw):
+        calls.append(list(argv))
+        if argv[:2] == ["systemctl", "is-active"]:
+            unit = argv[-1]
+            if unit == "hfdl-recorder@old.service" and not any(
+                    c[:2] == ["systemctl", "stop"] and unit in c for c in calls[:-1]):
+                return SimpleNamespace(returncode=0 if orphan_active else 3, stdout="", stderr="")
+            return SimpleNamespace(returncode=3, stdout="", stderr="")
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    monkeypatch.setattr(smd, "_need_root", lambda verb: False)
+    monkeypatch.setattr(smd, "_load_topology", lambda p: {"components": {}})
+    monkeypatch.setattr(smd, "_resolve_only_list", lambda *a, **k: only)
+    monkeypatch.setattr(smd, "_enabled_components", lambda t, o: ["c"])
+    monkeypatch.setattr(smd, "resolve_units", lambda a, b: list(units))
+    monkeypatch.setattr(smd, "_HAS_SIGMOND_LIB", False)
+    monkeypatch.setattr(smd, "_augment_stop_list_with_timer_services", lambda names: names)
+    monkeypatch.setattr(smd, "_run", fake_run)
+    monkeypatch.setattr(smd, "_warn", lambda m, *a, **k: warned.append(m))
+    for name in ("_ok", "_err", "_info", "_heading"):
+        monkeypatch.setattr(smd, name, lambda *a, **k: None)
+    args = smd._build_parser().parse_args(argv)
+    args.topology = None
+    assert smd._cmd_stop_enabled(args) == 0
+    stopped = [u for c in calls if c[:2] == ["systemctl", "stop"] for u in c[2:]]
+    return stopped, warned
+
+
+def test_bulk_stop_also_stops_a_running_orphan_and_warns(monkeypatch):
+    stopped, warned = _stop_orphans(monkeypatch, ["stop"], orphan_active=True)
+    assert "hfdl-recorder@old.service" in stopped
+    assert any("hfdl-recorder@old" in w and "smd admin instance remove hfdl-recorder old" in w
+               for w in warned)
+
+
+def test_bulk_stop_leaves_an_inactive_orphan_alone(monkeypatch):
+    stopped, warned = _stop_orphans(monkeypatch, ["stop"], orphan_active=False)
+    assert "hfdl-recorder@old.service" not in stopped
+    assert not warned
+
+
+def test_named_stop_never_touches_orphans(monkeypatch):
+    stopped, _ = _stop_orphans(monkeypatch, ["stop", "hfdl-recorder"], orphan_active=True,
+                               only=["hfdl-recorder"])
+    assert "hfdl-recorder@old.service" not in stopped

@@ -19,6 +19,10 @@ what has run on real hardware.  A release that no station has yet installed says
   services take 15 to 40 seconds to exit.  Now one systemctl call covers all the clients, so a
   stop takes about as long as the slowest service.  radiod still stops last and starts first.
   `--serial` gives the old one-at-a-time behaviour.
+- **`smd stop` no longer leaves a forgotten instance running.**  On AI6VN-1 and KJ6MKI an old
+  HFDL recorder, left over from a November rename, ran beside the configured one, and `smd stop`
+  skipped it without a word.  A stop of everything now stops any such instance that is running
+  and names the command that removes it for good.  A stop of named components is unchanged.
 
 ---
 

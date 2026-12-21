@@ -20006,8 +20006,23 @@ def _cmd_stop_enabled(args) -> int:
         _err(f"component resolution failed: {exc}")
         return 1
 
-    # Filter to configured instances only
-    units = [u for u in units if not u.orphaned]
+    # Configured instances, plus -- on a bulk stop only -- any orphaned
+    # instance that is actually running.  AI6VN-1 and KJ6MKI, 2026-12-21: a
+    # stale hfdl-recorder@<old name> left over from a November rename ran 7
+    # dumphfdl beside the configured instance, and `smd stop` silently left
+    # it up.  An explicitly named stop still touches configured instances only.
+    running_orphans = []
+    if only is None:
+        running_orphans = [
+            u for u in units if u.orphaned and u.kind == 'service'
+            and getattr(_run(['systemctl', 'is-active', '--quiet', u.unit]),
+                        'returncode', 1) == 0]
+        for u in running_orphans:
+            inst = getattr(u, 'instance', None) or u.unit.split('@', 1)[-1].rsplit('.', 1)[0]
+            _warn(f'{_display_unit(u.unit)} is running but not configured (orphaned): '
+                  f'stopping it too; remove it for good with '
+                  f'`smd admin instance remove {u.component} {inst}`')
+    units = [u for u in units if not u.orphaned] + running_orphans
 
     # Order then reverse: clients stop first, radiod last (CONTRACT §5.4)
     if _HAS_SIGMOND_LIB:
