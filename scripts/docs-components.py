@@ -44,6 +44,8 @@ UPSTREAM = {"ka9q-radio", "ka9q-web", "ubersdr_wsprd", "wsjtx", "ft8_lib"}
 # Our components whose repository has no docs/INDEX.md yet (checked against
 # GitHub 2026-11-21).  Every other one of ours links its INDEX.
 NO_INDEX = {"gmag-webui"}
+# Ours, with no INDEX yet but a design doc to link instead: {name: (label, path)}.
+OTHER_DOC = {"live-publisher": ("DESIGN", "docs/DESIGN.md")}
 
 GROUPS = ("core client", "additional client", "station infrastructure",
           "radio", "library", "native build", "image", "other")
@@ -122,6 +124,9 @@ def table() -> str:
                  if r["url"] else "")
         if not r["url"]:
             docs = ""
+        elif r["name"] in OTHER_DOC:
+            label, path = OTHER_DOC[r["name"]]
+            docs = f"[{label}]({r['url']}/blob/main/{path})"
         elif r["name"] in UPSTREAM or r["name"] in NO_INDEX:
             docs = f"[README]({r['url']}#readme)"
         else:
