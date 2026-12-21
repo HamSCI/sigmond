@@ -26,7 +26,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Optional
 
-from . import integrity, integrity_events, integrity_machine
+from . import integrity, integrity_capacity, integrity_events, integrity_machine
 
 INTEGRITY_DIR = "/var/lib/sigmond/integrity"
 RAW_BUFFER = "/var/lib/timestd/raw_buffer"
@@ -576,6 +576,93 @@ class Sources:
         cur.sort()
         return {"cur_khz": cur[len(cur) // 2], "max_khz": max(top)}
 
+    # -- demand and supply (hourly) ------------------------------------
+
+    def radiod_channels(self, addr):
+        """{"samprate", "channels": [{ssrc, preset, rate, freq, dest, enc}]} from
+        a passive listen on radiod's status group (no channel is named)."""
+        from ka9q.discovery import discover_channels
+        found = discover_channels(addr, listen_duration=2.0)
+        return {"samprate": None, "channels": [
+            {"ssrc": c.ssrc, "preset": c.preset, "rate": c.sample_rate,
+             "freq": c.frequency, "dest": c.multicast_address, "enc": c.encoding}
+            for c in found.values()]}
+
+    def client_inventory(self, name):
+        """(inventory dict | None, reason): ``<name> inventory --json``, 10 s."""
+        import shutil
+        binary = shutil.which(name)
+        if not binary:
+            return None, "not found on PATH"
+        try:
+            try:
+                from .inventory_cache import run_inventory
+            except ImportError:
+                run_inventory = None
+            if run_inventory is not None:
+                proc = run_inventory(binary, name, 10)
+            else:
+                proc = subprocess.run([binary, "inventory", "--json"], capture_output=True,
+                                      text=True, timeout=10)
+        except subprocess.TimeoutExpired:
+            return None, "timed out after 10s"
+        except OSError as exc:
+            return None, f"{exc.__class__.__name__}: {exc}"
+        if proc.returncode != 0:
+            return None, f"inventory exit {proc.returncode}"
+        try:
+            data = json.loads(proc.stdout)
+        except ValueError as exc:
+            return None, f"malformed JSON: {exc}"
+        return (data, None) if isinstance(data, dict) else (None, "inventory is not an object")
+
+    def client_costs(self, name):
+        """Highest measured ``cores`` in <checkout>/data/costs.toml, or None."""
+        import tomllib
+        try:
+            with open(Path("/opt/git/sigmond") / name / "data" / "costs.toml", "rb") as fh:
+                raw = tomllib.load(fh)
+        except (OSError, ValueError):
+            return None
+        cores = [r["cores"] for v in (raw.get("versions") or {}).values()
+                 for r in (v.get("rates") or {}).values()
+                 if isinstance(r, dict) and isinstance(r.get("cores"), (int, float))
+                 and r["cores"] > 0]
+        return max(cores) if cores else None
+
+    def config_mtimes(self, extra):
+        out = {}
+        for path in [*glob.glob(os.path.join(RADIO_CONF_DIR, "*")), *extra]:
+            try:
+                out[path] = os.path.getmtime(path)
+            except OSError:
+                continue
+        return out
+
+    def supply_texts(self):
+        def read(path):
+            try:
+                return Path(path).read_text()
+            except OSError:
+                return None
+        texts = {"stat": read("/proc/stat"), "meminfo": read("/proc/meminfo"),
+                 "thp": read("/sys/kernel/mm/transparent_hugepage/enabled"),
+                 "rmem_max": read("/proc/sys/net/core/rmem_max"),
+                 "wmem_max": read("/proc/sys/net/core/wmem_max"),
+                 "freq_cap_khz": read("/sys/devices/system/cpu/cpu0/cpufreq/scaling_max_freq")}
+        aff = {}
+        for rid, _addr, _active in self.configured_radiods():
+            out = _run(["systemctl", "show", "-p", "CPUAffinity",
+                        f"radiod@{rid}.service"], timeout=10).stdout
+            aff[rid] = out.strip()
+        texts["radiod_affinity"] = aff
+        ifaces = {}
+        for d in sorted(Path("/sys/class/net").glob("*")):
+            if d.name != "lo":
+                ifaces[d.name] = {"speed": read(d / "speed"), "mtu": read(d / "mtu")}
+        texts["ifaces"] = ifaces
+        return texts
+
     def station_name(self):
         """[station] name from coordination.toml, or None."""
         import tomllib
@@ -648,6 +735,64 @@ def _prune(directory: Path, now: float) -> None:
         m = re.fullmatch(r"(?:events-)?(\d{8})", path.stem)       # never events-notes
         if m and m.group(1) < cutoff:
             path.unlink(missing_ok=True)
+
+
+def _demand_supply(now, t0, state, sources, clients, radiods, out, errors):
+    """The hourly demand and supply rows.  Each part fails alone: the machine
+    row is already in ``out``, and an error lands in the sampler line."""
+    if not (hasattr(sources, "client_inventory") and hasattr(sources, "supply_texts")):
+        return
+    try:
+        cfg = state.get("_demand_cfg") if isinstance(state.get("_demand_cfg"), list) else []
+        mtimes = sources.config_mtimes(cfg) if hasattr(sources, "config_mtimes") else {}
+        if not integrity_capacity.due(state, now, mtimes):
+            return
+    except Exception as exc:                                     # noqa: BLE001
+        errors.append(f"demand: {exc.__class__.__name__}: {exc}")
+        return
+    try:
+        names = sorted({integrity_machine.client_name(c["client"]) for c in clients
+                        if integrity_machine.is_active(c)})
+        invs = {}
+        for name in names:
+            if time.monotonic() - t0 > RUN_DEADLINE_S - 12.0:
+                invs[name] = (None, "run deadline")
+                continue
+            try:
+                invs[name] = sources.client_inventory(name)
+            except Exception as exc:                             # noqa: BLE001
+                invs[name] = (None, f"{exc.__class__.__name__}: {exc}")
+        chans = {}
+        for rid, addr, active in radiods:
+            if not active:
+                continue
+            try:
+                chans[rid] = sources.radiod_channels(addr)
+            except Exception as exc:                             # noqa: BLE001
+                errors.append(f"channels {rid}: {exc.__class__.__name__}: {exc}")
+        costs = {}
+        for name in names:
+            got = getattr(sources, "client_costs", lambda n: None)(name)
+            if got is not None:
+                costs[name] = got
+        row = integrity_capacity.demand_row(now, chans, invs, costs)
+        out.append(row)
+        state["_demand"] = integrity_capacity.demand_map(invs)
+        cfg = [inv["config_path"] for inv, _ in invs.values()
+               if isinstance(inv, dict) and inv.get("config_path")]
+        state["_demand_cfg"] = cfg
+        state["_demand_at"] = now
+        state["_demand_mtimes"] = (sources.config_mtimes(cfg)
+                                   if hasattr(sources, "config_mtimes") else {})
+    except Exception as exc:                                     # noqa: BLE001
+        errors.append(f"demand: {exc.__class__.__name__}: {exc}")
+    try:
+        row = integrity_capacity.supply_row(now, sources.supply_texts(),
+                                            state.get("_hour_load") or [])
+        out.append(row)
+        state["_hour_load"] = []
+    except Exception as exc:                                     # noqa: BLE001
+        errors.append(f"supply: {exc.__class__.__name__}: {exc}")
 
 
 def sample_once(now: float, paths: dict, sources, write: bool = True) -> list:
@@ -801,6 +946,12 @@ def sample_once(now: float, paths: dict, sources, write: bool = True) -> list:
         now, mrole, radiods, clients, stages, not_counted, name=station,
         cause_evidence=evidence)
     out.append(mrow)
+    try:
+        hour = state.get("_hour_load") if isinstance(state.get("_hour_load"), list) else []
+        state["_hour_load"] = (hour + [integrity_capacity.hour_sample(load)])[-70:]
+    except Exception as exc:                                     # noqa: BLE001
+        errors.append(f"hour-load: {exc.__class__.__name__}: {exc}")
+    _demand_supply(now, t0, state, sources, clients, radiods, out, errors)
     closed = []
     try:
         radiod_rows = [r for r in out if r.get("kind") == "radiod"]
