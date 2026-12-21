@@ -111,7 +111,7 @@ Each row carries, per stage, the counter's change over the minute.  New reads ma
 | USB | receiver | radiod rate line: failed, short, zero-filled; STEPPED | samples |
 | FFT | receiver | FFT LATE: garbled blocks, worst lag | blocks |
 | Sending | receiver | `/proc/net/snmp` Udp SndbufErrors | packets |
-| Wire | client | **new** Ip ReasmFails, ReasmTimeout; Udp InErrors; NIC rx_missed, rx_dropped | packets |
+| Wire | client | **new** Ip ReasmFails, ReasmTimeout; Udp InErrors less RcvbufErrors (Linux raises InErrors with every RcvbufErrors, which the receive queue counts), never below zero; NIC rx_missed, rx_dropped | packets |
 | Receive queue | client | **new** per-socket drops from `/proc/net/udp` (last field), mapped to the owning unit | packets, per client |
 | Client | client | **new** each client's own count of RTP sequence gaps and zero-filled samples, per stream | packets and samples, per client and stream |
 | Cause evidence | any | **new** `/proc/vmstat` compact_stall, pgscan_direct, thp_fault_fallback; PSI; CPU at cap | counts |
@@ -166,7 +166,9 @@ names its evidence.  When no rule fits, the event reads `cause: "unknown"`, and 
 | `restart` | the radiod or the client restarted in the minute | any |
 
 A rule names the likely cause; it never corrects anything.  Several rules may fit one event; the
-event lists them all, strongest first (the order of the table).
+event lists them all, strongest first (the order of the table).  A rule applies only to the stages its
+evidence can explain (`STAGE_CAUSES` in `lib/sigmond/integrity_events.py`, derived from this
+table); a stage no rule fits reads `unknown`.
 
 ### 7. Documentation
 
@@ -217,9 +219,12 @@ nothing counts.  It never hides an event behind a summary.
   plays reads "not counted".  VALID otherwise.  This replaces the threshold.
 - **The headline:** the block joins the rollup now.  Michael set no tolerable loss level (12-19)
   and, on 12-21, put the integrity block in the rollup for v3.100 without waiting for a week of
-  events (`ROLLUP_EXCLUDED` emptied).  This design's events give that INVALID its reason.  The
-  same release leaves the block out where no radiod runs (`not_applicable`), so client-only
-  machines do not read INDETERMINATE until their own stages are counted here.
+  events (`ROLLUP_EXCLUDED` emptied).  This design's events give that INVALID its reason.
+  A client-only machine gets the full block, judged on its own stages; the client-gaps stage
+  waits for v3.101 and does not hold the verdict meanwhile.  The block reads n/a
+  (`not_applicable`) only when the newest machine row says role "none" and the hour holds no
+  event, or when the machine has no machine row yet and no radiod conf (an older sampler;
+  Ruling 10).
 - **Roll verify and the seven-day pass** (HOST-CAPACITY-PLANNING 5) read the event files: a station
   passes when seven days hold no events and every stage it plays was counted for all seven.
 

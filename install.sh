@@ -1291,8 +1291,10 @@ $SUDO systemctl enable --now --no-reload sigmond-storage-trim-all.timer
 # without hf-timestd, so it's safe to always enable (same reasoning as the
 # trim timer above re: greenfield-safe).
 $SUDO systemctl enable --now --no-reload sigmond-gap-hourly.timer 2>/dev/null || true
-# Sample-integrity sampler: ConditionPathExistsGlob=/etc/radio/radiod@*.conf keeps
-# it inert on a host with no radiod, so it is safe to enable everywhere.
+# Sample-integrity sampler: it runs on every machine from v3.100, client-only
+# ones included (the unit no longer carries ConditionPathExistsGlob).  The
+# unit loop above copied the current unit; a machine with neither radiod nor
+# clients writes a row that says role "none".
 $SUDO systemctl enable --now --no-reload sigmond-integrity.timer 2>/dev/null || true
 # Daily drift report (smd align --report).  Enable only: the calendar starts it
 # (Persistent=true catches a missed run on the next boot).

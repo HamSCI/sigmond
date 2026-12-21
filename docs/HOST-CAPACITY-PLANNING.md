@@ -399,14 +399,16 @@ One more counter names a cause rather than a stage: the kernel's memory stalls, 
 `thp_fault_fallback` in `/proc/vmstat`.  On W2NAF they ran at thousands a second while the recorder lost whole blocks,
 and no stage counter above moved.  Two sister guests of the same size read zero.
 
-**What reads these today.**  `sigmond-integrity` samples every station once a minute and keeps 30 days in
-`/var/lib/sigmond/integrity/` (design: `docs/superpowers/specs/2026-12-12-sample-integrity-design.md`).  It reads USB
-loss, garbled blocks ("FFT LATE"), the host's UDP send and receive errors, network-card receive drops, memory and CPU
-pressure, client restarts and hf-timestd's zero-fill.  The heartbeat sums an hour of its rows into an `integrity`
-verdict for the fleetboard, still kept out of the station's headline.  On W2NAF it
-recorded the night's garbled blocks (185 in the minute at 05:03Z) and about 2.5 s of memory stall per minute; nobody
-looked.  It does not yet read which client's socket dropped, the receiver's reassembly failures, the kernel's
-compaction counters, or the gaps that clients other than hf-timestd log.
+**What reads these today.**  `sigmond-integrity` samples every machine once a minute, client-only ones included,
+and keeps 30 days in `/var/lib/sigmond/integrity/`.  From v3.100 it counts loss stage by stage: USB, FFT and sending
+on a receiver; the wire (reassembly failures, UDP errors, network-card drops) and each client's receive queue, by the
+socket's owner, on a client machine.  It reads the compaction counters and CPU pressure as cause evidence.  Any
+counter that moves makes an event with its likely causes.  Each hour it also records what the machine gets asked to
+carry and what it has.  The heartbeat turns the hour's events into the `integrity` verdict, now part of the station's
+headline, and `smd doctor loss` reports them by stage.  `docs/PACKET-LOSS-DIAGNOSTICS.md` says how to read them.
+The gaps each client logs remain uncounted, except hf-timestd's zero-fill: that waits for each client's
+stream-quality snapshot (v3.101).  (Before v3.100, on W2NAF, the older sampler recorded the night's garbled blocks,
+185 in the minute at 05:03Z, and about 2.5 s of memory stall per minute; nobody looked.)
 
 **No loss goes unrecorded.**  Michael, 2026-12-20: "We want no data loss but know that some has and will occur.  If it
 occurs we want to know that it did, where it did, why (so we can fix it), and document it ... We will not set a level of
@@ -879,15 +881,15 @@ Its costs look too low for our present sets:
 The old figures came from B2 on 2026-11-05.  We don't know why psk-recorder differs sevenfold.  Fewer channels, a quiet
 band or changed code could each do it.  Find out before replacing the number.
 
-I propose this order.  None of it exists yet.
+I propose this order.  Item 2 exists in part (v3.100); the rest does not exist yet.
 
 1. Agree on the rest of the limits in section 5.
-2. Count loss at every stage (section 5) in the one place that already samples it, `sigmond-integrity`: add which
-   client's socket dropped (`/proc/net/udp`), the receiver's reassembly failures, the compaction counters, and the
-   gaps every client logs.  Then let `smd doctor`, the roll's verify and the seven-day pass read its rows, judge each
-   machine against its own demand, and report every loss event.  The integrity verdict joins the headline once it
-   reports events rather than a threshold.  The client-socket read alone would have found B2 months ago.
-   The hamsci-ops ledger item `loss-accounting-per-stage` holds the plan.
+2. Count loss at every stage (section 5).  v3.100 does this in `sigmond-integrity`: which client's socket dropped
+   (`/proc/net/udp`), the reassembly failures, the compaction counters, and an hourly record of demand and supply.
+   `smd doctor loss`, `smd align --verify` and the heartbeat read its rows and report every loss event, and the
+   integrity verdict has joined the headline.  `docs/PACKET-LOSS-DIAGNOSTICS.md` explains the output.  Still open:
+   the gaps every client logs (v3.101, each client's stream-quality snapshot), and judging each machine against its
+   own demand.  The hamsci-ops ledger item `loss-accounting-per-stage` holds the plan.
 3. Choose tuning by role (section 8).  The clock comes first: for v3.100, sigmond stops applying its default clock cap on
    a machine whose radiod it has disabled, and lifts a cap an earlier default left behind.  Written on main on
    2026-12-19, with tests.  The other controls follow.

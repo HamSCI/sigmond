@@ -37,8 +37,58 @@ what has run on real hardware.  A release that no station has yet installed says
   it by sha, which GitHub serves from madpsy's URL.
 - **`smd align --verify` checks loss.**  It now fails when the machine lost data since the
   alignment and nobody noted the event, and when the machine keeps no integrity record at all.
-  `--loss report` prints the line and leaves the exit alone, for a fleet roll.  Note an event
-  with `smd doctor loss --note`.
+  It also fails when some minute since the alignment went uncounted: the sampler wrote no row
+  for it, or a stage the machine plays could not count.  An event that began before the
+  alignment and ran past it counts.  `--loss report` prints the line and leaves the exit
+  alone, for a fleet roll.  Note an event with `smd doctor loss --note`.
+- **Every machine now counts its own loss, client-only machines included.**  The integrity
+  sampler used to run only where a radiod ran.  Its unit no longer carries that condition, so
+  it runs each minute on every machine and writes a row naming the machine's role: receiver,
+  client, both, or none.  sigmond's `install.sh` copies every sigmond unit to
+  `/etc/systemd/system` and reloads systemd.  This release changes `install.sh`, so the
+  align to v3.100 runs it, and the new unit takes effect at the sampler's next minute.
+- **Loss gets counted stage by stage, each with its likely causes.**  On a receiver the
+  sampler counts the USB transfers from the RX888, radiod's FFT and radiod's sending.  On a
+  client machine it counts the wire (reassembly failures, UDP and network-card drops) and each
+  client's receive queue.  Any counter that moves makes an event.  No floor lets a small loss
+  pass.  Each event names the causes whose evidence moved in the same minute, such as memory
+  compaction or busy client CPUs at their clock cap.  A cause appears only on the stages it
+  can explain, and "unknown" stays visible when nothing fits.  Nothing corrects anything; the
+  record only reports.  The client stage waits for v3.101: until each client writes its own
+  gap count, the rows list it as "not counted", and the verdicts let it pass.
+- **Integrity now joins the fleet headline.**  Any loss event in the hour turns the
+  heartbeat's integrity block INVALID, and the headline with it.  A stage the machine plays
+  that could not count turns the block INDETERMINATE.  The block judges only the stages the
+  machine's role plays.  A machine whose role reads "none" shows n/a, unless the hour holds an
+  event; then the block judges it.
+- **Expect one INDETERMINATE minute after a reboot or a long outage.**  The counters count
+  change from one minute to the next.  After a reboot, or a gap over 10 minutes, the first
+  minute has nothing to compare against, so its stages read "not counted" until the next
+  minute.
+- **`smd doctor loss` shows the machine's loss.**  It lists the last 24 hours by stage, with
+  amounts, causes and notes; `--hours N` or `--since 2026-12-19T21:30Z` picks another window.
+  It exits 1 on an event without a note, on a minute the sampler did not count, and on a
+  sampler whose newest row has gone stale.  `smd doctor loss --note <id> "<text>"` records
+  what you learned about an event.  A note documents the loss.  It never excuses it: the
+  event still counts in every verdict.  `smd` refuses a blank note.
+- **The full `smd doctor` run now exits 1 on loss nobody noted.**  The loss section follows
+  the deploy findings, and `smd fleet doctor` shows a `loss:` line for each station with
+  events that lack a note.
+- **Each hour the sampler records what the machine gets asked to carry and what it has.**  A
+  `demand` row lists the streams in and out and each client's measured cost; a `supply` row
+  lists CPUs, clock cap, memory, links and the hour's headroom.  `smd doctor loss` prints both,
+  with the reserve limits from `docs/HOST-CAPACITY-PLANNING.md`.
+- **The fleet board can join a stream's two ends.**  When a receiving machine loses packets
+  while the machine sending that stream logged send-buffer drops, the board marks the
+  receiver's event `sender_buffer (joined)`.  The board shows this once Rob deploys the board
+  change to wd30.
+
+### How it was proven
+
+- The test suite covers the sampler's counters, events and causes, the hourly demand and
+  supply rows, the heartbeat block, `smd doctor loss`, `smd align --verify` and the board's
+  join, each against recorded `/proc` text and hand-built rows.
+- No station has run this code yet.  The canary on B2, Firebat, B4 and SIGMA comes next.
 
 ---
 

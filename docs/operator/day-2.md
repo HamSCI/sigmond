@@ -622,6 +622,29 @@ Two more shapes you are likely to meet:
   that it does not say so is [docs-gap ledger row 26](../contributor/docs-gap-ledger.md).
   Either way: send the output, do not run `--fix`.
 
+After the checkouts, `smd doctor` prints a loss section headed `Loss, <machine>`.
+Since v3.100 the integrity sampler counts lost data on this machine once a
+minute, stage by stage: the RX888's USB transfers, radiod's FFT and sending,
+the network, and each client's receive queue.  The section lists the last 24
+hours by stage, with how much went missing, the likely cause, and how many of
+the events someone has noted.  Its `Counted` line says whether the sampler
+counted every minute.
+
+`smd doctor` exits 1 when the window holds an event without a note, when some
+minute went uncounted, or when the sampler has stopped.  `smd doctor loss`
+prints the loss section alone; `--hours 168` covers a week.
+
+When you learn why an event happened, note it, with the event's id from
+`smd doctor loss`:
+
+```bash
+smd doctor loss --note B2-20261219T213412Z-receive_queue-1 "hfdl restarted for the update"
+```
+
+A note records what you learned.  It does not make the loss go away: the event
+still counts, and the heartbeat still reads INVALID for that hour.  Send the
+section to your fleet admin with the rest of the output.
+
 ---
 
 ## Updates — who decides, and what you run

@@ -217,30 +217,50 @@ What each stage counts:
 
 | Stage | Counter | Unit |
 |---|---|---|
-| USB | radiod's failed, short and zero-filled transfers; STEPPED shortfalls | samples |
+| USB | radiod's failed samples (the fork's rate line only); short transfers; zero-filled blocks; STEPPED shortfalls | samples; transfers; blocks; samples |
 | FFT | garbled blocks from FFT LATE | blocks |
 | sending | `Udp SndbufErrors` | packets |
-| wire | `Ip ReasmFails`, `ReasmTimeout`; `Udp InErrors`; NIC receive drops | packets |
-| receive queue | each socket's drop count in `/proc/net/udp`, summed per client by the socket's owner | packets |
+| wire | `Ip ReasmFails`, `ReasmTimeout`; `Udp InErrors` less `RcvbufErrors`; NIC receive drops | packets |
+| receive queue | each socket's drop count in `/proc/net/udp`, summed per client by the socket's owner; `Udp RcvbufErrors` | packets |
 | client gaps | the client's own count of lost RTP packets and zero-filled samples | packets, samples |
+
+Each counter makes its own event and keeps its own unit.  Doctor and the
+heartbeat total each unit apart, so samples and transfers never add up into
+one meaningless figure.
+
+Linux raises `Udp InErrors` every time it raises `RcvbufErrors`.  The receive
+queue already counts `RcvbufErrors`, so the wire counts only the difference,
+never below zero.  A full receive buffer therefore makes one event, at the
+receive queue, not a second one at the wire.
 
 ### Causes
 
 When an event happens, the sampler checks the same minute's evidence against
-a short list of rules.  An event lists every cause whose evidence moved,
-strongest first.  When no rule fits, the cause reads `unknown`, and that
-stays visible.
+a short list of rules.  A rule names a cause only for the stages that cause
+can explain: a USB event never takes `fragmentation` just because the wire
+lost a fragment in the same minute.  An event lists every fitting cause whose
+evidence moved, strongest first.  When none fits, the cause reads `unknown`,
+and that stays visible.
 
-| Cause | Evidence in the same minute |
-|---|---|
-| `compaction` | `compact_stall` or `pgscan_direct` rose, and THP does not read `never` |
-| `cpu_at_cap` | a client CPU ran above 90 % busy, or PSI cpu avg10 passed 20 %, with the clock at its cap (a guest that cannot see the clock needs busy or PSI alone) |
-| `fragmentation` | `ReasmFails` or `ReasmTimeout` rose |
-| `sender_buffer` | `SndbufErrors` rose on this machine; the fleetboard also adds it from the sending station (below) |
-| `fft_late` | radiod logged garbled FFT blocks |
-| `minute_burst` | FFT LATE fell in the first seconds of the minute |
-| `usb` | failed or short USB transfers |
-| `restart` | radiod or a client restarted |
+| Cause | Evidence in the same minute | Stages it can explain |
+|---|---|---|
+| `compaction` | `compact_stall` or `pgscan_direct` rose, and THP does not read `never` | USB, FFT, sending, receive queue, client gaps |
+| `cpu_at_cap` | a worker core (one radiod does not hold) ran above 90 % busy, or PSI cpu avg10 passed 20 %, with the worker cores' clock at their own cap | receive queue, client gaps |
+| `fragmentation` | `ReasmFails` or `ReasmTimeout` rose | wire, client gaps |
+| `sender_buffer` | `SndbufErrors` rose on this machine; the fleetboard also adds it from the sending station (below) | sending |
+| `fft_late` | radiod logged garbled FFT blocks | FFT |
+| `minute_burst` | FFT LATE began in seconds 0-10 of the minute | FFT, receive queue, client gaps |
+| `usb` | failed or short USB transfers | USB |
+| `restart` | radiod or a client restarted | every stage but the wire |
+
+`STAGE_CAUSES` in `lib/sigmond/integrity_events.py` holds the third column.
+
+`cpu_at_cap` judges the cores the clients run on.  The sampler reads which
+CPUs each radiod holds from systemd and leaves them out, so radiod's own
+core at 100 % never names the clients' cause.  On bare metal it compares the
+worker cores' clock with their own cap.  A guest cannot see the clock (the
+Proxmox host sets it), so there busy worker cores or CPU pressure alone
+suffice, and the evidence says `clock: not visible in a guest`.
 
 A cause names the likely mechanism.  It fixes nothing.
 
@@ -282,20 +302,34 @@ Each stage row counts events, sums the amount, lists the causes, and shows
 how many events carry a note.  Under receive queue and client gaps, one line
 per client follows.
 
-The command exits 1 when any event lacks a note, or when a stage the machine
-plays reads "not counted".  It exits 0 otherwise.  It never folds an event
-into a summary.  `smd doctor` without an argument runs the deploy report and
+Below the table, a `Counted` line says whether the sampler counted every
+minute of the window.  It names the minutes with no machine row, and the
+minutes in which a stage the machine plays read "not counted".  A `Sampler`
+line appears when the newest machine row lies more than 180 s back, the
+heartbeat's limit: a stopped sampler cannot say there was no loss.
+
+The command exits 1 when any event lacks a note, when a stage the machine
+plays reads "not counted" in the newest row, when some minute of the window
+went uncounted, or when the sampler has stopped.  It also exits 1 when the
+integrity directory does not exist, when the window holds no machine row at
+all, and when it cannot read the events or the sampler's state.  It exits 0
+otherwise.  It never folds an event into a summary.  `smd doctor` without an argument runs the deploy report and
 then this section.  It exits 1 on un-noted events and prints a `loss:` line,
 which `smd fleet doctor` shows for each station.
 
 ### Write a note
 
-Every event has an id such as `AC0G-B2-20261219T213412Z-queue-1`.  Attach what
-you learned:
+Every event has an id: the machine's short name (the text after the last
+hyphen of `AC0G-B2`), the minute it began, the stage, and a count, as in
+`B2-20261219T213412Z-receive_queue-1`.  Attach what you learned:
 
 ```
-smd doctor loss --note AC0G-B2-20261219T213412Z-queue-1 "cron job ate the CPUs; moved to 03:00"
+smd doctor loss --note B2-20261219T213412Z-receive_queue-1 "cron job ate the CPUs; moved to 03:00"
 ```
+
+An id that matches no event exits 2 and writes nothing.  So does a blank
+note, or one of spaces only: it would clear the "no note" complaint while
+saying nothing.
 
 `--note` needs root.  `smd` elevates itself, then writes `events-notes.jsonl`
 as the owner of the integrity directory, `/var/lib/sigmond/integrity`.  The
@@ -308,8 +342,15 @@ note only removes the "no note" complaint.
 
 ### Not counted
 
-A stage reads "not counted" when sigmond cannot measure it.  Three cases
-occur.
+A stage reads "not counted" when sigmond cannot measure it.  One rule
+decides it, and the heartbeat, `smd doctor loss` and `smd align --verify`
+all use it (`stage_blind` in `lib/sigmond/integrity_machine.py`): a stage the
+machine plays reads not counted when its counters are absent from the row,
+or when any of its counters reads null.  Two fields never decide it:
+`worst_lag`, a level that says how far behind the FFT ran, and
+`failed_samples`, which only the fork's rate line reports.  A row whose
+counter step failed outright carries no stages, so every stage its role
+plays reads not counted.  Four cases occur.
 
 - The first minute after a reboot, or after the sampler stood silent for more
   than 10 minutes, has no earlier reading to subtract from.  That minute's
@@ -318,6 +359,8 @@ occur.
   INVALID.
 - A client has not yet written its own stream-quality snapshot.
 - The machine hides a counter, as some guests hide the CPU clock.
+- The sampler's counter step failed in that minute; its error lands in the
+  minute's `sampler` row.
 
 Not counted never reads as zero.  A stage nobody counted cannot pass.
 
@@ -338,26 +381,53 @@ Each hour the heartbeat folds the events into the `integrity` block.
   v3.101).
 - VALID: no events, and every stage counted.
 
-The block joins the fleetboard's headline rollup.  A machine that writes a
-machine row with role `none`, or a station with no machine row and no radiod,
-reads n/a and stays out of the verdict.
+The block joins the fleetboard's headline rollup.  A machine whose newest
+machine row says role `none`, or a station with no machine row and no radiod,
+reads n/a and stays out of the verdict.  Role `none` reads n/a only when the
+hour holds no event: a machine that lost its role but lost data first gets
+judged, and its events turn the block INVALID.  When the events or the
+sampler's state cannot be read, the block reads INDETERMINATE, never VALID.
+
+In the block's data, `by_stage` gives each stage's event count, causes and
+`amounts`, one total per unit.  `amount` and `unit` carry the total only when
+the stage's events share one unit.
 
 The fleetboard joins the two ends of a stream.  A sender that fails a packet
 and a receiver that loses it can describe the same packet, yet each machine
-sees only its half.  When a receiver's wire or receive-queue event shares a
-status address and an overlapping time window with a `sending` event on any
-station, the board adds `sender_buffer (joined)` to the receiver's causes.
-The station itself never reports this cause.
+sees only its half.  Each event's `stream` names radiod status addresses:
+`status` names one, and `statuses` lists every address the event may concern.
+A client's receive-queue event lists the addresses its instances receive
+from.  A wire event, or a receive-queue event with no client, lists every
+address the machine receives from, read from the hourly demand record.  A
+sending event lists every radiod on the machine.  When a receiver's wire or
+receive-queue event shares any address with a `sending` event on any station,
+and their time windows overlap, the board adds `sender_buffer (joined)` to the
+receiver's causes.  Both sides compare addresses in one spelling: lower case,
+no port, no trailing `.local`.  The station itself never reports this cause.
+
+The hourly demand record comes from each client's `inventory --json`.  The
+sampler has 35 s per run.  When it runs out of time partway through the
+clients, it keeps each skipped client's last record, leaves the hourly pass
+due so the next minute finishes it, and starts at a different client each
+pass.
 
 ### Check a release with `smd align --verify`
 
-`smd align --verify` reads the loss events since the alignment.  Under the
-default `--loss fail` it exits 1 when:
+`smd align --verify` reads the loss events since the alignment.  An event
+counts when it ends at or after the alignment, so one that began before it
+and ran past it counts, and when it remains open, whatever its end.  Under
+the default `--loss fail` it exits 1 when:
 
-- an event since the alignment has no note;
-- any event remains open;
+- a counted event has no note;
 - the newest sampler row lies older than the heartbeat's three-minute limit
-  (180 s), or no row exists, or the integrity directory does not exist.
+  (180 s), or no row exists, or the integrity directory does not exist;
+- some minute since the alignment has no machine row, or a stage the machine
+  plays read "not counted" in it (the same rule as `smd doctor loss`);
+- the events or the sampler's state cannot be read.
+
+It reads only today's rows for the freshness check (and yesterday's within
+an hour of midnight UTC), and only the days since the alignment for the
+minute count.
 
 `--loss report` prints the `loss:` line and does not fail on it.  Gaps and
 uploads still decide the exit.

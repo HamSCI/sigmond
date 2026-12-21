@@ -118,6 +118,16 @@ the existing inventory contract; nothing here is new producer-side.
 }
 ```
 
+The envelope as built today carries per-subsystem verdict blocks under
+`blocks`, which this proposal does not describe field by field.  One of them,
+`integrity`, reports the machine's loss events: its `data` holds `role`,
+`events` (the hour's newest 50, each with its stage, amount, unit, cause and
+`stream`), `events_total`, `events_unnoted`, `by_stage` and `not_counted`.  An
+envelope gains a `not_applicable` key, naming each block left out and why,
+when a block has nothing to measure on that station.  Both arrive by addition
+only.  `docs/PACKET-LOSS-DIAGNOSTICS.md` ("The heartbeat verdict") explains
+the block.
+
 Field provenance — every field maps to something sigmond already has:
 
 | Envelope field | Source in sigmond |
