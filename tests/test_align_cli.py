@@ -3669,8 +3669,18 @@ def _write_aligned(tmp, at="2026-09-24T12:00:00Z", live_at=None):
 
 
 class AlignVerifyTests(unittest.TestCase):
-    def _verify(self, aligned_path, gap_raw, backlog_raw, gaps_na=None):
+    def _verify(self, aligned_path, gap_raw, backlog_raw, gaps_na=None,
+                events=(), notes=(), loss=None, integrity_dir=None):
         from sigmond import heartbeat
+        tmp_int = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp_int.cleanup)
+        idir = integrity_dir or tmp_int.name
+        if events:
+            Path(idir, "events-20260924.jsonl").write_text(
+                "".join(json.dumps(e) + "\n" for e in events))
+        if notes:
+            Path(idir, "events-notes.jsonl").write_text(
+                "".join(json.dumps(n) + "\n" for n in notes))
         gap = (mock.patch("sigmond.heartbeat._read_gap_tsv", side_effect=gap_raw)
                if isinstance(gap_raw, Exception)
                else mock.patch("sigmond.heartbeat._read_gap_tsv", return_value=gap_raw))
@@ -3680,6 +3690,7 @@ class AlignVerifyTests(unittest.TestCase):
         # reach the network and this box's own checkouts.
         with gap, mock.patch("sigmond.heartbeat._read_backlog", m_backlog), \
              mock.patch("sigmond.heartbeat.gaps_not_applicable", return_value=gaps_na), \
+             mock.patch.object(smd, "_INTEGRITY_DIR", idir), \
              mock.patch("sigmond.align.fetch_release",
                         side_effect=AssertionError("--verify reached the dry run")), \
              mock.patch.object(smd, "_align_live_state",
@@ -3689,7 +3700,8 @@ class AlignVerifyTests(unittest.TestCase):
              mock.patch.object(smd, "lifecycle_lock") as m_lock, \
              contextlib.redirect_stdout(out):
             rc = smd.cmd_align(argparse.Namespace(release=None, base=None, no_cost=True,
-                                                  apply=False, verify=True))
+                                                  apply=False, verify=True,
+                                                  **({"loss": loss} if loss else {})))
         m_root.assert_not_called()
         m_lock.assert_not_called()
         if m_backlog.called:
@@ -3697,6 +3709,58 @@ class AlignVerifyTests(unittest.TestCase):
         return rc, out.getvalue()
 
     GOOD_BACKLOG = {"readable": True, "pipelines": [], "cursors": []}
+
+    @staticmethod
+    def _ev(eid, t, end=None, **kw):
+        return dict({"id": eid, "t": t, "end": end or t, "machine": "AC0G-B2",
+                     "stage": "receive_queue", "counter": "rcvbuf_errors",
+                     "amount": 3, "unit": "datagrams"}, **kw)
+
+    def _loss_run(self, events, notes=(), loss=None, **kw):
+        with tempfile.TemporaryDirectory() as tmp:
+            p = _write_aligned(tmp, at="2026-09-24T11:00:00Z", live_at="2026-09-24T12:05:00Z")
+            return self._verify(p, self._gap("2026-09-24T13:05Z"), self.GOOD_BACKLOG,
+                                events=events, notes=notes, loss=loss, **kw)
+
+    def test_unnoted_loss_since_alignment_exits_1(self):
+        rc, out = self._loss_run([self._ev("B2-1", "2026-09-24T12:30:00Z")])
+        self.assertEqual(rc, 1)
+        self.assertIn("  loss:    1 events since the alignment, 1 without a note", out)
+
+    def test_loss_report_mode_exits_0_and_still_prints(self):
+        rc, out = self._loss_run([self._ev("B2-1", "2026-09-24T12:30:00Z")], loss="report")
+        self.assertEqual(rc, 0)
+        self.assertIn("  loss:    1 events since the alignment, 1 without a note", out)
+
+    def test_loss_before_the_alignment_does_not_count(self):
+        rc, out = self._loss_run([self._ev("B2-0", "2026-09-24T12:00:00Z", "2026-09-24T12:01:00Z")])
+        self.assertEqual(rc, 0)
+        self.assertIn("  loss:    none since the alignment", out)
+
+    def test_noted_loss_passes_but_is_counted(self):
+        rc, out = self._loss_run([self._ev("B2-1", "2026-09-24T12:30:00Z")],
+                                 notes=[{"id": "B2-1", "note": "switch swapped"}])
+        self.assertEqual(rc, 0)
+        self.assertIn("  loss:    1 events since the alignment, 0 without a note", out)
+
+    def test_open_event_begun_before_alignment_counts(self):
+        # Still losing after the alignment: that is loss since it.
+        with tempfile.TemporaryDirectory() as idir:
+            Path(idir, "state.json").write_text(json.dumps({"_open_events": [
+                self._ev("B2-9", "2026-09-24T11:50:00Z", "2026-09-24T12:40:00Z")]}))
+            rc, out = self._loss_run([], integrity_dir=idir)
+        self.assertEqual(rc, 1)
+        self.assertIn("1 events since the alignment, 1 without a note", out)
+
+    def test_loss_fails_even_on_the_gaps_not_applicable_path(self):
+        rc, out = self._loss_run([self._ev("B2-1", "2026-09-24T12:30:00Z")],
+                                 gaps_na="no hf-timestd here")
+        self.assertEqual(rc, 1)
+
+    def test_missing_integrity_dir_reads_none_and_never_crashes(self):
+        rc, out = self._loss_run([], integrity_dir="/nonexistent/x/integrity")
+        self.assertEqual(rc, 0)
+        self.assertIn("  loss:    none since the alignment", out)
 
     def _gap(self, row_utc, gaps=0):
         return {"row_utc": row_utc, "gaps": gaps, "channel_hours": 6.0, "rate": 0.0,
