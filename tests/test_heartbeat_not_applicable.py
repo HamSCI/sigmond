@@ -104,7 +104,9 @@ def _write_machine(paths, role, utc="2026-12-21T15:59:30Z"):
     import os
     os.makedirs(paths.integrity_dir, exist_ok=True)
     row = {"kind": "machine", "utc": utc, "machine": "AC0G-B2", "role": role,
-           "radiods": [], "clients": [], "stages": {"wire": {"reasm_fails": 0}},
+           "radiods": [], "clients": [], "stages": {
+               "wire": {"reasm_fails": 0}, "receive_queue": {"rcvbuf_errors": 0},
+               "client": {}},
            "not_counted": [], "cause_evidence": {}}
     with open(os.path.join(paths.integrity_dir, "20261221.jsonl"), "w") as fh:
         fh.write(json.dumps(row) + "\n")
@@ -128,4 +130,24 @@ def test_role_none_is_not_applicable(tmp_path, monkeypatch):
     env = assemble(NOW, CONFIG, heartbeat.default_readers(paths=paths))
     assert "integrity" not in env["blocks"]
     assert env["not_applicable"]["integrity"] == "no role on this machine"
+    assert heartbeat_schema.validate(env) == []
+
+
+def test_role_none_with_events_in_the_hour_is_judged_not_hidden(tmp_path, monkeypatch):
+    """C7: a machine that lost its role still lost data this hour; its events
+    turn the block INVALID instead of n/a."""
+    import json
+    import os
+    monkeypatch.setattr(heartbeat.time, "time", lambda: NOW.timestamp())
+    paths = _paths(tmp_path, radiod=False)
+    _write_machine(paths, "none")
+    e = {"id": "B2-20261221T153012Z-receive_queue-1", "t": "2026-12-21T15:30:12Z",
+         "end": "2026-12-21T15:31:12Z", "machine": "AC0G-B2", "stage": "receive_queue",
+         "counter": "socket_drops", "amount": 4, "unit": "packets", "client": "hfdl",
+         "stream": None, "cause": "unknown", "causes": [], "evidence": {}, "note": None}
+    with open(os.path.join(paths.integrity_dir, "events-20261221.jsonl"), "w") as fh:
+        fh.write(json.dumps(e) + "\n")
+    env = assemble(NOW, CONFIG, heartbeat.default_readers(paths=paths))
+    assert "integrity" not in env.get("not_applicable", {})
+    assert env["blocks"]["integrity"]["verdict"] == "INVALID"
     assert heartbeat_schema.validate(env) == []

@@ -596,7 +596,8 @@ def test_client_machine_with_an_event_reads_invalid_by_stage():
     assert d["role"] == "client"
     assert d["events_total"] == 3 and d["events_unnoted"] == 2
     assert d["by_stage"]["receive_queue"] == {
-        "events": 3, "amount": 15, "unit": "packets", "causes": ["cpu_at_cap"]}
+        "events": 3, "amount": 15, "unit": "packets", "causes": ["cpu_at_cap"],
+        "amounts": {"packets": 15}}
     e = d["events"][0]
     assert set(e) == {"id", "t", "end", "stage", "counter", "amount", "unit",
                       "client", "stream", "cause", "noted"}
@@ -673,3 +674,44 @@ def test_reader_stale_machine_row_is_unavailable(tmp_path):
     write(tmp_path, [mrow(t=NOW - 400)])
     with pytest.raises(ReaderUnavailable):
         _read_integrity(str(tmp_path), now=NOW)
+
+
+# --- final fix wave ------------------------------------------------------------
+
+def test_counter_step_failure_reads_indeterminate_not_valid():
+    """The sampler writes stages={} when its counter step raised: every stage
+    the role plays is then blind (A2)."""
+    b = assembled(machine_raw(machine=[mrow(role="both", stages={})]))
+    assert b["verdict"] == "INDETERMINATE"
+    for stage in ("usb", "fft", "sending", "wire", "receive_queue"):
+        assert stage in b["reason"]
+    b = assembled(machine_raw(machine=[mrow(role="client", stages={
+        "wire": {"reasm_fails": 0}, "client": {}})]))
+    assert b["verdict"] == "INDETERMINATE" and "receive_queue" in b["reason"]
+
+
+def test_one_blind_rule_levels_and_build_only_counters_do_not_blind():
+    """B7: worst_lag (a level) and failed_samples (the fork's line only) never
+    make a stage read not counted; any other null counter does."""
+    ok = {"usb": {"failed_samples": None, "short_xfers": 0, "zero_blocks": 0,
+                  "stepped_lost_samples": 0},
+          "fft": {"garbled_blocks": 0, "worst_lag": None},
+          "sending": {"sndbuf_errors": 0}}
+    assert assembled(machine_raw(machine=[mrow(role="receiver", stages=ok)]))["verdict"] \
+        == "VALID"
+    bad = dict(ok, usb=dict(ok["usb"], zero_blocks=None))
+    b = assembled(machine_raw(machine=[mrow(role="receiver", stages=bad)]))
+    assert b["verdict"] == "INDETERMINATE" and "usb" in b["reason"]
+
+
+def test_by_stage_never_sums_different_units():
+    """C2: each USB counter keeps its own unit; the block totals per unit."""
+    es = [ev(1, stage="usb", counter="short_xfers", amount=2, unit="transfers"),
+          ev(2, stage="usb", counter="failed_samples", amount=8192, unit="samples"),
+          ev(3, stage="usb", counter="stepped_lost_samples", amount=8, unit="samples")]
+    d = assembled(machine_raw(events=es))["data"]["by_stage"]["usb"]
+    assert d["amounts"] == {"transfers": 2, "samples": 8200}
+    assert d["amount"] is None and d["unit"] is None
+    one = assembled(machine_raw(events=[ev(1)]))["data"]["by_stage"]["receive_queue"]
+    assert one["amount"] == 5 and one["unit"] == "packets"
+    assert one["amounts"] == {"packets": 5}

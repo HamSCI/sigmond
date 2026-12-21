@@ -513,14 +513,23 @@ def _map_integrity(raw) -> dict:
     by_stage = {}
     for e in events:
         s_ = by_stage.setdefault(str(e.get("stage")), {
-            "events": 0, "amount": 0, "unit": e.get("unit"), "causes": []})
+            "events": 0, "amount": 0, "unit": e.get("unit"), "causes": [],
+            "amounts": {}})
         s_["events"] += 1
         amount = e.get("amount")
         if isinstance(amount, (int, float)) and not isinstance(amount, bool):
-            s_["amount"] += amount
+            unit = str(e.get("unit"))
+            s_["amounts"][unit] = s_["amounts"].get(unit, 0) + amount
         cause = e.get("cause")
         if cause and cause not in s_["causes"]:
             s_["causes"].append(cause)
+    for s_ in by_stage.values():
+        # One unit: amount and unit say it.  Mixed units (USB counts samples,
+        # transfers and blocks) are never summed: amounts lists each.
+        if len(s_["amounts"]) == 1:
+            s_["unit"], s_["amount"] = next(iter(s_["amounts"].items()))
+        elif s_["amounts"]:
+            s_["unit"] = s_["amount"] = None
     unnoted = sum(1 for e in events if not e.get("notes"))
     listed = [{"id": e.get("id"), "t": e.get("t"), "end": e.get("end"),
                "stage": e.get("stage"), "counter": e.get("counter"),
@@ -529,21 +538,14 @@ def _map_integrity(raw) -> dict:
                "cause": e.get("cause"), "noted": bool(e.get("notes"))}
               for e in events[:INTEGRITY_EVENTS_LISTED]]
 
-    # Stages the machine plays that read not counted.
-    stages = last.get("stages") if isinstance(last.get("stages"), dict) else {}
-    blind, deferred, not_counted = [], [], []
-    for name, counters in stages.items():
-        if counters is None or (isinstance(counters, dict) and counters
-                                and all(v is None for v in counters.values())):
-            (deferred if name in DEFERRED_STAGES else blind).append(name)
-    for entry in last.get("not_counted") or []:
-        not_counted.append(entry)
-        stage = str(entry).split(":", 1)[0]
-        if stage in DEFERRED_STAGES:
-            if stage not in deferred:
-                deferred.append(stage)
-        elif stage not in blind:
-            blind.append(stage)
+    # Stages the machine plays that read not counted: one rule, shared with
+    # doctor and align (integrity_machine.blind_stages).  A stage the role
+    # plays but the row lacks reads blind: the sampler's counter step failed.
+    from sigmond import integrity_machine     # here, not at top: see INTEGRITY_TRANSFER_SAMPLES
+    blind, deferred = [], []
+    for name in integrity_machine.blind_stages(last):
+        (deferred if name in DEFERRED_STAGES else blind).append(name)
+    not_counted = list(last.get("not_counted") or [])
 
     radiod = None
     if any(isinstance(r, dict) and r.get("kind") == "radiod"
@@ -1766,6 +1768,17 @@ def _read_gaps(paths: HeartbeatPaths) -> dict:
     return _read_gap_tsv(paths.gap_tsv)
 
 
+def _integrity_events_this_hour(directory: str) -> bool:
+    """True when the hour holds an event, or when the events cannot be read:
+    role "none" reads n/a only when it hides no loss (C7)."""
+    from sigmond import integrity_events      # here, not at top: see INTEGRITY_TRANSFER_SAMPLES
+    now = time.time()
+    try:
+        return bool(integrity_events.read_events(directory, now - INTEGRITY_WINDOW_SEC, now))
+    except (OSError, ValueError):
+        return True
+
+
 def _read_integrity_here(paths: HeartbeatPaths) -> dict:
     # Not applicable: the newest machine row says role "none".  Where no
     # machine row exists (a sampler not yet upgraded), keep the older rule: no
@@ -1777,7 +1790,8 @@ def _read_integrity_here(paths: HeartbeatPaths) -> dict:
     except OSError:
         machine = []
     if machine:
-        if max(machine, key=lambda r: r["_t"]).get("role") == "none":
+        if max(machine, key=lambda r: r["_t"]).get("role") == "none" \
+                and not _integrity_events_this_hour(paths.integrity_dir):
             raise NotApplicable("no role on this machine")
         return _read_integrity(paths.integrity_dir)
     try:
