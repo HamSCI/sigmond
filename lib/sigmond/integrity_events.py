@@ -27,11 +27,60 @@ CONTINUE_S = 90.0
 BURST_SECONDS = 10
 MINUTE_S = 60.0
 
-_UNIT = {"usb": "samples", "fft": "blocks"}
+#: Each counter's own unit (C2): readers total per unit, never across units.
+_UNIT = {"failed_samples": "samples", "short_xfers": "transfers", "zero_blocks": "blocks",
+         "stepped_lost_samples": "samples", "garbled_blocks": "blocks"}
 _STAGE_ORDER = ("usb", "fft", "sending", "wire", "receive_queue", "client")
 _RECEIVER_STAGES = ("usb", "fft", "sending")
 _COUNTER = {"receive_queue": "socket_drops", "client": "fill_samples"}
 _USB_FIELDS = ("usb_failed_samples", "rob_xfers_short", "fork_xfers_short", "zero_blocks")
+
+
+#: Which causes can explain loss at which stage, from spec section 6 ("Causes":
+#: the evidence each rule reads and the loss it explains).  A minute's evidence
+#: names a cause only for the stages listed here; a stage left with none reads
+#: "unknown".
+#:   compaction     memory stalls any process on this machine: radiod's USB and
+#:                  FFT threads, its sender, and the clients.  Not the wire,
+#:                  which the kernel's network path counts before any process.
+#:   cpu_at_cap     "the client CPUs ran above 90 % busy": the clients' work,
+#:                  their receive queues and their own gaps.
+#:   fragmentation  "ReasmFails or ReasmTimeout rose on this machine": the wire,
+#:                  and the gaps a client then sees.
+#:   sender_buffer  SndbufErrors: the sending stage here.  The receive side
+#:                  gains it only from the server's join (spec section 8).
+#:   fft_late       "radiod logged FFT LATE": the FFT stage.
+#:   minute_burst   loss in seconds 0-10 (Ruling 5: an FFT LATE start there):
+#:                  the minute-start load, which starves the FFT and the clients.
+#:   usb            "failed or short transfers": the USB stage.
+#:   restart        "the radiod or the client restarted": every stage a process
+#:                  owns (all but the wire).
+STAGE_CAUSES = {
+    "usb": ("compaction", "usb", "restart"),
+    "fft": ("compaction", "fft_late", "minute_burst", "restart"),
+    "sending": ("compaction", "sender_buffer", "restart"),
+    "wire": ("fragmentation",),
+    "receive_queue": ("compaction", "cpu_at_cap", "minute_burst", "restart"),
+    "client": ("compaction", "cpu_at_cap", "fragmentation", "minute_burst", "restart"),
+}
+
+
+def normalise_status(addr) -> Optional[str]:
+    """One spelling for a radiod status address, on the station and on the
+    board alike: lower case, no port, no trailing dot or ``.local``."""
+    if not isinstance(addr, str):
+        return None
+    a = addr.strip().lower()
+    if a.count(":") == 1:
+        a = a.split(":", 1)[0]
+    a = a.rstrip(".")
+    if a.endswith(".local"):
+        a = a[:-len(".local")]
+    return a or None
+
+
+def _statuses(addrs) -> list:
+    return sorted({n for n in (normalise_status(a) for a in addrs or []) if n})
 
 
 def _num(v) -> bool:
@@ -72,7 +121,8 @@ def _restarted(radiod_rows: list, client_lines: list) -> bool:
 
 
 def causes_for(stage: str, row: dict, radiod_rows: list, client_lines: list) -> list:
-    """The causes whose evidence moved this minute, strongest first."""
+    """The causes whose evidence moved this minute and that can explain loss
+    at ``stage`` (``STAGE_CAUSES``), strongest first."""
     ev = row.get("cause_evidence") or {}
     wire, usb = _stage(row, "wire"), _stage(row, "usb")
     hit = []
@@ -96,7 +146,8 @@ def causes_for(stage: str, row: dict, radiod_rows: list, client_lines: list) -> 
         hit.append("usb")
     if _restarted(radiod_rows, client_lines):
         hit.append("restart")
-    return [c for c in CAUSES if c in hit]
+    fits = STAGE_CAUSES.get(stage, ())
+    return [c for c in CAUSES if c in hit and c in fits]
 
 
 def _cited(cause: str, row: dict, radiod_rows: list, client_lines: list) -> dict:
@@ -124,7 +175,10 @@ def _cited(cause: str, row: dict, radiod_rows: list, client_lines: list) -> dict
     return out
 
 
-def _radiod_addr(stage: str, radiod_rows: list) -> Optional[str]:
+def _radiod_stream(stage: str, radiod_rows: list) -> Optional[dict]:
+    """A receiver stage's stream: ``status`` names the radiod the loss most
+    likely hit (as before); ``statuses`` names every local radiod for the
+    sending stage, whose SndbufErrors count is host-wide (B4)."""
     rows = [r for r in radiod_rows or [] if isinstance(r, dict) and r.get("status_addr")]
     if not rows:
         return None
@@ -133,25 +187,43 @@ def _radiod_addr(stage: str, radiod_rows: list) -> Optional[str]:
     elif stage == "fft":
         weight = lambda r: r["fft_garbled_blocks"] if _pos(r.get("fft_garbled_blocks")) else 0
     else:
-        return rows[0]["status_addr"]
-    return max(rows, key=weight)["status_addr"]
+        return {"status": rows[0]["status_addr"],
+                "statuses": _statuses(r["status_addr"] for r in rows)}
+    addr = max(rows, key=weight)["status_addr"]
+    return {"status": addr, "statuses": _statuses([addr])}
+
+
+def _entry_addrs(entry) -> list:
+    if isinstance(entry, dict):
+        many = entry.get("statuses")
+        one = entry.get("status") or entry.get("radiod_status_dns")
+        return [a for a in ([one] if one else []) + list(many if isinstance(many, list) else [])
+                if isinstance(a, str) and a]
+    return [entry] if isinstance(entry, str) and entry else []
+
+
+def _demand_entries(demand: Optional[dict]) -> dict:
+    clients = (demand or {}).get("clients")
+    if isinstance(clients, dict):
+        return clients
+    if isinstance(clients, list):
+        return {c.get("client"): c for c in clients if isinstance(c, dict)}
+    return {}
 
 
 def _client_status(client: Optional[str], demand: Optional[dict]) -> Optional[dict]:
-    """The client's radiod status address from the newest demand row, else None."""
-    clients = (demand or {}).get("clients")
-    entry = None
-    if isinstance(clients, dict):
-        entry = clients.get(client)
-    elif isinstance(clients, list):
-        entry = next((c for c in clients if isinstance(c, dict)
-                      and c.get("client") == client), None)
-    addr = None
-    if isinstance(entry, dict):
-        addr = entry.get("status") or entry.get("radiod_status_dns")
-    elif isinstance(entry, str):
-        addr = entry
-    return {"status": addr} if addr else None
+    """The client's radiod status addresses from the newest demand map: the
+    first as ``status``, every instance's in ``statuses``; else None."""
+    addrs = _entry_addrs(_demand_entries(demand).get(client))
+    return {"status": addrs[0], "statuses": _statuses(addrs)} if addrs else None
+
+
+def _received_statuses(demand: Optional[dict]) -> Optional[dict]:
+    """Every status address this machine receives from, for a host-wide
+    receive-side event (the wire, or rcvbuf_errors with no client)."""
+    addrs = [a for e in _demand_entries(demand).values() for a in _entry_addrs(e)]
+    found = _statuses(addrs)
+    return {"statuses": found} if found else None
 
 
 def _id_prefix(machine: str) -> str:
@@ -191,15 +263,16 @@ def minute_events(row: dict, radiod_rows: list, client_lines: list, seq: int,
             if stage == "receive_queue" and client and _pos(queue.get("rcvbuf_errors")):
                 evidence["rcvbuf_errors"] = queue["rcvbuf_errors"]
             if stage in _RECEIVER_STAGES:
-                addr = _radiod_addr(stage, radiod_rows)
-                stream = {"status": addr} if addr else None
+                stream = _radiod_stream(stage, radiod_rows)
+            elif client is None:
+                stream = _received_statuses(demand)
             else:
                 stream = _client_status(client, demand)
             out.append({
                 "id": f"{prefix}-{stamp}-{stage}-{n}", "t": when, "end": when,
                 "machine": row.get("machine"), "stage": stage, "counter": counter,
                 "amount": amount,
-                "unit": "samples" if stage == "client" else _UNIT.get(stage, "packets"),
+                "unit": "samples" if stage == "client" else _UNIT.get(counter, "packets"),
                 "client": client, "stream": stream,
                 "cause": causes[0] if causes else "unknown", "causes": causes,
                 "evidence": evidence, "note": None})

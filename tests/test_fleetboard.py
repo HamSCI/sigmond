@@ -1733,3 +1733,53 @@ def test_render_joined_mark_is_per_station_when_ids_collide():
     assert page.count("(joined)") == 1
     row = [r for r in page.split("<tr>") if "(joined)" in r][0]
     assert "MAIN" in row and "OMNI" not in row and "OTHER" not in row
+
+
+# --- final fix wave: address sets (B4) and causes shown once (C4) -------------
+
+def test_join_kfs_wire_event_on_its_received_status_set():
+    """Spec 8's own example: KFS-MAIN's wire loss beside KFS-OMNI's
+    SndbufErrors.  The wire event carries every status the machine receives."""
+    envs = {
+        "KFS-MAIN": _integ_env([_ev("m1", "wire", "2026-12-21T12:01:00Z",
+                                    "2026-12-21T12:03:00Z",
+                                    stream={"statuses": ["b1a-status",
+                                                         "kfs-omni-status"]})]),
+        "KFS-OMNI": _integ_env([_ev("o1", "sending", "2026-12-21T12:02:00Z",
+                                    status="KFS-OMNI-status.local:5006")]),
+    }
+    assert fleetboard.join_by_station(envs) == {("KFS-MAIN", "m1"): ["sender_buffer"]}
+
+
+def test_join_two_radiod_sender_on_its_second_radiod():
+    envs = {
+        "R": _integ_env([_ev("r1", "receive_queue", "2026-12-21T12:00:00Z",
+                             status="b4b-status.local")]),
+        "S": _integ_env([_ev("s1", "sending", "2026-12-21T12:00:00Z",
+                             stream={"status": "b4-status.local",
+                                     "statuses": ["b4-status", "b4b-status"]})]),
+    }
+    assert fleetboard.join_by_station(envs) == {("R", "r1"): ["sender_buffer"]}
+
+
+def test_join_hostwide_receive_queue_event():
+    envs = {
+        "R": _integ_env([_ev("r1", "receive_queue", "2026-12-21T12:00:00Z",
+                             stream={"statuses": ["kfs-omni-status"]})]),
+        "S": _integ_env([_ev("s1", "sending", "2026-12-21T12:00:00Z")]),
+    }
+    assert fleetboard.join_by_station(envs) == {("R", "r1"): ["sender_buffer"]}
+
+
+def test_board_normalises_status_as_the_station_does():
+    from sigmond import integrity_events
+    for a in ("KFS-OMNI-status.local", "b1a-status.local:5006", "x.local.",
+              "239.1.2.3:5006", "", None, 5):
+        assert fleetboard._norm_status(a) == integrity_events.normalise_status(a)
+
+
+def test_local_causes_are_listed_once():
+    e = _ev("r1", "wire", "2026-12-21T12:00:00Z", causes=["unknown"])
+    assert fleetboard._local_causes(e) == ["unknown"]
+    e = _ev("r1", "wire", "2026-12-21T12:00:00Z", causes=["compaction", "cpu_at_cap"])
+    assert fleetboard._local_causes(e) == ["compaction", "cpu_at_cap"]

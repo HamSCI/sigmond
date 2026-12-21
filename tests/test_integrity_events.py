@@ -65,8 +65,8 @@ def test_cpu_at_cap_in_a_guest_fires_on_busy_or_psi_alone():
 def test_fragmentation():
     assert causes(row(receive_queue=Q, wire={"reasm_fails": 2}),
                   stage="wire") == ["fragmentation"]
-    assert causes(row(wire={"reasm_timeout": 1})) == ["fragmentation"]
-    assert causes(row(wire={"reasm_fails": 0, "reasm_timeout": None})) == []
+    assert causes(row(wire={"reasm_timeout": 1}), stage="wire") == ["fragmentation"]
+    assert causes(row(wire={"reasm_fails": 0, "reasm_timeout": None}), stage="wire") == []
 
 
 def test_sender_buffer():
@@ -157,7 +157,10 @@ def test_units():
     unit = {x["counter"]: x["unit"] for x in e}
     assert unit["failed_samples"] == "samples" and unit["stepped_lost_samples"] == "samples"
     assert unit["garbled_blocks"] == "blocks" and unit["sndbuf_errors"] == "packets"
-    assert unit["short_xfers"] == "samples"            # the brief: usb stage -> samples
+    # C2: each counter keeps its own unit, so no reader sums different ones.
+    assert unit["short_xfers"] == "transfers"
+    e = ev.minute_events(row(usb={"zero_blocks": 6}), [], [], 1)
+    assert e[0]["unit"] == "blocks"
 
 
 def test_worst_lag_never_makes_an_event_but_rides_on_an_fft_event():
@@ -183,11 +186,82 @@ def test_stream_for_receiver_and_client_stages():
     e = ev.minute_events(row(sending={"sndbuf_errors": 1}, receive_queue={"x": 2}),
                          rads, [], 1)
     by = {x["stage"]: x for x in e}
-    assert by["sending"]["stream"] == {"status": "b4-status.local"}
+    assert by["sending"]["stream"] == {"status": "b4-status.local",
+                                       "statuses": ["b4-status"]}
     assert by["receive_queue"]["stream"] is None
     demand = {"clients": {"x": {"status": "b1a-status.local"}}}
     e = ev.minute_events(row(receive_queue={"x": 2}), rads, [], 1, demand=demand)
-    assert e[0]["stream"] == {"status": "b1a-status.local"}
+    assert e[0]["stream"] == {"status": "b1a-status.local", "statuses": ["b1a-status"]}
+
+
+# --- B2: a cause applies only to the stages it can explain --------------------
+
+def test_a_usb_event_never_takes_fragmentation_from_the_same_minute():
+    r = row(usb={"short_xfers": 3}, wire={"reasm_fails": 2})
+    by = {x["stage"]: x for x in ev.minute_events(r, [], [], 1)}
+    assert "fragmentation" not in by["usb"]["causes"] and by["usb"]["cause"] == "usb"
+    assert by["wire"]["causes"] == ["fragmentation"]
+
+
+def test_a_receive_queue_event_still_takes_cpu_at_cap():
+    r = row(usb={"short_xfers": 1}, receive_queue={"x": 4},
+            cpu_busy_max_pct=97, cpu_at_cap=True)
+    by = {x["stage"]: x for x in ev.minute_events(r, [], [], 1)}
+    assert by["receive_queue"]["cause"] == "cpu_at_cap"
+    assert "cpu_at_cap" not in by["usb"]["causes"]
+
+
+def test_a_stage_with_no_fitting_cause_reads_unknown():
+    r = row(wire={"nic_rx_drops": 2}, sending={"sndbuf_errors": 1})
+    by = {x["stage"]: x for x in ev.minute_events(r, [], [], 1)}
+    assert by["wire"]["cause"] == "unknown" and by["wire"]["causes"] == []
+    assert by["sending"]["cause"] == "sender_buffer"
+
+
+def test_the_stage_cause_table_names_every_stage_and_cause():
+    assert set(ev.STAGE_CAUSES) == {"usb", "fft", "sending", "wire", "receive_queue",
+                                    "client"}
+    assert set().union(*ev.STAGE_CAUSES.values()) == set(ev.CAUSES)
+
+
+# --- B4: the stream join can fire for every receive-side event ------------------
+
+DEMAND2 = {"clients": {"hfdl": {"status": "KFS-OMNI-status.local",
+                                "statuses": ["KFS-OMNI-status.local", "b1a-status.local:5006"]},
+                       "wspr": {"status": "b1a-status.local"}}}
+
+
+def test_a_wire_event_carries_every_status_the_machine_receives():
+    e = ev.minute_events(row(wire={"reasm_fails": 2}), [], [], 1, demand=DEMAND2)[0]
+    assert e["stream"] == {"statuses": ["b1a-status", "kfs-omni-status"]}
+
+
+def test_a_hostwide_receive_queue_event_carries_every_status():
+    e = ev.minute_events(row(receive_queue={"rcvbuf_errors": 3}), [], [], 1,
+                         demand=DEMAND2)[0]
+    assert e["client"] is None
+    assert e["stream"]["statuses"] == ["b1a-status", "kfs-omni-status"]
+
+
+def test_a_client_event_carries_every_instance_status():
+    e = ev.minute_events(row(receive_queue={"hfdl": 3}), [], [], 1, demand=DEMAND2)[0]
+    assert e["stream"] == {"status": "KFS-OMNI-status.local",
+                           "statuses": ["b1a-status", "kfs-omni-status"]}
+
+
+def test_a_sending_event_carries_every_local_radiod():
+    rads = [{"status_addr": "B4-status.local"}, {"status_addr": "b4b-status.local:5006"}]
+    e = ev.minute_events(row(sending={"sndbuf_errors": 1}), rads, [], 1)[0]
+    assert e["stream"]["statuses"] == ["b4-status", "b4b-status"]
+
+
+def test_status_addresses_normalise():
+    n = ev.normalise_status
+    assert n("KFS-OMNI-status.local") == n("kfs-omni-status") == "kfs-omni-status"
+    assert n("b1a-status.local:5006") == "b1a-status"
+    assert n("b1a-status.local.") == "b1a-status"
+    assert n("239.1.2.3:5006") == "239.1.2.3"
+    assert n("") is None and n(None) is None and n(5) is None
 
 
 def test_client_stage_event_for_fill():
@@ -380,7 +454,8 @@ def test_sampler_deltas_client_nrestarts_and_keeps_the_demand_map_in_state(tmp_p
     src.sample_once(NOW + 120, p, s)
     e = json.loads((tmp_path / "state.json").read_text())["_open_events"]
     assert any("restart" in x["causes"] for x in e)
-    assert any(x["stream"] == {"status": "b1a-status.local"} for x in e)
+    assert any(x["stream"] == {"status": "b1a-status.local", "statuses": ["b1a-status"]}
+               for x in e)
 
 
 # --- notes ------------------------------------------------------------------

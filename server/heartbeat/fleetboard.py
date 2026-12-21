@@ -303,10 +303,30 @@ def _events_of(envelope):
     return [e for e in events if isinstance(e, dict)]
 
 
-def _stream_addr(event):
+def _norm_status(addr):
+    """One spelling for a status address: lower case, no port, no trailing
+    dot or ``.local``.  As sigmond.integrity_events.normalise_status (a test
+    pins the match; this server imports nothing from sigmond)."""
+    if not isinstance(addr, str):
+        return None
+    a = addr.strip().lower()
+    if a.count(":") == 1:
+        a = a.split(":", 1)[0]
+    a = a.rstrip(".")
+    if a.endswith(".local"):
+        a = a[:-len(".local")]
+    return a or None
+
+
+def _stream_addrs(event):
+    """The event's status addresses, normalised: ``stream.status`` (one) and
+    ``stream.statuses`` (every address a host-wide event may concern)."""
     stream = event.get("stream")
-    addr = stream.get("status") if isinstance(stream, dict) else None
-    return addr if isinstance(addr, str) and addr else None
+    if not isinstance(stream, dict):
+        return set()
+    many = stream.get("statuses")
+    addrs = [stream.get("status")] + (many if isinstance(many, list) else [])
+    return {n for n in (_norm_status(a) for a in addrs) if n}
 
 
 def _span(event):
@@ -319,12 +339,13 @@ def _span(event):
 
 
 def _local_causes(event):
+    """The event's own causes, each once, in the station's order."""
     causes = event.get("causes")
     out = [c for c in causes if isinstance(c, str)] \
         if isinstance(causes, list) else []
     if isinstance(event.get("cause"), str):
         out.append(event["cause"])
-    return out
+    return list(dict.fromkeys(out))
 
 
 def join_by_station(envelopes):
@@ -334,8 +355,11 @@ def join_by_station(envelopes):
     name yields an empty id prefix), so the key carries the station.
 
     A receiving station's ``wire`` or ``receive_queue`` event gains
-    ``sender_buffer`` when some station's ``sending`` event names the same
-    ``stream.status`` address and the two (closed) time intervals intersect.
+    ``sender_buffer`` when some station's ``sending`` event shares a status
+    address with it and the two (closed) time intervals intersect.  Each
+    side's addresses are ``stream.status`` plus ``stream.statuses``,
+    normalised: a host-wide event (the wire, a receive queue with no client,
+    a sender with two radiods) carries a set, and any overlap joins.
     A same-station pair joins too: one machine can be both ends of a
     loopback stream, and the match is by address, not station name.
     Envelopes that lack an integrity block, or carry malformed events, are
@@ -345,19 +369,21 @@ def join_by_station(envelopes):
     receivers = []
     for station, envelope in (envelopes or {}).items():
         for event in _events_of(envelope):
-            addr, span = _stream_addr(event), _span(event)
-            if addr is None or span is None:
+            addrs, span = _stream_addrs(event), _span(event)
+            if not addrs or span is None:
                 continue
             if event.get("stage") == "sending":
-                senders.setdefault(addr, []).append(span)
+                for addr in addrs:
+                    senders.setdefault(addr, []).append(span)
             elif event.get("stage") in _RECEIVING_STAGES:
                 if isinstance(event.get("id"), str):
-                    receivers.append((station, event, addr, span))
+                    receivers.append((station, event, addrs, span))
     joined = {}
-    for station, event, addr, (start, end) in receivers:
+    for station, event, addrs, (start, end) in receivers:
         if _SENDER_BUFFER in _local_causes(event):
             continue
-        if any(s <= end and start <= e for s, e in senders.get(addr, ())):
+        if any(s <= end and start <= e
+               for addr in addrs for s, e in senders.get(addr, ())):
             joined[(station, event["id"])] = [_SENDER_BUFFER]
     return joined
 
