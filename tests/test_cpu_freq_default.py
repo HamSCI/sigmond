@@ -151,7 +151,7 @@ class Readback(unittest.TestCase):
         i = src.index("def cmd_diag_cpu_freq(")
         body = src[i:src.index("\ndef ", i + 10)]
         self.assertLess(body.index("if not is_fast and cur_gov == 'performance':"),
-                        body.index("(freq_dir / 'scaling_max_freq').write_text(str(applied_khz))"))
+                        body.index("_pin_cpu_freq(freq_dir, applied_khz)"))
 
 
 class Wiring(unittest.TestCase):

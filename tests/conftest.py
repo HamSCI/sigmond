@@ -141,7 +141,7 @@ def _no_host_compaction(monkeypatch, tmp_path_factory):
     monkeypatch.setattr(ct, 'DEFAULT_PATHS', ct.Paths(
         sysctl_conf=root / ct.SYSCTL_CONF_NAME,
         tmpfiles_conf=root / ct.TMPFILES_CONF_NAME,
-        thp_defrag=root / 'defrag', proc_vm=root / 'vm',
+        thp_defrag=root / 'defrag', thp_enabled=root / 'enabled', proc_vm=root / 'vm',
         pve_marker=root / 'pve', proc=root / 'proc'))
 
 

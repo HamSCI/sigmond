@@ -21169,6 +21169,30 @@ def _below_nominal_note(cpus: str, nominal_mhz: list, lowest_mhz: list, other_ma
             f'Lowering radiod_max_mhz is what brings these cores down; the cap still stops boost.')
 
 
+def _pin_cpu_freq(freq_dir: Path, khz: int) -> int:
+    """Pin one core: scaling_min_freq == scaling_max_freq == khz (never below
+    cpuinfo_min_freq).  Returns the value pinned.  The kernel refuses a write
+    that leaves min above max, so raising writes max first and lowering writes
+    min first.  Rob, 2026-12-22: every station runs its cores pinned, as the
+    four test systems do; a max-only cap let a core idle down and ramp back up
+    under the FFT's bursts.  Raises OSError if a write fails."""
+    def read(name, default=0):
+        try:
+            return int((freq_dir / name).read_text().strip())
+        except (OSError, ValueError):
+            return default
+    khz = max(khz, read('cpuinfo_min_freq'))
+    cur_min, cur_max = read('scaling_min_freq'), read('scaling_max_freq')
+    if (cur_min, cur_max) == (khz, khz):
+        return khz
+    order = ('scaling_min_freq', 'scaling_max_freq') if khz < cur_min else \
+            ('scaling_max_freq', 'scaling_min_freq')
+    for name in order:
+        if read(name) != khz:
+            (freq_dir / name).write_text(str(khz))
+    return khz
+
+
 def _read_settled_khz(path: Path, want: int, tries: int = 10, wait_s: float = 0.1) -> int:
     """Read a cpufreq kHz value, re-reading briefly until it equals ``want``
     (or the tries run out); return the last value read."""
@@ -21456,8 +21480,9 @@ def cmd_diag_cpu_freq(args) -> int:
 
         try:
             current_khz = int((freq_dir / 'scaling_max_freq').read_text().strip())
+            current_min_khz = int((freq_dir / 'scaling_min_freq').read_text().strip())
         except (OSError, ValueError) as e:
-            _warn(f'cpu{cpu:2d}: cannot read scaling_max_freq: {e}')
+            _warn(f'cpu{cpu:2d}: cannot read scaling_max_freq/scaling_min_freq: {e}')
             continue
 
         # Clamp at the hardware ceiling (cpuinfo_max_freq) but do NOT
@@ -21521,16 +21546,24 @@ def cmd_diag_cpu_freq(args) -> int:
         # would apply.  If the kernel later rounds our write down
         # (some old drivers do this silently), the next pass will
         # surface that as a fresh diff.
-        if current_khz == applied_khz:
+        # Pinned, not capped: min == max (v3.101).  The floor is the
+        # hardware's lowest, which a pin never goes under.
+        try:
+            hw_min_khz = int((freq_dir / 'cpuinfo_min_freq').read_text().strip())
+        except (OSError, ValueError):
+            hw_min_khz = 0
+        pin_min_khz = max(applied_khz, hw_min_khz)
+        if current_khz == applied_khz and current_min_khz == pin_min_khz:
             note = '' if applied_khz == target_khz else (
                 f' (hw ceiling — target was {target_mhz} MHz)'
             )
             _ok(f'cpu{cpu:2d}  [{role}]  {current_mhz:5d} MHz  ✓{note}')
         else:
-            arrow = f'{current_mhz} → {applied_mhz} MHz'
+            arrow = (f'{current_mhz} → {applied_mhz} MHz' if current_khz != applied_khz
+                     else f'min {current_min_khz // 1000} → {pin_min_khz // 1000} MHz (pin)')
             if do_apply:
                 try:
-                    (freq_dir / 'scaling_max_freq').write_text(str(applied_khz))
+                    _pin_cpu_freq(freq_dir, applied_khz)
                     # Re-read to see what the kernel actually accepted
                     # (some drivers silently round), giving the driver a
                     # moment to settle before calling it a rounding.
