@@ -1604,8 +1604,9 @@ def cutover(root, *, run: Runner = default_run,
             pin: Optional[Pinner] = None) -> "tuple[str, str]":
     """Bring every codar-sounder receiver under ``root`` (standing for
     ``/``) to chirp-recorder alone.  Returns (outcome, detail) for align:
-    ``left`` (no codar-sounder receiver here), ``ran`` (every one retired
-    now or before) or ``failed`` (one or more still run codar-sounder; the
+    ``left`` (no codar-sounder receiver here, and codar-sounder out of
+    topology), ``ran`` (every one retired now or before, or, with no
+    receiver, codar-sounder taken out of topology) or ``failed`` (one or more still run codar-sounder; the
     detail says which and why).  The caller holds the lifecycle lock."""
     try:
         return _cutover(Path(root), run, say, pin)
@@ -1626,12 +1627,47 @@ def install_owed(root) -> bool:
     return not os.path.exists(root / "usr" / "local" / "bin" / CHIRP)
 
 
+def _codar_enabled(etc_root: Path) -> bool:
+    from .topology import load_topology
+    path = topology_path(etc_root)
+    return path.exists() and load_topology(path).is_enabled(CODAR)
+
+
+def _retire_idle(etc_root: Path, run: Runner, say) -> "tuple[str, str]":
+    """codar-sounder stands enabled with no receiver to move (a station with
+    no SDR; the v3.99 update rig, 2026-12-22).  Stop whatever codar-sounder@
+    unit remains and take codar-sounder out of topology, as the retire's
+    step 3 does once no instance remains.  Its checkout and
+    /var/lib/codar-sounder stay (purge_on_remove = false).  A unit that will
+    not stop keeps it in topology, and the next align tries again."""
+    rc, out, _ = run(["systemctl", "list-units", "--all", "--plain",
+                      "--no-legend", f"{CODAR}@*.service"])
+    units = [ln.split()[0] for ln in (out or "").splitlines()
+             if ln.split() and ln.split()[0].startswith(f"{CODAR}@")]
+    stuck = []
+    for u in units:
+        if run(["systemctl", "disable", "--now", u])[0] != 0:
+            stuck.append(u)
+    if stuck:
+        return "failed", (f"no codar-sounder receiver here, but "
+                          f"{', '.join(stuck)} would not stop; codar-sounder "
+                          f"stays in topology")
+    from .topology import set_component_enabled
+    set_component_enabled(CODAR, False, topology_path(etc_root))
+    say(f"{CODAR}: no receiver on this station; stopped "
+        f"{', '.join(units) or 'nothing (no unit ran)'} and left topology")
+    return "ran", ("no codar-sounder receiver on this station: codar-sounder "
+                   "left topology (its checkout and data stay)")
+
+
 def _cutover(root: Path, run: Runner, say, pin) -> "tuple[str, str]":
     etc_root = root / "etc"
     shared = shared_config(CODAR, etc_root)
     unsplit = shared.exists() and bool(config_radiods(shared))
     pending = _codar_pending(etc_root)
     if not pending and not unsplit:
+        if _codar_enabled(etc_root):
+            return _retire_idle(etc_root, run, say)
         return "left", "no codar-sounder receiver on this station"
     if not os.path.exists(root / "usr" / "local" / "bin" / CHIRP):
         return "failed", (f"codar-sounder still runs here "

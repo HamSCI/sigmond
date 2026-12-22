@@ -640,8 +640,10 @@ runs `smd admin chirp convert` (or adopts a chirp-recorder that already runs
 from its own config), then `smd admin chirp retire` with the verdict gate
 lifted.  The state file records the reason (`cutover`).  A receiver it cannot
 move keeps codar-sounder running.  The step then reads `retire failed`,
-align exits 1, and the next align tries again.  `--no-restart` and a
-locally managed codar-sounder or chirp-recorder leave it.
+align exits 1, and the next align tries again.  A station with codar-sounder
+enabled but no receiver to move (no SDR) gets codar-sounder stopped and taken
+out of topology; its checkout and `/var/lib/codar-sounder` stay.
+`--no-restart` and a locally managed codar-sounder or chirp-recorder leave it.
 
 ### `smd config catalog-prune`
 

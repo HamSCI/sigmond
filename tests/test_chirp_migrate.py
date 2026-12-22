@@ -1475,8 +1475,12 @@ class CutoverRun(CheckRun):
     def __init__(self, root, capsys):
         super().__init__(root, capsys)
         self.enabled = set()
+        self.units = []         # codar-sounder@ units `list-units` reports
 
     def _answer(self, argv):
+        if argv[:2] == ["systemctl", "list-units"]:
+            return 0, "".join(f"{u} loaded active running x\n"
+                              for u in self.units), ""
         if argv[:2] == ["systemctl", "is-enabled"]:
             on = argv[2] in self.enabled
             return (0 if on else 1), ("enabled" if on else "disabled") + "\n", ""
@@ -1543,6 +1547,37 @@ def test_cutover_leaves_a_station_with_no_codar(chirp_root, cutover_run):
     outcome, detail = CM.cutover(chirp_root, run=cutover_run)
     assert outcome == "left" and "no codar-sounder" in detail
     assert cutover_run.calls == []
+
+
+def test_cutover_retires_an_idle_codar_with_no_receiver(chirp_root, cutover_run):
+    # codar-sounder enabled in topology, no receiver to move (a station with no
+    # SDR, the v3.99 update rig, 2026-12-22): it stops and leaves topology.
+    _topo_enable(chirp_root, "codar-sounder")
+    cutover_run.units = ["codar-sounder@old.service"]
+    outcome, detail = CM.cutover(chirp_root, run=cutover_run)
+    assert outcome == "ran", detail
+    assert "no codar-sounder receiver" in detail
+    assert ["systemctl", "disable", "--now",
+            "codar-sounder@old.service"] in cutover_run.calls
+    assert not _enabled(chirp_root, "codar-sounder")
+
+
+def test_cutover_idle_retire_runs_once(chirp_root, cutover_run):
+    _topo_enable(chirp_root, "codar-sounder")
+    assert CM.cutover(chirp_root, run=cutover_run)[0] == "ran"
+    cutover_run.calls.clear()
+    outcome, _ = CM.cutover(chirp_root, run=cutover_run)
+    assert outcome == "left" and cutover_run.calls == []
+
+
+def test_cutover_idle_retire_keeps_topology_when_a_stop_fails(chirp_root,
+                                                              cutover_run):
+    _topo_enable(chirp_root, "codar-sounder")
+    cutover_run.units = ["codar-sounder@old.service"]
+    cutover_run.fail.add(("systemctl", "disable"))
+    outcome, detail = CM.cutover(chirp_root, run=cutover_run)
+    assert outcome == "failed" and "codar-sounder@old.service" in detail
+    assert _enabled(chirp_root, "codar-sounder")
 
 
 def test_cutover_needs_chirp_recorder_installed(chirp_root, cutover_run):
