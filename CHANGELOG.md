@@ -20,15 +20,23 @@ what has run on real hardware.  A release that no station has yet installed says
   fragments to `/etc/radio/radiod@AC0G-ND-status.local.conf.d/`, a directory no radiod reads.
   sigmond then counted that directory as a radiod of its own.  On KV0S-B4 a bring-up enabled and
   started `radiod@KV0S-B4-status.local`, which found no `[global]` section and crash-looped
-  with exit 78.  AC0G-ND and AB4EJ carry the same directory, never started.
+  with exit 78.  AC0G-ND and AB4EJ carry the same directory.
   - `smd apply` now finds the local radiod whose `[global] status` names that radiod, and
-    writes the fragment there.  A radiod on another host gets no fragment, and one line says so.
+    writes the fragment there.  The match ignores case and a trailing `.local` on either side.
+    A radiod on another host gets no fragment, and one line says so.  When this host runs
+    radiods but none of their status names matches, `smd apply` warns, names their status
+    values, and writes no fragment.
   - sigmond no longer counts a `radiod@<x>.conf.d` as a radiod unless one of its files holds a
-    `[global]` section.  Phil's split layout (KFS-OMNI) still counts.
+    `[global]` section.  Phil's split layout (KFS-OMNI) still counts, and so does a file sigmond
+    cannot read.
   - `smd align --apply` stops and disables `radiod@<x>.service` and its park timer when they run
-    or start at boot.  It then renames the directory `radiod@<x>.conf.d.retired-<date>`; it
-    deletes nothing.  A second run finds nothing to do.  No real radiod restarts.  Without
-    `--apply`, align names what it would do.
+    or start at boot, and clears the unit's failed record.  It then renames the directory
+    `radiod@<x>.conf.d.retired-<date>`; it deletes nothing.  A second run finds nothing to do.
+    No real radiod restarts.  Without `--apply`, align names what it would do.
+  - Under `--no-restart`, align leaves a phantom that still runs or starts at boot, names its
+    units, and exits 1.  The next plain `smd align --apply` retires it.
+  - align does not move the fragments out of the retired directory.  The next `smd apply`
+    writes fresh ones to the real radiod's `.conf.d`.
   - radiod reads `radiod@<x>.conf` alone whenever that file exists, and ignores
     `radiod@<x>.conf.d/` beside it.  On such a station a fragment still takes no effect, and
     `smd apply` says so once when it writes one.
@@ -36,7 +44,8 @@ what has run on real hardware.  A release that no station has yet installed says
 ### How it was proven
 
 Unit tests cover the fragment target, the discovery rule and align's retirement, with a fake
-systemctl.  No station has installed it yet.
+systemctl.  One test drives `smd align --apply --no-restart` through its own code.  No station
+has installed it yet.
 
 ## sigmond v3.100 (draft)
 
