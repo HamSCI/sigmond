@@ -1,6 +1,6 @@
 # sigmond release list -- written by `smd admin release-list --write`, reviewed, committed.
 # The tag vN on HamSCI/sigmond names sigmond's own commit; sigmond has no row here.
-version = "v3.100"
+version = "v3.100.1"
 
 [components]
 callhash = "5e0d2436163e2f10006f5abd2be982bf9cda3584"
@@ -10,9 +10,9 @@ ft8_lib = "0dfd14fd8cdd85dab9a9c7b96ccdd61866bdddec"
 gmag-webui = "d11f2ce40714b04e567b73b6b8c8181e0d076725"
 gpsdo-monitor = "19ed5e35822935d4f5a3b63384756076560aa9e0"
 hamsci-dsp = "22639a200663ea2c655b5de20e2fed658238a439"
-hamsci-physics = "ec6dbf55025160b96a6d977e4b31aeea64ce87d1"
+hamsci-physics = "0a7826bfccda1d3dd6048a452855cb251a079205"
 hf-tec = "9d72e985e9b4108adda5cb46fc9dc2095404fad0"
-hf-timestd = "d426d7620fc19220e494deb946f32597c0f8abb7"
+hf-timestd = "0ea3638a4471fb8489fddeab49bdb68dd3b4941c"
 hfdl-recorder = "01d3790de539cda0476f1e3ac36c7d3054a40715"
 hs-uploader = "ca2da9dfd80e64bc22dc9ee653a4a90e9a44ced9"
 igmp-querier = "9cbe6bc4226c2db14369f6ab905bfc0a0beafad6"
