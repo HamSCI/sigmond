@@ -7230,6 +7230,8 @@ _PRELOAD_MODULES = {
               'sigmond.heartbeat', 'sigmond.doctor', 'sigmond.lifecycle',
               # heartbeat's integrity reader imports these late
               'sigmond.integrity_events', 'sigmond.integrity_machine',
+              # heartbeat's tick reads the hourly cache late
+              'sigmond.status_slow',
               # the native-rebuild failure markers (_align_native_decoders)
               'sigmond.safe_write',
               # the operator-catalog prune (_align_catalog_prune)
