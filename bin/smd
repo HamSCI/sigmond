@@ -10888,6 +10888,28 @@ def _align_station_pins(apply: bool, *, say=print) -> int:
     return 0
 
 
+def _align_phantom_radiods(apply: bool, *, conf_dir=None, run=None, say=print,
+                           no_restart: bool = False) -> int:
+    """Retire phantom radiods (sigmond.radiod_confs.retire_phantoms): a
+    radiod@<x>.conf.d of client fragments with no [global] and no
+    radiod@<x>.conf.  apply_fragments once wrote them under the coordination
+    id, radiod@<NAME>-status.local.conf.d, and a bring-up started that unit
+    on KV0S-B4, where it crash-looped with exit 78 (2026-12-23).  --apply
+    stops and disables radiod@<x>.service and its park timer when they run
+    or are enabled, then renames the directory
+    ``radiod@<x>.conf.d.retired-<UTC date>``.  No real radiod restarts.
+    Returns 1 when the dry run finds one or a step fails, else 0.
+    ``conf_dir`` and ``run`` are for tests."""
+    from datetime import datetime, timezone
+    from sigmond import radiod_confs
+    if run is None:
+        run = lambda argv: _run(argv, sudo=argv[1] in ('stop', 'disable'))  # noqa: E731
+    stamp = datetime.now(timezone.utc).strftime('%Y%m%d')
+    return radiod_confs.retire_phantoms(
+        Path(conf_dir) if conf_dir is not None else Path('/etc/radio'),
+        apply=apply, run=run, stamp=stamp, say=say, no_restart=no_restart)
+
+
 def _align_catalog_prune(apply: bool, *, say=print) -> int:
     """Drop the fields of /etc/sigmond/catalog.toml that copy the repo
     catalog, through `smd config catalog-prune`'s own code (v3.94 Task 9),
@@ -11206,6 +11228,11 @@ def _align_apply(args) -> int:
         # file goes, and the operator catalog keeps only what differs.
         pins_failed = (_align_station_pins(True)
                        | _align_catalog_prune(True))
+        # A fragment-only radiod@<x>.conf.d is no radiod; its unit stops
+        # and the directory moves aside, before the bring-up below could
+        # start it (KV0S-B4, 2026-12-23).
+        phantom_failed = _align_phantom_radiods(
+            True, no_restart=bool(getattr(args, 'no_restart', False)))
         # A ka9q-web rebuild that failed blocks nothing (final review I3);
         # its page is down until a later run succeeds, and smd doctor and
         # smd status read the marker.
@@ -11257,6 +11284,8 @@ def _align_apply(args) -> int:
             failures.append(f'native rebuild failed: {", ".join(native_failed_names)}')
         if pins_failed:
             failures.append('the pin retirement or catalog prune failed')
+        if phantom_failed:
+            failures.append('the phantom radiod retirement failed')
         rc = live_rc or (1 if failures else 0)
         # Final review I1: the timers start only once the bring-up and its
         # restarts are done.  The location-check service re-renders and can
@@ -12297,7 +12326,8 @@ def cmd_align(args) -> int:
         print(f'  sigmond timers: {own_err}; --apply would enable none')
     for timer in own_due:
         print(f'  would enable {timer} (sigmond)')
-    pins_due = (_align_station_pins(False) | _align_catalog_prune(False))
+    pins_due = (_align_station_pins(False) | _align_catalog_prune(False)
+                | _align_phantom_radiods(False))
     try:
         rmem_due = bool(_align_sysctl_rmem(False))
     except Exception as exc:
