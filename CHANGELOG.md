@@ -47,6 +47,31 @@ Unit tests cover the fragment target, the discovery rule and align's retirement,
 systemctl.  One test drives `smd align --apply --no-restart` through its own code.  No station
 has installed it yet.
 
+## sigmond v3.100.2 (draft)
+
+### What moves, and why
+
+- **Align's installs link what `smd install` links.**  In the v3.100 roll the chirp cutover
+  found a chirp-recorder checkout nobody had installed on six stations (AB4EJ, AC1SN, UACNJ,
+  KFS-MAIN, WB6CXC, W2NAF) and ran its
+  `install.sh`.  That built the venv and nothing more: `/usr/local/bin/chirp-recorder` and the
+  `chirp-recorder@.service` unit come from the `[[install.steps]]` links in `deploy.toml`, and
+  only `smd install` made them.  The cutover then found no `chirp-recorder`, refused, and left
+  codar-sounder running.  Now every install that `smd align` runs (the cutover's, and
+  `--install-missing`) makes those links too, and reloads systemd when it links a unit.  A
+  failed `install.sh` links nothing.
+- **jt9 takes about 41 MB less per process** (ubersdr_wsprd 3bfa5e8 → 706fe92, Rob's fix,
+  offered to madpsy as PR #9).  `jt9 --fst4w` held a 30-minute buffer for every file; it now
+  sizes the buffer to the file's period.  A 2-minute FST4W decode drops from 73 to 32 MB, with
+  the same decodes.  Until madpsy merges it, the build fetches 706fe92 by its sha.  The next
+  align rebuilds each station's decoders.
+
+### How it was proven
+
+- sigmond: align's install links tested against a real `deploy.toml`; full suite 10763 passed,
+  with the 2 failures main already shows.
+- No station has run this code yet.
+
 ## sigmond v3.100.1
 
 ### What moves, and why
@@ -72,25 +97,8 @@ has installed it yet.
   Stations need no login and no setting.  `IONEX_MIRROR_URL`, `GNSS_BIAS_MIRROR_URL` or
   `[gnss_vtec] bias_mirror_url` can still point elsewhere; set empty, they restore CDDIS alone.
 
-- **Align's installs link what `smd install` links.**  In the v3.100 roll the chirp cutover
-  found a chirp-recorder checkout nobody had installed, on AB4EJ and AC1SN, and ran its
-  `install.sh`.  That built the venv and nothing more: `/usr/local/bin/chirp-recorder` and the
-  `chirp-recorder@.service` unit come from the `[[install.steps]]` links in `deploy.toml`, and
-  only `smd install` made them.  The cutover then found no `chirp-recorder`, refused, and left
-  codar-sounder running.  Now every install that `smd align` runs (the cutover's, and
-  `--install-missing`) makes those links too, and reloads systemd when it links a unit.  A
-  failed `install.sh` links nothing.
-
-- **jt9 takes about 41 MB less per process** (ubersdr_wsprd 3bfa5e8 → 706fe92, Rob's fix,
-  offered to madpsy as PR #9).  `jt9 --fst4w` held a 30-minute buffer for every file; it now
-  sizes the buffer to the file's period.  A 2-minute FST4W decode drops from 73 to 32 MB, with
-  the same decodes.  Until madpsy merges it, the build fetches 706fe92 by its sha.  The next
-  align rebuilds each station's decoders.
-
 ### How it was proven
 
-- sigmond: align's install links tested against a real `deploy.toml`; full suite 10763 passed,
-  with the 2 failures main already shows.
 - hamsci-physics suite 610 passed; hf-timestd IONEX and Earthdata tests 36 passed;
   wsprdaemon-server suite 1838 passed.
 - The wd30 mirror's first run (2026-12-23 12:35Z) fetched 13 maps and 10 bias files, all gzip.
