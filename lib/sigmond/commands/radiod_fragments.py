@@ -13,7 +13,16 @@ resolves ``target`` against ``coord.radiods``, renders the template via
 ``string.Template`` (stdlib `${VAR}` interpolation) using a small bag of
 coordination-derived variables, and writes the result to::
 
-    /etc/radio/radiod@<id>.conf.d/<NN>-<client>.conf
+    /etc/radio/radiod@<instance>.conf.d/<NN>-<client>.conf
+
+``<instance>`` names the LOCAL radiod that serves the coordination id: the
+``radiod@<instance>`` whose config announces the radiod's status name (or
+the instance the id itself names).  Coordination keys a radiod by its
+status name (``[radiod."AC0G-ND-status.local"]``) or by a short id with a
+``status_dns`` field; writing under that key verbatim made a
+``radiod@AC0G-ND-status.local.conf.d`` no radiod reads, and lifecycle then
+started it as a phantom radiod (KV0S-B4, 2026-12-23).  A radiod with no
+config on this host (a remote one) gets no fragment.
 
 The applier is idempotent — identical content is left in place (sha256
 compare).  ``dry_run`` mode reports what would change without touching
@@ -146,6 +155,36 @@ def _render(template_path: Path, variables: dict[str, str]) -> Optional[str]:
     return Template(body).safe_substitute(variables)
 
 
+def _local_radiods(config_dir: Path) -> dict[str, tuple[Path, str]]:
+    """{instance: (config path, [global] status)} for each radiod configured
+    under ``config_dir``, in either layout (radiod_confs)."""
+    from ..radiod_confs import radiod_conf_instances, read_radiod_conf
+    from ..sdr_map import conf_status
+    out: dict[str, tuple[Path, str]] = {}
+    for inst, path in radiod_conf_instances(config_dir).items():
+        try:
+            status = conf_status(read_radiod_conf(path))
+        except OSError:
+            status = ''
+        out[inst] = (path, status)
+    return out
+
+
+def _local_instance_for(coord: Coordination, rid: str,
+                        local: dict[str, tuple[Path, str]]) -> Optional[str]:
+    """The local radiod instance that serves coordination radiod ``rid``:
+    ``rid`` itself when a config of that name exists (register-radiod keys
+    so), else the instance whose [global] status names the radiod's
+    effective_status_dns (case ignored, ``.local`` optional; status-keyed
+    coordination).  None for a radiod with no config here."""
+    if rid in local:
+        return rid
+    from ..sdr_map import RadiodName, find_radiod
+    names = [RadiodName(inst, status) for inst, (_p, status) in sorted(local.items())]
+    hit = find_radiod(rid, names, coord)
+    return hit.instance if hit is not None else None
+
+
 def _content_hash(text: str) -> str:
     return hashlib.sha256(text.encode('utf-8')).hexdigest()
 
@@ -171,7 +210,8 @@ def apply_fragments(
         radiod_id: if set, only emit fragments targeting this single
             radiod instance (used by ``smd config init radiod`` to wire
             up a freshly-created instance without re-applying every
-            fragment for unrelated radiods).
+            fragment for unrelated radiods).  It may name the coordination
+            id or the local instance that serves it.
 
     Returns a list of human-readable status lines — one per fragment
     written, skipped (idempotent), or reported as a warning.  Caller
@@ -183,8 +223,12 @@ def apply_fragments(
     if not specs:
         return msgs
 
+    local = _local_radiods(config_dir)
+    instance_of = {rid: _local_instance_for(coord, rid, local)
+                   for rid in coord.radiods}
     if radiod_id is not None:
-        radiod_ids = [radiod_id] if radiod_id in coord.radiods else []
+        radiod_ids = sorted(rid for rid in coord.radiods
+                            if radiod_id in (rid, instance_of[rid]))
     else:
         radiod_ids = sorted(coord.radiods.keys())
 
@@ -195,6 +239,8 @@ def apply_fragments(
         )
         return msgs
 
+    told_remote: set[str] = set()
+    told_file: set[str] = set()
     for spec in specs:
         targets = _resolve_targets(spec, radiod_ids)
         if not targets:
@@ -205,6 +251,28 @@ def apply_fragments(
             continue
 
         for rid in targets:
+            inst = instance_of.get(rid)
+            if inst is None:
+                if rid not in told_remote:
+                    told_remote.add(rid)
+                    msgs.append(
+                        f"  info: {rid}: no local radiod config in {config_dir} "
+                        f"announces it; no fragment written (a remote radiod "
+                        f"reads its own host's)")
+                continue
+            conf_path = local[inst][0]
+
+            def _note_file_layout() -> None:
+                # ka9q-radio's loadconfig reads radiod@<id>.conf alone when
+                # that file exists; it reads the .conf.d only without it.
+                # Said once per instance, and only when a fragment changes.
+                if conf_path.is_dir() or inst in told_file:
+                    return
+                told_file.add(inst)
+                msgs.append(
+                    f"  info: radiod@{inst} reads only {conf_path} while that "
+                    f"file exists, not radiod@{inst}.conf.d/; fragments there "
+                    f"take effect in the split layout only")
             variables = _coordination_variables(coord, rid)
             body = _render(spec.template_path, variables)
             if body is None:
@@ -214,7 +282,7 @@ def apply_fragments(
                 )
                 continue
 
-            target_dir = config_dir / f"radiod@{rid}.conf.d"
+            target_dir = config_dir / f"radiod@{inst}.conf.d"
             target_path = target_dir / spec.filename
 
             existing: Optional[str] = None
@@ -231,6 +299,7 @@ def apply_fragments(
             if dry_run:
                 action = "would update" if existing is not None else "would create"
                 msgs.append(f"  (dry-run) {action} {target_path}")
+                _note_file_layout()
                 continue
 
             try:
@@ -244,5 +313,6 @@ def apply_fragments(
 
             verb = "updated" if existing is not None else "wrote"
             msgs.append(f"  {verb} {target_path}")
+            _note_file_layout()
 
     return msgs

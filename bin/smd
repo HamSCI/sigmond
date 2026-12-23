@@ -18585,7 +18585,7 @@ def cmd_apply(args) -> int:
             for msg in apply_fragments(coord, enabled, dry_run=dry_run):
                 if msg.lstrip().startswith('warning'):
                     _warn(msg.lstrip())
-                elif not msg.lstrip().startswith('(dry'):
+                elif not msg.lstrip().startswith(('(dry', 'info:')):
                     _ok(f'radiod fragment: {msg.strip()}')
                 else:
                     _info(f'radiod fragment: {msg.strip()}')
