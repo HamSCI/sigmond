@@ -152,13 +152,13 @@ has installed it yet.
   stopped on a fault the ladder found, and each fault got fixed before the next.
 - AC0G-ND aligned to the candidate at 19:37-19:43Z on 2026-12-22.  Align split the station's
   codar-sounder, converted it to chirp-recorder and stopped codar-sounder.  Over the next 24 h
-  chirp-recorder@AC0G-ND never restarted, and `smd align --verify` passed: no gaps, no upload
+  ND's chirp-recorder never restarted, and `smd align --verify` passed: no gaps, no upload
   backlog, no loss since the alignment.
 - SIGMA ran the release from 2026-12-21 22:38Z, re-aligned to candidate 7 at 19:47Z on
   2026-12-22.  Its `smd align --verify` failed on loss.  radiod overwrote 50,642 FFT blocks in
   11 minutes, all between 22:30Z on 12-22 and 02:07Z on 12-23; three of those stalls ran past
-  600 blocks, several seconds each.  In the same hours the chirp-recorder watchdog killed
-  chirp-recorder@AC0G-S three times (22:42Z, 22:45Z, 02:07Z).  The kernel also dropped 475
+  600 blocks, several seconds each.  In the same hours the watchdog killed SIGMA's
+  chirp-recorder three times (22:42Z, 22:45Z, 02:07Z).  The kernel also dropped 475
   bursts of packets for Michael's desktop session.  SIGMA serves as Michael's desktop too, and
   it runs THP `always` (v3.101 moves it to `madvise`).  We read the stalls as the whole host
   stalling under the desktop's load, not as a fault in v3.100, but have not proven it.  Each of
