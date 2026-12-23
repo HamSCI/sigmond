@@ -30,13 +30,15 @@ def has_global_section(text: str) -> bool:
 def _conf_d_is_radiod(d: Path) -> bool:
     """True when one of the .conf.d's ``*.conf`` holds ``[global]``: radiod
     can run from it.  A directory of client channel fragments alone (no
-    ``[global]``) is no radiod: radiod exits 78 on it."""
+    ``[global]``) is no radiod: radiod exits 78 on it.  A part sigmond
+    cannot read counts as a radiod: failing safe keeps a real split-layout
+    radiod (KFS-OMNI) from being taken for a phantom by a non-root run."""
     for p in _conf_d_parts(d):
         try:
             if has_global_section(p.read_text(errors="replace")):
                 return True
         except OSError:
-            continue
+            return True
     return False
 
 
