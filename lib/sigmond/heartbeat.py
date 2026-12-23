@@ -1720,13 +1720,17 @@ _INTEGRITY_UTC_RE = re.compile(
     r'\{[^{}\[\]]*?"utc": ?"(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ)"')
 
 
+_STAMP_FIELDS = ((0, 4), (5, 7), (8, 10), (11, 13), (14, 16), (17, 19))
+
+
 def _utc_epoch_s(text) -> float:
     """Epoch seconds of a GAP_ROW_UTC_FORMAT_S stamp.  Raises TypeError or
     ValueError for anything strptime rejects.  The usual fixed-width stamp
     skips strptime, which costs ~30 us a call."""
     if (isinstance(text, str) and len(text) == 20 and text.isascii()
             and text[4] == "-" and text[7] == "-" and text[10] == "T"
-            and text[13] == ":" and text[16] == ":" and text[19] == "Z"):
+            and text[13] == ":" and text[16] == ":" and text[19] == "Z"
+            and all(text[a:b].isdigit() for a, b in _STAMP_FIELDS)):
         try:
             return datetime(int(text[0:4]), int(text[5:7]), int(text[8:10]),
                             int(text[11:13]), int(text[14:16]), int(text[17:19]),

@@ -180,6 +180,8 @@ def test_emit_command_spawns_no_subprocess(monkeypatch, tmp_path):
     from sigmond.coordination import Coordination, Heartbeat, Host
 
     smd = _load_smd()
+    real_cached = status_slow.cached_reporter
+    real_blocks = status_slow.cached_blocks
     # reporter_call swallows what list_instances raises, so a raise alone
     # would hide the regression: every tripwire also records its call.
     tripped = []
@@ -204,8 +206,19 @@ def test_emit_command_spawns_no_subprocess(monkeypatch, tmp_path):
     coord = Coordination(host=Host(call="AC0G", grid="EM38ww"),
                          heartbeat=Heartbeat(enabled=True, station="T1", interval_sec=300))
     monkeypatch.setattr(smd, "load_coordination", lambda *a, **k: coord)
-    with mock.patch("sigmond.status_row.tick_row", return_value={}), \
-         mock.patch("sigmond.status_row.insert", return_value=True), \
+    # The real row build runs under the tripwire; only its paths move to tmp.
+    from sigmond import site_profile, status_row
+    real_tick_row = status_row.tick_row
+    slow = tmp_path / "run" / "status-slow.json"
+    monkeypatch.setattr(site_profile, "SITE_PROFILE_PATH", tmp_path / "none-site.toml")
+    monkeypatch.setattr(status_slow, "SLOW_PATH", slow)
+    monkeypatch.setattr(status_slow, "cached_reporter",
+                        lambda now, c, path=None, **k: real_cached(now, c, path=slow, **k))
+    monkeypatch.setattr(status_slow, "cached_blocks",
+                        lambda now, path=None, **k: real_blocks(now, path=slow, **k))
+    monkeypatch.setattr(status_row, "tick_row",
+                        lambda env, **k: real_tick_row(env, slow_path=slow, **k))
+    with mock.patch("sigmond.status_row.insert", return_value=True), \
          contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
         rc = smd.cmd_admin_heartbeat_emit(SimpleNamespace(dry_run=False))
     assert tripped == []

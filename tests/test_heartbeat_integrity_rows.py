@@ -65,6 +65,9 @@ ODD = [
     '{"steps": [{"utc": "2000-01-01T00:00:00Z"}], "kind": "radiod", '
     '"utc": "2026-12-12T00:20:00Z"}',                          # nested utc first
     '{"kind": "machine", "utc": "2026-12-12T00:11:00+00:00"}',
+    '{"kind": "machine", "utc": "2026-12-12T00:+1:00Z"}',       # int() takes +1
+    '{"kind": "machine", "utc": "2026-12-12T00: 5:00Z"}',
+    '{"kind": "machine", "utc": "2026-12-12T00:2_:00Z"}',
     '{"kind": "machine", "utc": "2026-12-12T00:12:00Z", "utc": "2000-01-01T00:00:00Z"}',
     '{"utc": "2026-12-12T00:13:00Z", "kind": "load"}',
 ]
@@ -125,3 +128,17 @@ def test_appended_row_is_seen(tmp_path):
     with open(tmp_path / "20261212.jsonl", "a") as fh:
         fh.write(_row(NOW + 10, kind="load") + "\n")
     assert HB._integrity_rows(str(tmp_path), NOW + 20) == _reference(str(tmp_path), NOW + 20)
+
+
+@pytest.mark.parametrize("stamp", ["2026-12-23T00:+1:00Z", "2026-12-23T00: 1:00Z",
+                                   "2026-12-23T00:-0:00Z", "2026-12-23T00:2_:00Z"])
+def test_signed_or_spaced_fields_are_dropped(tmp_path, stamp):
+    now = datetime(2026, 12, 23, 0, 30, 0, tzinfo=timezone.utc).timestamp()
+    (tmp_path / "20261223.jsonl").write_text(
+        json.dumps({"kind": "machine", "utc": stamp}) + "\n"
+        + _row(now - 60) + "\n")
+    got = HB._integrity_rows(str(tmp_path), now)
+    assert [r["_t"] for r in got] == [now - 60]
+    assert got == _reference(str(tmp_path), now)
+    with pytest.raises(ValueError):
+        HB._utc_epoch_s(stamp)
