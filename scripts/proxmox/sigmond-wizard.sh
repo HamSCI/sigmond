@@ -4511,6 +4511,7 @@ fi
 # configured by an older build must actively take the timer down, or the old
 # answer survives a wizard that no longer has a question for it.
 gexec 30 "systemctl disable --now sigmond-heartbeat.timer 2>/dev/null; true"
+gexec 30 "systemctl disable --now sigmond-status-slow.timer 2>/dev/null; true"
 
 # ── time source: apply to BOTH planes (ntp_apply_both_planes) ─────────────
 say "setting the time source (${NTP_LOCAL:-$NTP_PUBLIC_POOL, max $NTP_MAXSOURCES})..."

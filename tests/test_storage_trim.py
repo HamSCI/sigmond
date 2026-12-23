@@ -571,6 +571,13 @@ class TestPolicyFromEnv(unittest.TestCase):
             self.assertEqual(p.max_age_seconds, 4320 * 60)
             self.assertEqual(p.source, "default")
 
+    def test_station_status_keeps_one_day(self):
+        policies = policy_from_env(env={})
+        by_target = {(p.target_db, p.target_table): p for p in policies}
+        p = by_target[("sigmondb", "station_status")]
+        self.assertEqual(p.max_age_seconds, 1440 * 60)
+        self.assertEqual(p.source, "default")
+
     def test_hfdl_probe_env_override_applies_to_all_three(self):
         policies = policy_from_env(env={"HFDL_PROBE_RETENTION_MIN": "60"})
         by_target = {(p.target_db, p.target_table): p for p in policies}

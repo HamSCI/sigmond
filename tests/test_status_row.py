@@ -44,7 +44,10 @@ def _env(verdict="VALID", n_units=2, **over):
     blocks["uploads"]["data"] = {
         "pipelines": [{"name": "p1", "deliverable_count": 0,
                        "dead_letter_count": 0, "arrival": {"big": "z" * 2000}}],
-        "cursors": [{"source_id": "p1", "last_ack": "2026-12-23T00:00:00Z"}]}
+        "cursors": [{"source_id": "sqlite:sigmondb.station_status@sigmond",
+                     "dest_id": "wsprdaemon-tar-sftp:p1", "table_name": "sigmondb.station_status",
+                     "last_ack": "2026-12-23T00:00:00Z", "cursor_len": 12,
+                     "superseded_by": []}]}
     env = {"kind": "heartbeat", "station": "AC0G-B4", "callsign": "AC0G",
            "grid": "EM38ww", "emitted_at": "2026-12-23T12:00:00Z",
            "interval_sec": 300, "uptime_s": 1234,
@@ -151,3 +154,18 @@ def test_slow_run_caches_clients(tmp_path, monkeypatch):
     status_slow.run(5.0, path=p)
     assert status_slow.cached_clients(10.0, path=p) == {"c": "active"}
     assert status_slow.cached_clients(99999.0, path=p) == {}
+
+
+def test_uploads_newest_ack_matches_the_cursor_by_dest_id():
+    cur = lambda dest, ack: {"source_id": "sqlite:sigmondb.station_status@sigmond",
+                             "dest_id": dest, "table_name": "sigmondb.station_status",
+                             "last_ack": ack, "cursor_len": 3, "superseded_by": []}
+    env = {"blocks": {"uploads": {"data": {
+        "pipelines": [{"name": "sigmond-status", "deliverable_count": 2, "dead_letter_count": 0},
+                      {"name": "other", "deliverable_count": 0, "dead_letter_count": 0}],
+        "cursors": [cur("wsprdaemon-tar-sftp:sigmond-status", "2026-12-23T11:00:00Z"),
+                    cur("wsprdaemon-tar-sftp:sigmond-status", "2026-12-23T12:00:00Z"),
+                    cur("wsprdaemon-tar-sftp:elsewhere", "2026-12-23T13:00:00Z")]}}}}
+    out = status_row._uploads(env)
+    assert out["sigmond-status"]["newest_ack"] == "2026-12-23T12:00:00Z"
+    assert out["other"]["newest_ack"] is None

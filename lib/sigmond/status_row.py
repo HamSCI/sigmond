@@ -97,13 +97,18 @@ def _timing(envelope: dict) -> dict:
     return {k: data[k] for k in _TIMING_KEYS if k in data}
 
 
+_DEST_PREFIX = "wsprdaemon-tar-sftp:"   # uploader_manifest.status_pipeline transport name
+
+
 def _uploads(envelope: dict) -> dict:
     data = (((envelope.get("blocks") or {}).get("uploads") or {}).get("data")
             or {})
     acks: dict = {}
     for c in data.get("cursors") or []:
         if isinstance(c, dict) and c.get("last_ack"):
-            key = str(c.get("source_id") or "")
+            # A cursor names its source and its destination; the destination of a
+            # sigmond pipeline carries the pipeline's name ("wsprdaemon-tar-sftp:<name>").
+            key = str(c.get("dest_id") or "")
             acks[key] = max(acks.get(key, ""), str(c["last_ack"]))
     out = {}
     for p in data.get("pipelines") or []:
@@ -111,7 +116,7 @@ def _uploads(envelope: dict) -> dict:
             out[str(p["name"])] = {
                 "deliverable": p.get("deliverable_count"),
                 "dead_letters": p.get("dead_letter_count"),
-                "newest_ack": acks.get(str(p["name"]))}
+                "newest_ack": acks.get(_DEST_PREFIX + str(p["name"]))}
     return out
 
 
