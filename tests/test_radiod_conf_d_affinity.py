@@ -124,3 +124,48 @@ def test_affinity_report_warns_on_unpinned_running_radiod():
     assert not cpu.UnitAffinity(unit="radiod@X.service", role="radiod").unpinned_radiod
     w = cpu.unpinned_radiod_warnings([ua])
     assert len(w) == 1 and "radiod@KFS-OMNI.service" in w[0] and "--apply" in w[0]
+
+
+# ── a fragment-only .conf.d is not a radiod (the phantom, 2026-12-23) ────────
+# apply_fragments wrote client fragments under the coordination id
+# (radiod@<NAME>-status.local.conf.d/) and lifecycle then counted that
+# directory as a radiod; a bring-up started it on KV0S-B4 and it crash-looped
+# with exit 78 (no [global]).
+
+@pytest.fixture
+def radio_with_phantom(radio):
+    ph = radio / "radiod@KFS-SW-status.local.conf.d"; ph.mkdir()
+    (ph / "40-superdarn-sounder.conf").write_text("[superdarn]\nfreq = 10m\n")
+    return radio
+
+
+def test_fragment_only_conf_d_is_not_an_instance(radio_with_phantom):
+    from sigmond.radiod_confs import radiod_conf_instances
+    assert sorted(radiod_conf_instances(radio_with_phantom)) == ["KFS-OMNI", "KFS-SW"]
+
+
+def test_split_layout_global_section_is_case_insensitive(tmp_path):
+    from sigmond.radiod_confs import radiod_conf_instances
+    d = tmp_path / "radiod@X.conf.d"; d.mkdir()
+    (d / "00.conf").write_text("# Phil's split\n  [Global]  # main\nstatus = x\n")
+    assert list(radiod_conf_instances(tmp_path)) == ["X"]
+
+
+def test_lifecycle_does_not_discover_a_phantom(radio_with_phantom, monkeypatch):
+    from sigmond import lifecycle
+    monkeypatch.setattr(lifecycle.subprocess, "run",
+                        lambda argv, **k: _ok(argv, "[]" if "list-units" in argv else ""))
+    units = lifecycle._expand_template("ka9q-radio", "radiod@.service", "templated",
+                                       "service", conf_dir=str(radio_with_phantom))
+    assert sorted(u.instance for u in units) == ["KFS-OMNI", "KFS-SW"]
+
+
+def test_cpu_and_adapter_skip_a_phantom(radio_with_phantom, monkeypatch):
+    from sigmond import cpu
+    from sigmond.clients import radiod as adapter
+    monkeypatch.setattr(cpu, "Path", lambda p: radio_with_phantom if p == "/etc/radio" else Path(p))
+    monkeypatch.setattr(cpu, "_run_capture", lambda argv: _ok(argv, "[]"))
+    assert cpu.get_radiod_instances() == ["radiod@KFS-OMNI.service", "radiod@KFS-SW.service"]
+    monkeypatch.setattr(adapter, "RADIO_CONF_DIR", radio_with_phantom)
+    assert {i.instance for i in adapter.RadiodAdapter().read_view().instances} == {
+        "KFS-OMNI", "KFS-SW"}
