@@ -465,3 +465,50 @@ class TestFragmentTarget:
                         git_base=tmp_path, config_dir=config_dir,
                         radiod_id='AC0G-ND')
         assert (config_dir / 'radiod@AC0G-ND.conf.d' / '40-sd.conf').exists()
+
+
+class TestStatusMatchBothWays:
+    """Fix round 1: `.local` and case fold on both sides of the match."""
+
+    def _cfg(self, tmp_path):
+        d = tmp_path / 'etc-radio'
+        d.mkdir()
+        _write_client(tmp_path, 'sd', _STAR)
+        return d
+
+    def test_coord_without_local_matches_conf_with_local(self, tmp_path):
+        config_dir = self._cfg(tmp_path)
+        _local_conf(config_dir, 'AB4EJ', 'AB4EJ-status.local')
+        msgs = apply_fragments(_bind_coord('main', 'ab4ej-STATUS'), ['sd'],
+                               git_base=tmp_path, config_dir=config_dir)
+        assert (config_dir / 'radiod@AB4EJ.conf.d' / '40-sd.conf').exists()
+        assert not any('remote' in m or 'matches no' in m for m in msgs)
+
+    def test_find_radiod_strips_local_on_both_sides(self):
+        from sigmond.sdr_map import RadiodName, find_radiod
+        names = [RadiodName('AB4EJ', 'AB4EJ-status.local')]
+        assert find_radiod('ab4ej-status', names).instance == 'AB4EJ'
+        names = [RadiodName('AB4EJ', 'AB4EJ-status')]
+        assert find_radiod('AB4EJ-STATUS.local', names).instance == 'AB4EJ'
+
+    def test_local_radiods_but_no_match_warns(self, tmp_path):
+        config_dir = self._cfg(tmp_path)
+        _local_conf(config_dir, 'AC0G-ND', 'AC0G-ND-status')
+        msgs = apply_fragments(_bind_coord('other-status.local'), ['sd'],
+                               git_base=tmp_path, config_dir=config_dir)
+        hits = [m for m in msgs if 'other-status.local' in m]
+        assert len(hits) == 1
+        assert hits[0].lstrip().startswith('warning')
+        assert 'matches no local radiod' in hits[0]
+        assert 'AC0G-ND-status' in hits[0] and 'remote' not in hits[0]
+        assert not (config_dir / 'radiod@AC0G-ND.conf.d').exists()
+
+    def test_local_conf_without_status_is_a_no_match(self, tmp_path):
+        config_dir = self._cfg(tmp_path)
+        (config_dir / 'radiod@bare.conf').write_text("[global]\nhardware = rx888\n")
+        msgs = apply_fragments(_bind_coord('bare-status.local'), ['sd'],
+                               git_base=tmp_path, config_dir=config_dir)
+        hits = [m for m in msgs if 'bare-status.local' in m]
+        assert len(hits) == 1 and hits[0].lstrip().startswith('warning')
+        assert 'matches no local radiod' in hits[0] and 'bare' in hits[0]
+        assert not (config_dir / 'radiod@bare.conf.d').exists()
