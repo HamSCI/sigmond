@@ -10,6 +10,34 @@ what has run on real hardware.  A release that no station has yet installed says
 
 ---
 
+## sigmond v3.101 (draft)
+
+### What moves, and why
+
+- **Client channel fragments now go to the radiod that reads them, and align retires the
+  phantom radiod they made.**  coordination.toml names a radiod by its status name, such as
+  `AC0G-ND-status.local`.  `smd apply` used that name as the radiod's unit name, so it wrote
+  fragments to `/etc/radio/radiod@AC0G-ND-status.local.conf.d/`, a directory no radiod reads.
+  sigmond then counted that directory as a radiod of its own.  On KV0S-B4 a bring-up enabled and
+  started `radiod@KV0S-B4-status.local`, which found no `[global]` section and crash-looped
+  with exit 78.  AC0G-ND and AB4EJ carry the same directory, never started.
+  - `smd apply` now finds the local radiod whose `[global] status` names that radiod, and
+    writes the fragment there.  A radiod on another host gets no fragment, and one line says so.
+  - sigmond no longer counts a `radiod@<x>.conf.d` as a radiod unless one of its files holds a
+    `[global]` section.  Phil's split layout (KFS-OMNI) still counts.
+  - `smd align --apply` stops and disables `radiod@<x>.service` and its park timer when they run
+    or start at boot.  It then renames the directory `radiod@<x>.conf.d.retired-<date>`; it
+    deletes nothing.  A second run finds nothing to do.  No real radiod restarts.  Without
+    `--apply`, align names what it would do.
+  - radiod reads `radiod@<x>.conf` alone whenever that file exists, and ignores
+    `radiod@<x>.conf.d/` beside it.  On such a station a fragment still takes no effect, and
+    `smd apply` says so once when it writes one.
+
+### How it was proven
+
+Unit tests cover the fragment target, the discovery rule and align's retirement, with a fake
+systemctl.  No station has installed it yet.
+
 ## sigmond v3.100 (draft)
 
 ### What moves, and why
