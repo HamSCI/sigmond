@@ -897,9 +897,11 @@ sees it on the board; ask them.** Tracked as a gap —
 
 ## Passwords and logins
 
-One password unlocks both machines at first, and the factory default is
-published in the install guide — so **change it**. There are two places, and
-changing one does not change the other:
+One password unlocks both machines at first.  A station installed from an
+image with this change makes its own on first boot; an older station still
+uses the factory default, which the install guide once published, so
+**change it** there.  There are two places, and changing one does not change
+the other:
 
 `[host]` — on the Proxmox host, after `ssh root@<host address>`:
 
@@ -913,7 +915,7 @@ passwd
 passwd
 ```
 
-Full detail, including the factory default and the Proxmox GUI login:
+Full detail, including the Proxmox GUI login:
 [INSTALL.md §10](https://github.com/HamSCI/sigmond-proxmox/blob/main/INSTALL.md#10-logins--and-change-the-password).
 
 If you typed a wrong answer to the setup wizard — reporter ID, grid square,

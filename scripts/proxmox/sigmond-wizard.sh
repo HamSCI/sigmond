@@ -5845,8 +5845,8 @@ SUMMARY=$(cat <<SEOF
 ──────────────────────────────────────────────────────
  Sigmond station configured: $REPORTER @ $GRID
  Host (Proxmox):
-   login:   $(_hl login root) — password set at install (image default:
-            $(_hl pw hamsci-sigmond) — CHANGE IT: run 'passwd')
+   login:   $(_hl login root) — this station's own password, shown at
+            install; the decoder VM's accounts use the same one
    ssh:     ssh $(_hl login root)@$(_hl addr "${HOSTIP:-<host-ip>}")
    web GUI: $(_hl addr "https://$(ipurl "${HOSTIP:-<host-ip>}"):8006")
  Decoder VM $VMID:

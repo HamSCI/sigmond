@@ -293,8 +293,8 @@ def test_the_panel_figures_the_page_names_are_the_panels():
     # one line.
     assert re.search(r"host\s+root / \$PWLINE", PANEL_TEXT), \
         "the panel no longer names the host password beside the host login"
-    assert 'PWLINE="the password you set at install"' in PANEL_TEXT
-    assert "the password you set at install" in flat(PAGE)
+    assert 'PWLINE="the station password, shown at install"' in PANEL_TEXT
+    assert "the station password, shown at install" in flat(PAGE)
 
 
 def _address_contexts(text: str):
@@ -570,7 +570,8 @@ def test_what_the_page_says_about_the_keyboard_is_what_the_station_does():
 
 @pytest.mark.skipif(not FIRSTBOOT.exists(), reason="no sigmond-appliance checkout beside this one")
 def test_the_two_password_notes_the_page_quotes_are_the_panels():
-    for quoted in ("the password you set at install", "hamsci-sigmond <-- image default, CHANGE IT"):
+    for quoted in ("the station password, shown at install", "<-- WRITE IT DOWN, then run",
+                   "sigmond-password-recorded", "hamsci-sigmond <-- image default, CHANGE IT"):
         assert quoted in flat(PAGE), quoted
         assert quoted in flat(PANEL_TEXT), quoted
     assert "with a warning to change it" not in PAGE             # a paraphrase the panel never prints
