@@ -42,6 +42,7 @@ STUBS = {
                  'printf %s "$a" >&2; exit 0'),
     "sigmond-check": LOGGED + 'exit "$(cat "$SCENE/check.rc" 2>/dev/null || echo 0)"',
     "sigmond-setup": LOGGED + "exit 0",
+    "sigmond-add-key": LOGGED + "exit 0",
     "sigmond-rac-switch": LOGGED + 'cat "$SCENE/rac"; [ -e "$SCENE/rac.hang" ] && exec sleep 30; exit 0',
     "ip": ('case "$1" in -4) cat "$SCENE/route4" 2>/dev/null ;; -6) cat "$SCENE/route6" 2>/dev/null ;; esac'),
     "ping": LOGGED + 'for a; do :; done; grep -qxF -- "$a" "$SCENE/answers" 2>/dev/null',
@@ -369,3 +370,71 @@ def test_profile_hook_marks_the_session_shown(tmp_path):
         os.close(slave)
         os.close(master)
     assert "shown=1" in r.stdout
+
+
+# -- Let someone log in with a key (sigmond-add-key) --------------------------
+
+def run_input(script, env, text):
+    return subprocess.run([shutil.which("bash"), str(script)], env=env, input=text,
+                          capture_output=True, text=True, timeout=30)
+
+
+def add_key_calls(log):
+    return [l for l in log.read_text().splitlines() if l.startswith("sigmond-add-key")]
+
+
+def test_keys_item_offers_the_submenu(tmp_path):
+    script, env, log = scene(tmp_path, answers="keys ESC shell")
+    run(script, env)
+    calls = whiptail_calls(log)
+    assert "Let someone log in with a key" in calls[0]
+    assert "Keys from a GitHub user name" in calls[1] and "USB stick" in calls[1]
+    assert add_key_calls(log) == []
+
+
+def test_keys_github_runs_add_key_with_the_name(tmp_path):
+    script, env, log = scene(tmp_path, answers="keys github g3zil shell")
+    r = run(script, env)
+    assert r.returncode == 0
+    assert add_key_calls(log) == ["sigmond-add-key github g3zil"]
+    assert "--inputbox" in whiptail_calls(log)[2]
+
+
+def test_keys_github_with_no_name_runs_nothing(tmp_path):
+    script, env, log = scene(tmp_path, answers="keys github ESC shell")
+    run(script, env)
+    assert add_key_calls(log) == []
+
+
+def test_keys_usb_runs_add_key_usb(tmp_path):
+    script, env, log = scene(tmp_path, answers="keys usb shell")
+    run(script, env)
+    assert add_key_calls(log) == ["sigmond-add-key usb"]
+
+
+def test_keys_list_runs_add_key_list(tmp_path):
+    script, env, log = scene(tmp_path, answers="keys list shell")
+    run(script, env)
+    assert add_key_calls(log) == ["sigmond-add-key --list"]
+
+
+def test_keys_remove_lists_then_removes(tmp_path):
+    script, env, log = scene(tmp_path, answers="keys remove shell")
+    r = run_input(script, env, "2\n\n")
+    assert r.returncode == 0
+    assert add_key_calls(log) == ["sigmond-add-key --list", "sigmond-add-key --remove 2"]
+
+
+def test_keys_remove_ignores_an_answer_that_is_not_a_number(tmp_path):
+    script, env, log = scene(tmp_path, answers="keys remove shell")
+    run_input(script, env, "two; rm -rf /\n\n")
+    assert add_key_calls(log) == ["sigmond-add-key --list"]
+
+
+def test_keys_esc_returns_to_the_main_menu(tmp_path):
+    script, env, log = scene(tmp_path, answers="keys ESC check shell")
+    r = run(script, env)
+    assert r.returncode == 0
+    assert "sigmond-check " in log.read_text().splitlines()
+    # Esc in the submenu brings no "Press Enter" pause of its own
+    assert r.stdout.count("Press Enter to return to the menu") == 1

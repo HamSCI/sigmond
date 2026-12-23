@@ -5336,6 +5336,39 @@ pause() {
     read -r _ || echo
 }
 
+# Let someone log in to the decoder VM with a key (sigmond-add-key).  Keys
+# open the station, never this host.  Returns 1 when the operator backs out,
+# so the menu skips its pause.  The number to remove is asked below the list,
+# on a plain prompt, so the list stays on the screen.
+keys_menu() {
+    local choice name n
+    choice=$(whiptail --title "Let someone log in with a key" --notags --cancel-button Back \
+                 --menu "A key opens the station (the decoder VM), never this host.  Esc goes back." \
+                 16 72 4 \
+                 github "Keys from a GitHub user name" \
+                 usb "Keys from a USB stick (.pub files)" \
+                 list "List the keys that can log in" \
+                 remove "Remove a key" 3>&1 1>&2 2>&3) || return 1
+    case "$choice" in
+        github)
+            name=$(whiptail --title "Keys from GitHub" --inputbox \
+                       "GitHub user name of the person who will log in:" 10 72 3>&1 1>&2 2>&3) || return 1
+            [ -n "$name" ] || return 1
+            run_item sigmond-add-key github "$name" ;;
+        usb) run_item sigmond-add-key usb ;;
+        list) run_item sigmond-add-key --list ;;
+        remove)
+            run_item sigmond-add-key --list
+            echo
+            printf 'Number of the key to remove (Enter keeps them all): '
+            read -r n || n=""
+            case "$n" in ''|*[!0-9]*) return 0 ;; esac
+            run_item sigmond-add-key --remove "$n" ;;
+        *) return 1 ;;
+    esac
+    return 0
+}
+
 # Until Shell or Esc.  Always returns 0, so the login carries on.
 menu_loop() {
     local title acts choice rc items
@@ -5349,7 +5382,8 @@ menu_loop() {
             *) items+=(remote-on "Remote access on (state unknown)"
                        remote-off "Remote access off (state unknown)") ;;
         esac
-        items+=(net "Test gateway and DNS (IPv4 and IPv6)" shell "Shell")
+        items+=(keys "Let someone log in with a key"
+                net "Test gateway and DNS (IPv4 and IPv6)" shell "Shell")
         choice=$(whiptail --title "$title" --notags --cancel-button Shell \
                      --menu "Choose with the arrow keys and Enter.  Esc leaves for a shell." \
                      20 72 8 "${items[@]}" 3>&1 1>&2 2>&3)
@@ -5361,6 +5395,7 @@ menu_loop() {
             remote) run_item sigmond-setup "--rac-$acts" ;;
             remote-on) run_item sigmond-setup --rac-on ;;
             remote-off) run_item sigmond-setup --rac-off ;;
+            keys) keys_menu || continue ;;
             net) echo; net_test ;;
             *) return 0 ;;
         esac
