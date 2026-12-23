@@ -184,21 +184,28 @@ def find_radiod(key: str, radiods: list[RadiodName], coord=None):
     name or card serial, case ignored; None when none does.  A coordination
     radiod id that is none of those counts through its status_dns and
     sdr_serial, since coordination keys radiods by either id or status."""
-    want = {str(key or '').strip().lower()} - {''}
+    want = {_name_key(key)} - {''}
     rd = (getattr(coord, 'radiods', None) or {}).get(str(key or '').strip())
     if rd is not None:
-        want |= {str(v).strip().lower() for v in (
+        want |= {_name_key(v) for v in (
             getattr(rd, 'effective_status_dns', ''),
             getattr(rd, 'sdr_serial', '')) if v}
+    want -= {''}
     if not want:
         return None
     for r in radiods:
-        names = {r.instance.lower(), r.status.lower(), r.serial.lower()}
-        if r.status and not r.status.lower().endswith('.local'):
-            names.add(r.status.lower() + '.local')
+        names = {_name_key(r.instance), _name_key(r.status), _name_key(r.serial)}
         if want & (names - {''}):
             return r
     return None
+
+
+def _name_key(name) -> str:
+    """A radiod name as find_radiod compares it: case folded, one trailing
+    ``.local`` dropped, on both sides (coordination may write
+    ``AB4EJ-status`` and the conf ``AB4EJ-status.local``, or the reverse)."""
+    n = str(name or '').strip().casefold()
+    return n[:-len('.local')] if n.endswith('.local') else n
 
 
 def timestd_radiod_keys(coord, timestd_conf: Path) -> list[str]:

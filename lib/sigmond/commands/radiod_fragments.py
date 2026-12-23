@@ -255,10 +255,19 @@ def apply_fragments(
             if inst is None:
                 if rid not in told_remote:
                     told_remote.add(rid)
-                    msgs.append(
-                        f"  info: {rid}: no local radiod config in {config_dir} "
-                        f"announces it; no fragment written (a remote radiod "
-                        f"reads its own host's)")
+                    if not local:
+                        msgs.append(
+                            f"  info: {rid}: no local radiod config in "
+                            f"{config_dir}; no fragment written (a remote "
+                            f"radiod reads its own host's)")
+                    else:
+                        seen = ", ".join(
+                            f"radiod@{i} status={st or '(none)'}"
+                            for i, (_p, st) in sorted(local.items()))
+                        msgs.append(
+                            f"warning: {spec.client}: coordination radiod "
+                            f"{rid!r} matches no local radiod ({seen}); no "
+                            f"fragment written")
                 continue
             conf_path = local[inst][0]
 
