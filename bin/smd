@@ -12409,13 +12409,9 @@ def cmd_admin_heartbeat_emit(args) -> int:
         'interval_sec': hb.interval_sec,
     }
 
-    readers = default_readers(
-        doctor_reader=lambda: collect_findings(strict=False),
-        # sigmond#53: the uploads block must say "disabled by policy",
-        # not INCONCLUSIVE, on a station that has switched uploads off.
-        uploads_policy={'enabled': coord.uploads.enabled,
-                        'mode': coord.uploads.mode,
-                        'reason': coord.uploads.reason})
+    # The tick spawns nothing and runs no doctor: slow=True reads the hourly
+    # job's cached blocks (`smd admin heartbeat slow`, sigmond-status-slow.timer).
+    readers = default_readers(slow=True)
     envelope = assemble(datetime.now(timezone.utc), config, readers,
                         uptime_s=read_uptime())
 
@@ -12442,6 +12438,39 @@ def cmd_admin_heartbeat_emit(args) -> int:
     rollup = envelope['rollup']
     _ok(f'wrote {path}')
     _info(f"rollup: {rollup['verdict']} — {rollup['reason']}")
+    return 0
+
+
+def cmd_admin_heartbeat_slow(args) -> int:
+    """`smd admin heartbeat slow` — the hourly job: run the doctor and the
+    other heavy readers once and cache their blocks in /run/sigmond for the
+    five-minute `emit` tick (sigmond-status-slow.timer)."""
+    if not _HAS_SIGMOND_LIB:
+        _err('admin heartbeat slow: sigmond library not importable')
+        return 1
+
+    import time
+    from sigmond import status_slow
+
+    coord = load_coordination()
+    if not coord.heartbeat.enabled:
+        print('heartbeat: not enabled ([heartbeat] in coordination.toml)')
+        return 2
+    try:
+        doc = status_slow.run(
+            time.time(),
+            doctor_reader=lambda: collect_findings(strict=False),
+            # sigmond#53: the uploads block must say "disabled by policy",
+            # not INCONCLUSIVE, on a station that has switched uploads off.
+            uploads_policy={'enabled': coord.uploads.enabled,
+                            'mode': coord.uploads.mode,
+                            'reason': coord.uploads.reason})
+    except OSError as exc:
+        _err(f'admin heartbeat slow: could not write {status_slow.SLOW_PATH}: {exc}')
+        return 1
+    _ok(f'wrote {status_slow.SLOW_PATH}')
+    for name, block in doc['blocks'].items():
+        _info(f"{name}: {block['verdict']} — {block['reason']}")
     return 0
 
 
@@ -37335,6 +37364,10 @@ def _build_parser() -> argparse.ArgumentParser:
              '[heartbeat] is absent/disabled or station is unset')
     p_hb_emit.add_argument('--dry-run', dest='dry_run', action='store_true',
         help='print the assembled envelope as JSON on stdout only (no write)')
+    heartbeat_sub.add_parser(
+        'slow',
+        help='the hourly job: run the doctor and other heavy readers and '
+             'cache their blocks for the five-minute emit tick')
     p_hb_show = heartbeat_sub.add_parser(
         'show',
         help='pretty-print the newest spooled heartbeat tick')
@@ -38717,6 +38750,8 @@ def main() -> int:
             return 0
         if hb_cmd == 'emit':
             return cmd_admin_heartbeat_emit(args)
+        if hb_cmd == 'slow':
+            return cmd_admin_heartbeat_slow(args)
         if hb_cmd == 'show':
             return cmd_admin_heartbeat_show(args)
         p_heartbeat.print_help()

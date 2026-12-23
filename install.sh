@@ -1310,7 +1310,9 @@ $SUDO systemctl enable --now --no-reload sigmond-location-check.timer 2>/dev/nul
 # coordination.toml, so enabling it here would tick a failed-unit exit-2
 # error every 5 minutes on every fresh install.  Enabling it is a per-host
 # Phase-6 step, run once an operator has configured [heartbeat]:
-#   sudo systemctl enable --now sigmond-heartbeat.timer
+#   sudo systemctl enable --now sigmond-heartbeat.timer sigmond-status-slow.timer
+# (the slow timer runs the doctor hourly and caches the blocks the tick reads;
+# without it those four blocks read "no hourly check yet")
 # Enable the timing SHM pre-create oneshot (idempotent; creates NTP0-3 at boot
 # before gpsd/chrony/hf-timestd).  Only meaningful on a host running radiod +
 # a local GPS, but harmless otherwise.

@@ -269,11 +269,21 @@ def _rank(verdict) -> int:
     return PRECEDENCE.get(verdict, PRECEDENCE["INDETERMINATE"])
 
 
+class PrebuiltBlock(dict):
+    """A finished block, returned by a reader in place of raw data.  The
+    mapper does not run on it.  The cached hourly blocks use this: the
+    slow job already mapped them."""
+
+
 def _assemble_block(name: str, readers) -> dict:
     try:
         reader = _reader(readers, name)
         raw = reader()
-        return _MAPPERS[name](raw)
+        if isinstance(raw, PrebuiltBlock):
+            return dict(raw)
+        # age_s: null on a block this tick computed.  A cached block
+        # carries the seconds since its hourly job wrote it.
+        return dict(_MAPPERS[name](raw), age_s=None)
     except NotApplicable:
         raise
     except ReaderUnavailable as exc:
@@ -1455,7 +1465,8 @@ def _no_data_rows() -> dict:
 
 def default_readers(paths: Optional[HeartbeatPaths] = None,
                     doctor_reader: Optional[Callable[[], Any]] = None,
-                    uploads_policy: Optional[dict] = None) -> dict:
+                    uploads_policy: Optional[dict] = None,
+                    slow: bool = False) -> dict:
     """The seven production readers.
 
     ``doctor_reader`` is INJECTED, not built here: ``collect_findings()``
@@ -1470,6 +1481,11 @@ def default_readers(paths: Optional[HeartbeatPaths] = None,
     ``uploads_policy`` (sigmond#53) is the site's ``[uploads]`` policy as a
     dict (``{"enabled": bool, "reason": str}``), merged into the uploads
     reader's raw result so the mapper can render "disabled by policy".
+
+    ``slow=True`` is the five-minute tick: the versions, manifest, uploads
+    and doctor readers return the hourly job's cached blocks
+    (``status_slow``), and no reader spawns a subprocess.  The hourly job
+    itself calls with ``slow=False``.
     """
     paths = paths or HeartbeatPaths()
 
@@ -1482,7 +1498,7 @@ def default_readers(paths: Optional[HeartbeatPaths] = None,
             raw["policy"] = dict(uploads_policy)
         return raw
 
-    return {
+    readers = {
         "versions": lambda: _read_versions(paths),
         "manifest": lambda: _read_manifest(paths),
         "timing": lambda: _with_levels(_read_authority(paths.authority_json),
@@ -1491,8 +1507,21 @@ def default_readers(paths: Optional[HeartbeatPaths] = None,
         "integrity": lambda: _read_integrity_here(paths),
         "uploads": _uploads,
         "doctor": doctor_reader or _doctor_not_wired,
-        "resources": _read_resources,
+        "resources": lambda: _read_resources(spawn=not slow),
     }
+    if slow:
+        from . import status_slow
+        cache: dict = {}
+
+        def _cached(name):
+            def read():
+                if not cache:
+                    cache.update(status_slow.cached_blocks(time.time()))
+                return PrebuiltBlock(cache[name])
+            return read
+        for name in status_slow.SLOW_BLOCKS:
+            readers[name] = _cached(name)
+    return readers
 
 
 def _doctor_not_wired():
@@ -1857,8 +1886,16 @@ def _read_backlog(paths: HeartbeatPaths, timeout: int = BACKLOG_TIMEOUT_SEC) -> 
         raise ReaderUnavailable(f"hs_uploader.backlog output unparseable: {exc}")
 
 
-def _read_resources() -> dict:
+def _no_output(*_args) -> str:
+    return ""
+
+
+def _read_resources(spawn: bool = True) -> dict:
     """Fields dict from the local_resources probe.
+
+    ``spawn=False`` (the five-minute tick) keeps the probe from running
+    ethtool and dmesg.  Their output fills ``nics`` and ``usb``, which
+    ``_map_resources`` does not read.
 
     NOTE the probe persists a /proc snapshot for the next run's delta
     math; that is its normal contract (rates need two samples) and the
@@ -1867,7 +1904,8 @@ def _read_resources() -> dict:
     from .discovery import local_resources
     from .environment import load_environment
 
-    observations = local_resources.probe(load_environment())
+    extra = {} if spawn else {"run_ethtool": _no_output, "read_dmesg": _no_output}
+    observations = local_resources.probe(load_environment(), **extra)
     if not observations:
         raise ReaderUnavailable("local_resources probe returned nothing")
     fields = dict(observations[0].fields)
@@ -1884,15 +1922,20 @@ def _read_service_events(path=None, now=None) -> Optional[dict]:
 STORAGE_TIMER = "sigmond-storage.timer"
 
 
-def _storage_timer_enabled(run=subprocess.run) -> bool:
-    """sigmond-storage.timer installed and enabled.  Any failure to ask
-    counts as absent."""
-    try:
-        r = run(["systemctl", "is-enabled", "--quiet", STORAGE_TIMER],
-                capture_output=True, timeout=10)
-    except (OSError, subprocess.SubprocessError):
-        return False
-    return r.returncode == 0
+SYSTEMD_UNIT_DIRS = ("/etc/systemd/system", "/run/systemd/system")
+
+
+def _storage_timer_enabled(unit_dirs=SYSTEMD_UNIT_DIRS) -> bool:
+    """sigmond-storage.timer installed and enabled, read from the
+    ``timers.target.wants`` link ``systemctl enable`` leaves, so no
+    subprocess runs.  Any failure to look counts as absent."""
+    for d in unit_dirs:
+        try:
+            if os.path.lexists(os.path.join(d, "timers.target.wants", STORAGE_TIMER)):
+                return True
+        except OSError:
+            continue
+    return False
 
 
 def _add_storage(fields: dict, timer_enabled=None, read=None) -> None:

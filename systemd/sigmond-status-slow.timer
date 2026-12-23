@@ -1,0 +1,15 @@
+# /etc/systemd/system/sigmond-status-slow.timer
+[Unit]
+Description=Station heartbeat, hourly part — cadence
+Documentation=https://github.com/HamSCI/sigmond
+
+[Timer]
+OnCalendar=hourly
+RandomizedDelaySec=10min
+# Persistent=true, unlike sigmond-heartbeat.timer: this job caches evidence
+# for the tick and sends nothing, so a late run after downtime hides no
+# outage.  The tick marks a cache older than two hours as stale.
+Persistent=true
+
+[Install]
+WantedBy=timers.target

@@ -245,23 +245,22 @@ if __name__ == '__main__':
 
 
 class UploadsPolicyWiringTests(HeartbeatCliTestCase):
-    """sigmond#53: `smd admin heartbeat emit` hands the site's [uploads]
-    policy to default_readers so the uploads block can say 'disabled by
-    policy' on the board."""
+    """sigmond#53: `smd admin heartbeat slow` hands the site's [uploads]
+    policy to the hourly job so the uploads block can say 'disabled by
+    policy' on the board.  The five-minute tick reads that cached block."""
 
-    def test_emit_passes_uploads_policy_to_default_readers(self):
+    def test_slow_passes_uploads_policy_to_status_slow(self):
         from sigmond.coordination import Uploads
         coord = _coord()
         coord.uploads = Uploads(enabled=False, reason="no HF antenna")
-        args = types.SimpleNamespace(dry_run=True)
+        args = types.SimpleNamespace()
         with mock.patch.object(smd, 'load_coordination', return_value=coord), \
-             mock.patch('sigmond.heartbeat.default_readers',
-                        return_value=_fake_readers()) as dr, \
-             mock.patch('sigmond.uploader_manifest.reporter_call',
-                        return_value="AC0G"), \
+             mock.patch('sigmond.status_slow.run',
+                        return_value={"written_at": 0, "blocks": {}}) as run, \
              contextlib.redirect_stdout(io.StringIO()), \
              contextlib.redirect_stderr(io.StringIO()):
-            smd.cmd_admin_heartbeat_emit(args)
-        self.assertEqual(dr.call_args.kwargs.get("uploads_policy"),
+            rc = smd.cmd_admin_heartbeat_slow(args)
+        self.assertEqual(rc, 0)
+        self.assertEqual(run.call_args.kwargs.get("uploads_policy"),
                          {"enabled": False, "mode": "hold",
                           "reason": "no HF antenna"})

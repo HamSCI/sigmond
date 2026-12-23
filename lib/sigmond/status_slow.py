@@ -1,0 +1,97 @@
+"""The hourly slow job of the station heartbeat.
+
+``smd admin heartbeat emit`` runs every five minutes and must stay cheap.
+The heavy readers (the doctor, component versions, manifest drift and the
+uploader backlog) run here, once an hour.  ``run`` writes their finished
+blocks to ``SLOW_PATH``; the tick reads them back with ``cached_blocks``.
+"""
+from __future__ import annotations
+
+import json
+import os
+import tempfile
+from pathlib import Path
+from typing import Callable, Optional
+
+SLOW_PATH = Path("/run/sigmond/status-slow.json")
+MAX_AGE_S = 7200
+SLOW_BLOCKS = ("versions", "manifest", "uploads", "doctor")
+
+
+def run(now: float, path: Path = SLOW_PATH, *, paths=None,
+        doctor_reader: Optional[Callable] = None,
+        uploads_policy: Optional[dict] = None) -> dict:
+    """Run the four heavy readers once and write their blocks to ``path``.
+
+    ``doctor_reader`` and ``uploads_policy`` come from ``bin/smd``, as for
+    ``default_readers``.  Returns the document written.
+    """
+    from . import heartbeat as HB
+    readers = HB.default_readers(paths, doctor_reader=doctor_reader,
+                                 uploads_policy=uploads_policy, slow=False)
+    blocks = {}
+    for name in SLOW_BLOCKS:
+        block = HB._assemble_block(name, readers)
+        block.pop("age_s", None)        # the age is computed at read time
+        blocks[name] = block
+    doc = {"written_at": now, "blocks": blocks}
+    _write_atomic(Path(path), doc)
+    return doc
+
+
+def _write_atomic(path: Path, doc: dict) -> None:
+    """Temp file in the same directory, then ``os.replace``.  The parent is
+    created only where we may write, so a test or a dev box without
+    /run/sigmond fails with the OSError, not a surprise mkdir."""
+    parent = path.parent
+    if not parent.exists() and os.access(parent.parent, os.W_OK):
+        parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=parent, prefix=path.name + ".", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            json.dump(doc, fh, sort_keys=True)
+            fh.write("\n")
+            fh.flush()
+            os.fchmod(fh.fileno(), 0o644)
+            os.fsync(fh.fileno())
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
+def cached_blocks(now: float, path: Path = SLOW_PATH,
+                  max_age_s: int = MAX_AGE_S) -> dict:
+    """The four cached blocks, each with ``age_s``.  A missing, unreadable
+    or too-old file gives INDETERMINATE blocks, never the last good
+    verdict: a stale VALID would read as current."""
+    def all_blocks(reason, age):
+        return {n: {"verdict": "INDETERMINATE", "reason": reason, "age_s": age}
+                for n in SLOW_BLOCKS}
+
+    try:
+        doc = json.loads(Path(path).read_text())
+        written = float(doc["written_at"])
+        stored = doc["blocks"]
+        if not isinstance(stored, dict):
+            raise TypeError
+    except FileNotFoundError:
+        return all_blocks("no hourly check yet", None)
+    except (OSError, ValueError, KeyError, TypeError):
+        return all_blocks("hourly check unreadable", None)
+
+    age = max(0, int(now - written))
+    if age > max_age_s:
+        return all_blocks("hourly check stale", age)
+    out = {}
+    for name in SLOW_BLOCKS:
+        b = stored.get(name)
+        if isinstance(b, dict) and b.get("verdict"):
+            out[name] = dict(b, age_s=age)
+        else:
+            out[name] = {"verdict": "INDETERMINATE",
+                         "reason": "hourly check left this block out", "age_s": age}
+    return out
