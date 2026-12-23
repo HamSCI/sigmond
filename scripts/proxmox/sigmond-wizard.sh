@@ -5400,6 +5400,156 @@ if [ -n "${BASH_VERSION:-}" ] && [ -z "${SIGMOND_MENU_SHOWN:-}" ] && shopt -q lo
 fi
 CHOOKEOF
 chmod 644 /etc/profile.d/sigmond-console-menu.sh
+# -- sigmond-add-key: a key login to the decoder VM, granted from this host --
+# Replaces ssh-copy-id, which needs password login, so that password ssh can
+# go off (hamsci-ops docs/security/2026-12-23-hardening-stage1-plan.md).  Keys
+# reach the VM's sigmond and hamsci accounts only, never this host's root.
+# Design: docs/superpowers/specs/2026-12-23-console-add-key-design.md.
+# pm-align carries it (WIZARD_HEREDOCS_SINCE_V3101).
+cat > /usr/local/sbin/sigmond-add-key <<'ADDKEYEOF'
+#!/usr/bin/python3
+"""sigmond-add-key - let someone log in to the decoder VM with an ssh key.
+
+  sigmond-add-key github <user>    keys from https://github.com/<user>.keys
+  sigmond-add-key usb              *.pub files on a USB stick (read-only)
+  sigmond-add-key file <path>      one .pub file
+  sigmond-add-key paste            key lines on standard input
+  sigmond-add-key --list           the keys that can log in, numbered
+  sigmond-add-key --remove <n>     remove key n (as --list numbers it)
+    --yes                          do not ask before changing anything
+
+Keys go to the VM's sigmond and hamsci accounts, in root-owned files under
+/etc/ssh/operator_keys.d, never to this host's root.  Each stored line says
+where the key came from and when.  Keep this file ASCII."""
+import os
+import re
+import subprocess
+import sys
+from dataclasses import dataclass
+from datetime import datetime, timezone
+
+KEY_TYPES = frozenset({
+    "ssh-ed25519",
+    "ecdsa-sha2-nistp256", "ecdsa-sha2-nistp384", "ecdsa-sha2-nistp521",
+    "sk-ssh-ed25519@openssh.com", "sk-ecdsa-sha2-nistp256@openssh.com",
+    "ssh-rsa",
+})
+MIN_RSA_BITS = 3072
+ACCOUNTS = ("sigmond", "hamsci")
+_B64 = re.compile(r"^[A-Za-z0-9+/]+={0,3}$")
+
+
+@dataclass
+class Key:
+    type: str
+    blob: str
+    comment: str
+    added: str
+
+    def line(self) -> str:
+        parts = [self.type, self.blob]
+        if self.comment:
+            parts.append(self.comment)
+        if self.added:
+            parts.append("added=" + self.added)
+        return " ".join(parts)
+
+
+def stamp(source: str, now: datetime) -> str:
+    return f"{source},{now.astimezone(timezone.utc):%Y-%m-%dT%H:%MZ}"
+
+
+def _ascii(text: str) -> str:
+    return text.encode("ascii", "ignore").decode("ascii")
+
+
+def _comment(tokens) -> str:
+    # an "added=" token belongs to our record, never to an offered comment
+    return _ascii(" ".join(t for t in tokens if not t.startswith("added="))).strip()
+
+
+def ssh_keygen(key: Key, run=subprocess.run):
+    """(bits, 'SHA256:...') as ssh-keygen reads the key, or None."""
+    try:
+        r = run(["ssh-keygen", "-l", "-f", "-"], input=f"{key.type} {key.blob}\n",
+                capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    f = r.stdout.split()
+    if r.returncode != 0 or len(f) < 2 or not f[0].isdigit():
+        return None
+    return int(f[0]), f[1]
+
+
+def parse_offered(text: str, source: str, now: datetime, keygen):
+    """(keys, messages): the acceptable keys in `text`, and one message for
+    each line refused."""
+    keys, msgs = [], []
+    added = stamp(source, now)
+    for n, raw in enumerate(text.splitlines(), 1):
+        line = raw.replace("\ufeff", "").strip()
+        if not line or line.startswith("#"):
+            continue
+        tokens = line.split()
+        if tokens[0] not in KEY_TYPES:
+            if any(t in KEY_TYPES for t in tokens[1:]):
+                msgs.append(f"line {n}: refused, it carries options before the key")
+            else:
+                msgs.append(f"line {n}: refused, not a key type this station accepts")
+            continue
+        if len(tokens) < 2 or not _B64.match(tokens[1]):
+            msgs.append(f"line {n}: refused, the key data is malformed")
+            continue
+        key = Key(tokens[0], tokens[1], _comment(tokens[2:]), added)
+        read = keygen(key)
+        if read is None:
+            msgs.append(f"line {n}: refused, ssh-keygen cannot read the key")
+            continue
+        bits, _fp = read
+        if key.type == "ssh-rsa" and bits < MIN_RSA_BITS:
+            msgs.append(f"line {n}: refused, an RSA key needs at least {MIN_RSA_BITS} bits (this one has {bits})")
+            continue
+        keys.append(key)
+    return keys, msgs
+
+
+def parse_stored(text: str):
+    keys = []
+    for raw in text.splitlines():
+        tokens = raw.split()
+        if len(tokens) < 2:
+            continue
+        added = ""
+        if len(tokens) > 2 and tokens[-1].startswith("added="):
+            added = tokens[-1][len("added="):]
+            tokens = tokens[:-1]
+        keys.append(Key(tokens[0], tokens[1], " ".join(tokens[2:]), added))
+    return keys
+
+
+def render(keys) -> str:
+    return "".join(k.line() + "\n" for k in keys)
+
+
+def merge(stored, offered):
+    """(new stored list, the keys actually added); a stored blob is kept."""
+    have = {k.blob for k in stored}
+    out, added = list(stored), []
+    for k in offered:
+        if k.blob not in have:
+            have.add(k.blob)
+            out.append(k)
+            added.append(k)
+    return out, added
+
+
+def remove(stored, n: int):
+    """(the rest, the key removed); n counts from 1."""
+    if not 1 <= n <= len(stored):
+        raise ValueError(f"no key {n}: the list holds {len(stored)}")
+    return stored[:n - 1] + stored[n:], stored[n - 1]
+ADDKEYEOF
+chmod 755 /usr/local/sbin/sigmond-add-key
 
 # ── PROVE the operator login works (don't just claim it) ───────────────────
 # Key login, host→VM, via the same helper path the operator will use.
