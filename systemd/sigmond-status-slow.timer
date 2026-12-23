@@ -4,6 +4,9 @@ Description=Station heartbeat, hourly part — cadence
 Documentation=https://github.com/HamSCI/sigmond
 
 [Timer]
+# /run is tmpfs: a reboot empties the cache, and Persistent=true fires at boot
+# only when a run was missed.  OnBootSec makes the first run follow the boot.
+OnBootSec=2min
 OnCalendar=hourly
 RandomizedDelaySec=10min
 # Persistent=true, unlike sigmond-heartbeat.timer: this job caches evidence

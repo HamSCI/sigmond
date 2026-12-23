@@ -80,3 +80,10 @@ def test_run_writes_atomically_and_round_trips(tmp_path):
     assert json.loads(p.read_text())["written_at"] == NOW
     assert [x.name for x in p.parent.iterdir()] == ["status-slow.json"]
     assert status_slow.cached_blocks(NOW + 60, path=p)["doctor"]["age_s"] == 60
+
+
+def test_slow_timer_unit_cadence():
+    text = (Path(__file__).resolve().parents[1] / "systemd" / "sigmond-status-slow.timer").read_text()
+    for line in ("OnBootSec=2min", "OnCalendar=hourly",
+                 "RandomizedDelaySec=10min", "Persistent=true"):
+        assert line in text.splitlines()

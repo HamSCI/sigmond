@@ -3517,6 +3517,24 @@ class AlignFastChecksTests(unittest.TestCase):
             self.assertIn(["systemctl", "is-enabled", "sigmond-heartbeat.timer"], state["calls"])
             self.assertNotIn(["systemctl", "start", "sigmond-heartbeat.service"], state["calls"])
 
+    def test_slow_timer_enabled_and_run_before_the_heartbeat_service(self):
+        run, state = self._fake({"a.service": (0, "active")}, {"a.service": (0, "active")})
+        smd._align_fast_checks(["a.service"], run=run, sleep=lambda s: None,
+                               now=lambda: 0.0, hf_timestd_running=False)
+        calls = state["calls"]
+        enable = calls.index(["systemctl", "enable", "--now", "sigmond-status-slow.timer"])
+        slow = calls.index(["systemctl", "start", "sigmond-status-slow.service"])
+        beat = calls.index(["systemctl", "start", "sigmond-heartbeat.service"])
+        self.assertLess(enable, slow)
+        self.assertLess(slow, beat)
+
+    def test_slow_timer_untouched_when_heartbeat_is_off(self):
+        run, state = self._fake({"a.service": (0, "active")}, {"a.service": (0, "active")},
+                                timer_state="disabled")
+        smd._align_fast_checks(["a.service"], run=run, sleep=lambda s: None,
+                               now=lambda: 0.0, hf_timestd_running=False)
+        self.assertFalse(any("sigmond-status-slow" in " ".join(c) for c in state["calls"]))
+
     def test_authority_reader_surprise_is_not_fresh_with_the_exception_noted(self):
         # Minor: non-dict JSON makes _read_authority raise AttributeError.
         run, _ = self._fake({"a.service": (0, "active")}, {"a.service": (0, "active")})
