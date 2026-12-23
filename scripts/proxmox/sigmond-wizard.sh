@@ -5458,6 +5458,7 @@ Keys go to the VM's sigmond and hamsci accounts, in root-owned files under
 where the key came from and when.  Keep this file ASCII."""
 import os
 import re
+import stat
 import subprocess
 import sys
 from dataclasses import dataclass
@@ -5664,7 +5665,8 @@ def from_usb(run=subprocess.run, mkdtemp=None):
             continue
         try:
             for name in sorted(os.listdir(mp)):
-                if name.endswith(".pub") and os.path.isfile(os.path.join(mp, name)):
+                # lstat: a link on the stick must not read a file of this host
+                if name.endswith(".pub") and stat.S_ISREG(os.lstat(os.path.join(mp, name)).st_mode):
                     got.append((name, from_file(os.path.join(mp, name))))
         except OSError as e:
             raise SourceError(f"could not read the USB stick ({e.strerror})") from None
@@ -5694,27 +5696,38 @@ get)
     account "$2"; cat "$D/$2" 2>/dev/null; exit 0 ;;
 put)
     account "$2"
-    install -d -m 755 "$D" || exit 1
+    install -d -m 755 "$D" 2>/dev/null || { echo "cannot make $D"; exit 1; }
     f="$D/$2"
-    printf %s "$3" | base64 -d > "$f.tmp" || { rm -f "$f.tmp"; exit 1; }
-    chmod 644 "$f.tmp" || exit 1
-    if [ "$(id -u)" = 0 ]; then chown 0:0 "$f.tmp" || exit 1; fi
-    mv -f "$f.tmp" "$f" ;;
+    { printf %s "$3" | base64 -d > "$f.tmp"; } 2>/dev/null \
+        || { rm -f "$f.tmp" 2>/dev/null; echo "cannot write $f.tmp"; exit 1; }
+    chmod 644 "$f.tmp" || { echo "cannot set the mode of $f.tmp"; exit 1; }
+    if [ "$(id -u)" = 0 ]; then chown 0:0 "$f.tmp" || { echo "cannot give $f.tmp to root"; exit 1; }; fi
+    mv -f "$f.tmp" "$f" || { echo "cannot put $f in place"; exit 1; } ;;
 ensure-sshd)
     [ -f "$C" ] || { echo "no sigmond ssh settings in the VM: run sigmond-setup --reconfigure"; exit 2; }
-    grep -Eq '^AuthorizedKeysFile.*[[:space:]]/etc/ssh/operator_keys\.d/%u([[:space:]]|$)' "$C" && exit 0
-    cp -p "$C" "$C.bak" || exit 1
+    # sshd -t and -T need this directory, which a socket-activated sshd may not have made
+    [ -n "$R" ] || install -d -m 755 /run/sshd 2>/dev/null
+    # what sshd will use, not what one file says: an earlier drop-in can override ours
+    effective() { sshd -T -C user=sigmond,host=localhost,addr=127.0.0.1 2>/dev/null \
+                  | grep -Eqi '^authorizedkeysfile.*[[:space:]]/etc/ssh/operator_keys\.d/%u([[:space:]]|$)'; }
+    OVERRIDE="another ssh setting in the VM overrides AuthorizedKeysFile, so these keys would not log in"
+    if grep -Eq '^AuthorizedKeysFile.*[[:space:]]/etc/ssh/operator_keys\.d/%u([[:space:]]|$)' "$C"; then
+        effective && exit 0
+        echo "$OVERRIDE"; exit 1
+    fi
+    cp -p "$C" "$C.bak" || { echo "cannot back up $C"; exit 1; }
+    undo() { mv -f "$C.bak" "$C"; echo "$1; the VM's ssh settings are as they were"; exit 1; }
     if grep -q '^AuthorizedKeysFile' "$C"; then
-        sed -i '/^AuthorizedKeysFile/ s|$| /etc/ssh/operator_keys.d/%u|' "$C"
+        sed -i '/^AuthorizedKeysFile/ s|$| /etc/ssh/operator_keys.d/%u|' "$C" || undo "could not edit $C"
     else
-        printf '%s\n' 'AuthorizedKeysFile .ssh/authorized_keys /etc/ssh/authorized_keys.d/%u /etc/ssh/operator_keys.d/%u' >> "$C"
+        printf '%s\n' 'AuthorizedKeysFile .ssh/authorized_keys /etc/ssh/authorized_keys.d/%u /etc/ssh/operator_keys.d/%u' >> "$C" \
+            || undo "could not edit $C"
     fi
-    if ! sshd -t >/dev/null 2>&1; then
-        mv -f "$C.bak" "$C"
-        echo "sshd -t refused the change; the VM's ssh settings are as they were"; exit 1
-    fi
+    err=$(sshd -t 2>&1) || undo "sshd -t refused the change: $err"
+    effective || undo "$OVERRIDE"
     rm -f "$C.bak"
-    systemctl reload ssh 2>/dev/null || systemctl reload sshd ;;
+    systemctl reload ssh 2>/dev/null || systemctl reload sshd 2>/dev/null \
+        || echo "the VM's ssh settings changed, but ssh did not reload; restart the VM to use them" ;;
 *)
     echo "unknown operation: $1"; exit 3 ;;
 esac
@@ -5795,6 +5808,10 @@ def _who(env) -> str:
 
 def main(argv, *, stdin=sys.stdin, out=sys.stdout, run=subprocess.run, urlopen=None, now=None,
          euid=os.geteuid, log_path=LOG_PATH, env=os.environ, ask=None) -> int:
+    """Every account must end up holding the same keys.  So list and remove
+    work on the union of the accounts, an add fills each account with what it
+    lacks, and any failure names the accounts already changed: a second run
+    then finishes the job."""
     def say(text=""):
         print(text, file=out)
 
@@ -5816,22 +5833,27 @@ def main(argv, *, stdin=sys.stdin, out=sys.stdout, run=subprocess.run, urlopen=N
     def confirm(question):
         return yes or ask(question + " [y/N] ").strip().lower() in ("y", "yes")
 
-    def log(action, source, key):
+    def log(action, key, account):
         bits_fp = keygen(key) or (0, "SHA256:?")
+        source = key.added.split(",")[0] if key.added else "unrecorded"
         try:
             os.makedirs(os.path.dirname(log_path), exist_ok=True)
             with open(log_path, "a") as f:
-                f.write(f"{now:%Y-%m-%dT%H:%MZ} {action} {source} {bits_fp[1]} {key.type} by={_who(env)}\n")
+                f.write(f"{now:%Y-%m-%dT%H:%MZ} {action} {source} {bits_fp[1]} {key.type} "
+                        f"account={account} by={_who(env)}\n")
         except OSError as e:
             say(f"(could not write {log_path}: {e.strerror})")
 
-    def show(n, key):
+    def show(n, key, holders=ACCOUNTS):
         bits, fp = keygen(key) or (0, "SHA256:?")
         src = key.added.split(",")[0] if key.added else "unrecorded"
         when = key.added.split(",")[1] if "," in key.added else ""
+        only = "" if len(holders) == len(ACCOUNTS) else f"  [{' and '.join(holders)} only]"
         prefix = f"{n:3}  " if n else "     "
-        say(f"{prefix}{key.type} {bits} {fp}  {key.comment or '(no comment)'}  from {src} {when}".rstrip())
+        say(f"{prefix}{key.type} {bits} {fp}  {key.comment or '(no comment)'}  from {src} {when}".rstrip() + only)
 
+    done = []           # accounts already changed by this run
+    verb = "changed"
     try:
         vmid = resolve_vmid(env=env, run=run)
 
@@ -5844,35 +5866,55 @@ def main(argv, *, stdin=sys.stdin, out=sys.stdout, run=subprocess.run, urlopen=N
         def put(account, keys):
             import base64
             rc, text = vm_call(vmid, "put", account, base64.b64encode(render(keys).encode()).decode(), run=run)
-            return rc == 0
+            return rc == 0, text.strip()
+
+        def union(have):
+            """[(key, [accounts holding it])], in the first account's order."""
+            seen, rows = {}, []
+            for account in ACCOUNTS:
+                for k in have[account]:
+                    if k.blob not in seen:
+                        seen[k.blob] = []
+                        rows.append((k, seen[k.blob]))
+                    seen[k.blob].append(account)
+            return rows
+
+        def stopped(account, why):
+            say(f"The change reached {', '.join(done) or 'no account'} but NOT {account}"
+                f"{': ' + why if why else ''}.  Run it again to finish.")
+            return 1
 
         if mode == "--list":
-            keys = stored(ACCOUNTS[0])
-            if not keys:
+            have = {a: stored(a) for a in ACCOUNTS}
+            rows = union(have)
+            if not rows:
                 say("No keys added with sigmond-add-key; only the station's built-in keys can log in.")
-            for n, k in enumerate(keys, 1):
-                show(n, k)
+            for n, (k, holders) in enumerate(rows, 1):
+                show(n, k, holders)
             return 0
 
         if mode == "--remove":
-            keys = stored(ACCOUNTS[0])
-            try:
-                _, gone = remove(keys, int(args[1]))
-            except ValueError as e:
-                say(str(e))
+            have = {a: stored(a) for a in ACCOUNTS}
+            rows = union(have)
+            n = int(args[1])
+            if not 1 <= n <= len(rows):
+                say(f"no key {n}: the list holds {len(rows)}")
                 return 1
-            show(0, gone)
+            gone, holders = rows[n - 1]
+            show(0, gone, holders)
             if not confirm(f"Remove this key from {' and '.join(ACCOUNTS)} on the station?"):
                 say("Nothing changed.")
                 return 3
-            done = []
+            verb = "removal"
             for account in ACCOUNTS:
-                rest = [k for k in stored(account) if k.blob != gone.blob]
-                if not put(account, rest):
-                    say(f"Removed from {', '.join(done) or 'no account'}, but NOT from {account}; run it again.")
-                    return 1
+                rest = [k for k in have[account] if k.blob != gone.blob]
+                if len(rest) == len(have[account]):
+                    continue
+                ok, why = put(account, rest)
+                if not ok:
+                    return stopped(account, why)
                 done.append(account)
-            log("remove", gone.added.split(",")[0] or "unrecorded", gone)
+                log("remove", gone, account)
             say("Removed.  That key no longer logs in.")
             return 0
 
@@ -5898,7 +5940,9 @@ def main(argv, *, stdin=sys.stdin, out=sys.stdout, run=subprocess.run, urlopen=N
         if not keys:
             say("No key to add.")
             return 1
-        _, new = merge(stored(ACCOUNTS[0]), keys)
+        have = {a: stored(a) for a in ACCOUNTS}
+        # what some account lacks; one copy of each key
+        _, new = merge([], [k for k in keys if any(k.blob not in {h.blob for h in have[a]} for a in ACCOUNTS)])
         if not new:
             say("Every key offered can already log in.  Nothing changed.")
             return 4
@@ -5912,22 +5956,29 @@ def main(argv, *, stdin=sys.stdin, out=sys.stdout, run=subprocess.run, urlopen=N
         if rc != 0:
             say(text.strip() or "the VM's ssh settings could not take the key path")
             return 1
-        done = []
+        if text.strip():
+            say(text.strip())
         for account in ACCOUNTS:
-            merged, _ = merge(stored(account), new)
-            if not put(account, merged):
-                say(f"The keys reached {', '.join(done) or 'no account'} but NOT {account}; run it again.")
-                return 1
+            merged, added = merge(have[account], new)
+            if not added:
+                continue
+            ok, why = put(account, merged)
+            if not ok:
+                return stopped(account, why)
             done.append(account)
-        for k in new:
-            log("add", k.added.split(",")[0], k)
+            for k in added:
+                log("add", k, account)
         say(f"Added {len(new)} key(s) for {' and '.join(ACCOUNTS)}.")
         say("They log in with:  ssh -p 2222 sigmond@<this station's address>")
         return 0
     except VMError as e:
-        say(f"{e}.  Nothing was changed in the VM, or the change is incomplete; run it again once the VM is up.")
+        if done:
+            rest = [a for a in ACCOUNTS if a not in done]
+            say(f"{e}.  The {verb} reached {', '.join(done)} but NOT {', '.join(rest)}.  "
+                "Run it again once the VM answers.")
+        else:
+            say(f"{e}.  Nothing was changed in the VM; run it again once the VM answers.")
         return 1
-
 
 if __name__ == "__main__":
     sys.exit(main(sys.argv[1:]))

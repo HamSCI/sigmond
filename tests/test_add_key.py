@@ -300,10 +300,21 @@ def vm_env(tmp_path, sshd_rc=0):
     bin_ = tmp_path / "bin"
     bin_.mkdir(exist_ok=True)
     log = tmp_path / "calls"
-    for name, rc in (("sshd", sshd_rc), ("systemctl", 0)):
-        p = bin_ / name
-        p.write_text(f'#!/bin/bash\necho "{name} $*" >> "{log}"\nexit {rc}\n')
-        p.chmod(0o755)
+    p = bin_ / "systemctl"
+    p.write_text(f'#!/bin/bash\necho "systemctl $*" >> "{log}"\nexit 0\n')
+    p.chmod(0o755)
+    p = bin_ / "sshd"
+    p.write_text(
+        "#!/bin/bash\n"
+        f'echo "sshd $*" >> "{log}"\n'
+        'if [ "$1" = -T ]; then\n'
+        '  if [ -n "${FAKE_SSHD_T:-}" ]; then echo "$FAKE_SSHD_T"; exit 0; fi\n'
+        f'  grep -i "^AuthorizedKeysFile" "{root}/etc/ssh/sshd_config.d/10-sigmond-operator.conf" | head -1 | sed "s/^AuthorizedKeysFile/authorizedkeysfile/"\n'
+        '  exit 0\n'
+        'fi\n'
+        '[ -n "${FAKE_SSHD_ERR:-}" ] && echo "$FAKE_SSHD_ERR" >&2\n'
+        f"exit {sshd_rc}\n")
+    p.chmod(0o755)
     env = dict(os.environ, SIGMOND_KEYS_ROOT=str(root), PATH=f"{bin_}:{os.environ['PATH']}")
     return root, env, log
 
@@ -587,3 +598,125 @@ def test_usage_errors_exit_2(ak, tmp_path):
     st = Station(tmp_path, ak)
     for argv in ([], ["github"], ["--remove"], ["--remove", "x"], ["fly"], ["file"]):
         assert call(ak, st, argv)[0] == 2, argv
+
+
+# -- final review fixes -------------------------------------------------------------
+
+def test_ensure_sshd_refuses_when_another_setting_overrides(ak, tmp_path):
+    root, env, log = vm_env(tmp_path)
+    d = root / DROPIN_REL
+    d.parent.mkdir(parents=True)
+    d.write_text(WIZARD_DROPIN)
+    env = dict(env, FAKE_SSHD_T="authorizedkeysfile .ssh/authorized_keys")
+    r = vm_run(ak, env, "ensure-sshd")
+    assert r.returncode == 1 and "overrides" in r.stdout
+    assert d.read_text() == WIZARD_DROPIN
+    assert "systemctl" not in log.read_text()
+
+
+def test_ensure_sshd_already_listed_but_overridden_still_refuses(ak, tmp_path):
+    root, env, _ = vm_env(tmp_path)
+    d = root / DROPIN_REL
+    d.parent.mkdir(parents=True)
+    d.write_text(WIZARD_DROPIN.replace("%u\n", "%u /etc/ssh/operator_keys.d/%u\n"))
+    env = dict(env, FAKE_SSHD_T="authorizedkeysfile .ssh/authorized_keys")
+    assert vm_run(ak, env, "ensure-sshd").returncode == 1
+
+
+def test_ensure_sshd_shows_why_sshd_t_refused(ak, tmp_path):
+    root, env, _ = vm_env(tmp_path, sshd_rc=1)
+    d = root / DROPIN_REL
+    d.parent.mkdir(parents=True)
+    d.write_text(WIZARD_DROPIN)
+    r = vm_run(ak, dict(env, FAKE_SSHD_ERR="line 3: Bad configuration option"), "ensure-sshd")
+    assert r.returncode == 1 and "Bad configuration option" in r.stdout
+
+
+class DyingQm(FakeQm):
+    """Answers until the first put has succeeded, then plays a dead agent."""
+    def __call__(self, argv, **kw):
+        op = base64.b64decode(argv[-1]).decode().splitlines()[0] if argv[0] == "qm" else ""
+        r = super().__call__(argv, **kw)
+        if op.startswith("set -- put"):
+            self.dead = True
+        return r
+
+
+def put_blocker(st, account="hamsci"):
+    b = st.root / "etc/ssh/operator_keys.d" / (account + ".tmp")
+    b.mkdir(parents=True)
+    (b / "x").write_text("x")
+    return b
+
+
+def test_rerun_after_a_split_add_completes_the_other_account(ak, tmp_path):
+    import shutil as sh
+    st = Station(tmp_path, ak)
+    b = put_blocker(st)
+    k = real_key(tmp_path, "gwyn")
+    assert call(ak, st, ["paste", "--yes"], stdin=k + "\n")[0] == 1
+    sh.rmtree(b)
+    rc, out = call(ak, st, ["paste", "--yes"], stdin=k + "\n")
+    assert rc == 0, out
+    assert st.keys("hamsci") == st.keys("sigmond") != ""
+
+
+def test_a_put_failure_prints_the_vms_reason(ak, tmp_path):
+    st = Station(tmp_path, ak)
+    put_blocker(st)
+    rc, out = call(ak, st, ["paste", "--yes"], stdin=real_key(tmp_path, "gwyn") + "\n")
+    assert rc == 1 and "cannot write" in out
+
+
+def test_a_split_add_logs_the_account_that_got_it(ak, tmp_path):
+    st = Station(tmp_path, ak)
+    put_blocker(st)
+    call(ak, st, ["paste", "--yes"], stdin=real_key(tmp_path, "gwyn") + "\n")
+    lines = st.log.read_text().splitlines()
+    assert len(lines) == 1 and " account=sigmond " in lines[0]
+
+
+def test_an_agent_dying_after_the_first_write_names_the_split(ak, tmp_path):
+    st = Station(tmp_path, ak)
+    st.qm = DyingQm(env=st.qm.env)
+    rc, out = call(ak, st, ["paste", "--yes"], stdin=real_key(tmp_path, "gwyn") + "\n")
+    assert rc == 1
+    assert "reached sigmond" in out and "NOT hamsci" in out
+
+
+def test_list_marks_a_key_one_account_lacks(ak, tmp_path):
+    st = Station(tmp_path, ak)
+    k = real_key(tmp_path, "gwyn")
+    d = st.root / "etc/ssh/operator_keys.d"
+    d.mkdir(parents=True)
+    (d / "hamsci").write_text(k + " added=pasted,2026-12-23T18:02Z\n")
+    rc, out = call(ak, st, ["--list"])
+    line = next(l for l in out.splitlines() if l.strip().startswith("1"))
+    assert "gwyn" in line and "hamsci only" in line
+
+
+def test_remove_reaches_a_key_only_one_account_holds(ak, tmp_path):
+    st = Station(tmp_path, ak)
+    k = real_key(tmp_path, "gwyn")
+    d = st.root / "etc/ssh/operator_keys.d"
+    d.mkdir(parents=True)
+    (d / "hamsci").write_text(k + " added=pasted,2026-12-23T18:02Z\n")
+    rc, out = call(ak, st, ["--remove", "1"])
+    assert rc == 0, out
+    assert st.keys("hamsci") == ""
+
+
+def test_usb_skips_a_symlinked_pub(ak, tmp_path):
+    secret = tmp_path / "host_authorized_keys"
+    secret.write_text(ED + " host-root\n")
+    mp = tmp_path / "mp"
+
+    class LinkRun(FakeRun):
+        def __call__(self, argv, **kw):
+            r = super().__call__(argv, **kw)
+            if argv[0] == "mount":
+                (mp / "x.pub").symlink_to(secret)
+            return r
+    run = LinkRun(files={"me.pub": ED2 + " me\n"})
+    got = ak.from_usb(run=run, mkdtemp=lambda **kw: str(mp) if mp.mkdir() is None else "")
+    assert got == [("me.pub", ED2 + " me\n")]
