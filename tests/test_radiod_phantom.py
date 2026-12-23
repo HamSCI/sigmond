@@ -105,6 +105,10 @@ def test_apply_stops_disables_and_renames(radio):
     assert run.changes() == [["systemctl", "stop", TIMER],
                              ["systemctl", "stop", SVC],
                              ["systemctl", "disable", SVC]]
+    # ...then a best-effort reset-failed clears the crash loop's record.
+    assert ["systemctl", "reset-failed", SVC] in run.calls
+    last_change = max(i for i, c in enumerate(run.calls) if c[1] in ("stop", "disable"))
+    assert run.calls.index(["systemctl", "reset-failed", SVC]) > last_change
     assert not (radio / f"radiod@{PHANTOM}.conf.d").exists()
     kept = radio / f"radiod@{PHANTOM}.conf.d.retired-20261223"
     assert (kept / "40-hfdl-recorder.conf").read_text() == "[hfdl]\nfreq = 8977k\n"
@@ -147,10 +151,18 @@ def test_a_failed_stop_keeps_the_dir_and_reports_failure(radio):
 def test_no_restart_leaves_a_running_phantom(radio):
     run, lines = _crashlooping(), []
     assert rc.retire_phantoms(radio, apply=True, run=run, stamp="20261223",
-                              say=lines.append, no_restart=True) == 0
+                              say=lines.append, no_restart=True) == 1
     assert run.changes() == []
     assert (radio / f"radiod@{PHANTOM}.conf.d").is_dir()
-    assert any("--no-restart" in l for l in lines)
+    assert any("--no-restart" in l and SVC in l for l in lines)
+
+
+def test_no_restart_still_retires_a_dead_phantom(radio):
+    run = FakeSystemctl()
+    assert rc.retire_phantoms(radio, apply=True, run=run, stamp="20261223",
+                              say=lambda _l: None, no_restart=True) == 0
+    assert run.changes() == []
+    assert (radio / f"radiod@{PHANTOM}.conf.d.retired-20261223").is_dir()
 
 
 def test_smd_align_wrapper(radio):
@@ -213,3 +225,55 @@ def test_an_escaped_name_of_a_real_instance_is_no_phantom(tmp_path):
     (other / "radiod@KV0S\\x2dB4.conf").write_text("[global]\nstatus = KV0S-B4-status\n")
     _fragment_dir(other, "KV0S-B4")
     assert rc.phantom_conf_dirs(other) == {}
+
+
+class _Lock:
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+
+def test_align_apply_no_restart_leaves_a_running_phantom_and_exits_1(radio, monkeypatch, capsys):
+    """Through _align_apply: every other step stubbed, the phantom step real."""
+    import types
+    from sigmond import align, align_apply, catalog
+    smd = _load_smd()
+    run = _crashlooping()
+    monkeypatch.setattr(smd, "_RADIOD_CONF_DIR", radio)
+    monkeypatch.setattr(smd, "_run", lambda argv, **kw: run(argv))
+    nothing = lambda *a, **k: []                                  # noqa: E731
+    for name, val in {
+            "_preload_sigmond_modules": lambda *a: None,
+            "_need_root": lambda *a: False,
+            "lifecycle_lock": lambda **k: _Lock(),
+            "_align_target": lambda a: types.SimpleNamespace(candidate=False),
+            "_align_warn_unit_load": lambda: None,
+            "_align_live_state": lambda b: ({}, {}, {}, {}),
+            "_locally_managed": lambda: (),
+            "_align_ancestry": lambda *a: None,
+            "_align_missing_notes": lambda items, args: ([], set()),
+            "_align_own_units": nothing, "_align_radiod_dropins": nothing,
+            "_align_hfdl_priority": nothing, "_align_sysctl_rmem": nothing,
+            "_align_compaction": nothing,
+            "_align_station_pins": lambda *a, **k: 0,
+            "_align_catalog_prune": lambda *a, **k: 0,
+            "_align_ka9q_web_migration": lambda *a, **k: True,
+            "_align_native_decoders": lambda *a, **k: 0,
+            "_align_make_live": lambda *a, **k: 0,
+            "_align_start_timers": lambda **k: None}.items():
+        monkeypatch.setattr(smd, name, val)
+    monkeypatch.setattr(align_apply, "verify_release", lambda *a, **k: None)
+    monkeypatch.setattr(align_apply, "repoint_origins", lambda *a, **k: None)
+    monkeypatch.setattr(align_apply, "apply_plan", lambda *a, **k: [])
+    monkeypatch.setattr(align, "plan_align", lambda *a, **k: [])
+    monkeypatch.setattr(align, "classify", lambda *a, **k: [])
+    monkeypatch.setattr(catalog, "load_catalog", lambda *a, **k: {})
+    args = types.SimpleNamespace(no_restart=True, base=str(radio.parent / "git"))
+    assert smd._align_apply(args) == 1
+    out = capsys.readouterr().out
+    assert SVC in out and "--no-restart" in out
+    assert "phantom radiod" in out
+    assert run.changes() == []
+    assert (radio / f"radiod@{PHANTOM}.conf.d").is_dir()
