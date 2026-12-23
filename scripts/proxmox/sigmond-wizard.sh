@@ -5548,6 +5548,100 @@ def remove(stored, n: int):
     if not 1 <= n <= len(stored):
         raise ValueError(f"no key {n}: the list holds {len(stored)}")
     return stored[:n - 1] + stored[n:], stored[n - 1]
+
+
+# -- where keys come from ------------------------------------------------------
+
+GITHUB_USER_RE = re.compile(r"^[A-Za-z0-9-]{1,39}$")
+FETCH_TIMEOUT = 15
+MAX_KEYS_BYTES = 65536
+
+
+class SourceError(Exception):
+    """What the operator reads when keys cannot be had."""
+
+
+def from_github(user: str, urlopen=None) -> str:
+    import urllib.error
+    import urllib.request
+    urlopen = urlopen or urllib.request.urlopen
+    if not GITHUB_USER_RE.match(user or ""):
+        raise SourceError(f"not a GitHub user name: {_ascii(user or '')!r}")
+    url = f"https://github.com/{user}.keys"
+    try:
+        body = urlopen(url, timeout=FETCH_TIMEOUT).read(MAX_KEYS_BYTES + 1)
+    except urllib.error.HTTPError as e:
+        if e.code == 404:
+            raise SourceError(f"no GitHub user named {user}") from None
+        raise SourceError(f"GitHub answered {e.code} for {url}") from None
+    except (urllib.error.URLError, OSError) as e:
+        raise SourceError(f"could not reach GitHub ({e}); check the network test in the menu") from None
+    text = body.decode("utf-8", "replace")
+    if not text.strip():
+        raise SourceError(f"GitHub user {user} has no public keys; add one at github.com/settings/keys")
+    return text
+
+
+def from_file(path: str) -> str:
+    try:
+        with open(path, "rb") as f:
+            body = f.read(MAX_KEYS_BYTES + 1)
+    except OSError as e:
+        raise SourceError(f"cannot read {path}: {e.strerror}") from None
+    if len(body) > MAX_KEYS_BYTES:
+        raise SourceError(f"{path} is too large to be a key file")
+    try:
+        return body.decode("utf-8")
+    except UnicodeDecodeError:
+        raise SourceError(f"{path} is not a text key file") from None
+
+
+def _removable_partitions(run):
+    import json
+    r = run(["lsblk", "-J", "-o", "NAME,PATH,RM,TYPE,FSTYPE"], capture_output=True, text=True, timeout=10)
+    if r.returncode != 0:
+        raise SourceError("lsblk could not list the disks")
+    found = []
+
+    def walk(devs):
+        for d in devs or ():
+            if d.get("rm") in (True, "1", 1) and d.get("fstype") and d.get("type") in ("part", "disk"):
+                found.append(d["path"])
+            walk(d.get("children"))
+    walk(json.loads(r.stdout).get("blockdevices"))
+    return found
+
+
+def from_usb(run=subprocess.run, mkdtemp=None):
+    """(file name, text) for each *.pub at the top of each removable
+    partition, mounted read-only and always unmounted again."""
+    import tempfile
+    mkdtemp = mkdtemp or tempfile.mkdtemp
+    parts = _removable_partitions(run)
+    if not parts:
+        raise SourceError("no USB stick found; plug it in, wait a few seconds, and try again")
+    got = []
+    for dev in parts:
+        mp = mkdtemp(prefix="sigmond-add-key.")
+        r = run(["mount", "-o", "ro,nosuid,nodev,noexec", dev, mp], capture_output=True, text=True, timeout=30)
+        if r.returncode != 0:
+            os.rmdir(mp)
+            continue
+        try:
+            for name in sorted(os.listdir(mp)):
+                if name.endswith(".pub") and os.path.isfile(os.path.join(mp, name)):
+                    got.append((name, from_file(os.path.join(mp, name))))
+        except OSError as e:
+            raise SourceError(f"could not read the USB stick ({e.strerror})") from None
+        finally:
+            run(["umount", mp], capture_output=True, text=True, timeout=30)
+            try:
+                os.rmdir(mp)
+            except OSError:
+                pass
+    if not got:
+        raise SourceError("no .pub file on the USB stick; put the key file at its top level")
+    return got
 ADDKEYEOF
 chmod 755 /usr/local/sbin/sigmond-add-key
 

@@ -146,3 +146,137 @@ def test_ssh_keygen_reads_a_real_key(ak, tmp_path):
     bits, fp = ak.ssh_keygen(ak.Key(t, b, "", ""))
     assert bits == 256 and fp.startswith("SHA256:")
     assert ak.ssh_keygen(ak.Key("ssh-ed25519", "AAAAnotakey", "", "")) is None
+
+
+# -- Task 2: where keys come from ---------------------------------------------
+
+import io
+import json
+import urllib.error
+
+
+class FakeUrlopen:
+    def __init__(self, body=b"", error=None):
+        self.body, self.error, self.calls = body, error, []
+
+    def __call__(self, url, timeout=None):
+        self.calls.append((url, timeout))
+        if self.error is not None:
+            raise self.error
+        return io.BytesIO(self.body)
+
+
+def test_github_rejects_a_bad_user_name_without_fetching(ak):
+    fake = FakeUrlopen(ED.encode())
+    for bad in ("g3zil/../x", "", "a" * 40, "gwyn griffiths", "-x\u00e9"):
+        with pytest.raises(ak.SourceError):
+            ak.from_github(bad, urlopen=fake)
+    assert fake.calls == []
+
+
+def test_github_fetches_the_users_keys_url(ak):
+    fake = FakeUrlopen((ED + "\n").encode())
+    assert ak.from_github("g3zil", urlopen=fake) == ED + "\n"
+    assert fake.calls == [("https://github.com/g3zil.keys", 15)]
+
+
+def test_github_404_says_no_such_user(ak):
+    err = urllib.error.HTTPError("https://github.com/nobody.keys", 404, "Not Found", {}, None)
+    with pytest.raises(ak.SourceError, match="no GitHub user"):
+        ak.from_github("nobody", urlopen=FakeUrlopen(error=err))
+
+
+def test_github_offline_says_no_network(ak):
+    with pytest.raises(ak.SourceError, match="could not reach GitHub"):
+        ak.from_github("g3zil", urlopen=FakeUrlopen(error=urllib.error.URLError("dns")))
+
+
+def test_github_user_with_no_keys_says_so(ak):
+    with pytest.raises(ak.SourceError, match="no public keys"):
+        ak.from_github("g3zil", urlopen=FakeUrlopen(b"\n"))
+
+
+def test_a_missing_file_is_a_source_error(ak, tmp_path):
+    with pytest.raises(ak.SourceError):
+        ak.from_file(str(tmp_path / "nope.pub"))
+
+
+def test_an_oversized_file_is_refused(ak, tmp_path):
+    big = tmp_path / "big.pub"
+    big.write_text("x" * (ak.MAX_KEYS_BYTES + 1))
+    with pytest.raises(ak.SourceError, match="too large"):
+        ak.from_file(str(big))
+
+
+def test_a_file_is_read(ak, tmp_path):
+    f = tmp_path / "me.pub"
+    f.write_text(ED + " me\n")
+    assert ak.from_file(str(f)) == ED + " me\n"
+
+
+LSBLK_ONE = json.dumps({"blockdevices": [
+    {"name": "nvme0n1", "path": "/dev/nvme0n1", "rm": False, "type": "disk", "fstype": None,
+     "children": [{"name": "nvme0n1p3", "path": "/dev/nvme0n1p3", "rm": False, "type": "part", "fstype": "ext4"}]},
+    {"name": "sda", "path": "/dev/sda", "rm": True, "type": "disk", "fstype": None,
+     "children": [{"name": "sda1", "path": "/dev/sda1", "rm": True, "type": "part", "fstype": "vfat"}]},
+]})
+
+
+class FakeRun:
+    """Plays lsblk, mount and umount.  `files` lands in the mount point when
+    mount runs; `fail_read` makes the mount point unreadable after mounting."""
+    def __init__(self, lsblk=LSBLK_ONE, files=None, fail_read=False):
+        self.lsblk, self.files, self.fail_read, self.calls = lsblk, files or {}, fail_read, []
+
+    def __call__(self, argv, **kw):
+        self.calls.append(list(argv))
+        if argv[0] == "lsblk":
+            return subprocess.CompletedProcess(argv, 0, self.lsblk, "")
+        if argv[0] == "mount":
+            mp = Path(argv[-1])
+            for name, text in self.files.items():
+                (mp / name).write_text(text)
+            if self.fail_read:
+                mp.chmod(0)
+            return subprocess.CompletedProcess(argv, 0, "", "")
+        if argv[0] == "umount":
+            Path(argv[-1]).chmod(0o700)
+            return subprocess.CompletedProcess(argv, 0, "", "")
+        raise AssertionError(argv)
+
+
+import subprocess
+
+
+def test_usb_reads_pub_files_and_unmounts(ak, tmp_path):
+    run = FakeRun(files={"gwyn.pub": ED + " gwyn\n", "notes.txt": "hello", "rob.pub": ED2 + "\n"})
+    got = ak.from_usb(run=run, mkdtemp=lambda **kw: str(tmp_path / "mp") if (tmp_path / "mp").mkdir() is None else "")
+    assert sorted(got) == [("gwyn.pub", ED + " gwyn\n"), ("rob.pub", ED2 + "\n")]
+    mounts = [c for c in run.calls if c[0] == "mount"]
+    assert mounts == [["mount", "-o", "ro,nosuid,nodev,noexec", "/dev/sda1", str(tmp_path / "mp")]]
+    assert run.calls[-1] == ["umount", str(tmp_path / "mp")]
+
+
+def test_usb_unmounts_even_when_reading_fails(ak, tmp_path):
+    import os
+    if os.geteuid() == 0:
+        pytest.skip("root reads a mode-0 directory")
+    run = FakeRun(files={"gwyn.pub": ED + "\n"}, fail_read=True)
+    with pytest.raises(ak.SourceError):
+        ak.from_usb(run=run, mkdtemp=lambda **kw: str(tmp_path / "mp") if (tmp_path / "mp").mkdir() is None else "")
+    assert run.calls[-1] == ["umount", str(tmp_path / "mp")]
+
+
+def test_usb_with_no_removable_partition_says_so(ak):
+    lsblk = json.dumps({"blockdevices": [json.loads(LSBLK_ONE)["blockdevices"][0]]})
+    run = FakeRun(lsblk=lsblk)
+    with pytest.raises(ak.SourceError, match="no USB stick"):
+        ak.from_usb(run=run)
+    assert not [c for c in run.calls if c[0] == "mount"]
+
+
+def test_usb_with_no_pub_file_says_so(ak, tmp_path):
+    run = FakeRun(files={"notes.txt": "hello"})
+    with pytest.raises(ak.SourceError, match=r"no \.pub file"):
+        ak.from_usb(run=run, mkdtemp=lambda **kw: str(tmp_path / "mp") if (tmp_path / "mp").mkdir() is None else "")
+    assert run.calls[-1][0] == "umount"
