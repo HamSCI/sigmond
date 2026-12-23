@@ -25,6 +25,15 @@ def _coord(radiods=None, call="N0CALL", grid="EM38"):
     return coord
 
 
+def _local_conf(config_dir: Path, instance: str, status: str = None) -> Path:
+    """A local radiod@<instance>.conf announcing ``status``
+    (default ``<instance>-status``)."""
+    path = config_dir / f"radiod@{instance}.conf"
+    path.write_text(f"[global]\nstatus = {status or instance + '-status'}\n"
+                    f"[rx888]\nsamprate = 64800000\n")
+    return path
+
+
 def _write_client(tmp_path: Path, name: str, deploy_body: str,
                   template_name: str = "etc/radiod-fragment.conf",
                   template_body: str = "[ch.${RADIOD_ID}]\nfreq = 14095600\n"):
@@ -140,6 +149,8 @@ class TestApplyFragments:
         coord = _coord(radiods=radiods)
         config_dir = tmp_path / 'etc-radio'
         config_dir.mkdir()
+        for rid in radiods:
+            _local_conf(config_dir, rid)
         return coord, config_dir
 
     def test_no_fragments_returns_empty(self, tmp_path):
@@ -321,6 +332,7 @@ template = "etc/missing.conf"
                        call='AC0G', grid='EM38ww')
         config_dir = tmp_path / 'etc-radio'
         config_dir.mkdir()
+        _local_conf(config_dir, 'rx888-1')
         _write_client(tmp_path, 'p', """
 [[radiod.fragment]]
 priority = 30
@@ -346,3 +358,110 @@ template = "etc/radiod-fragment.conf"
                         git_base=tmp_path, config_dir=config_dir)
         body = (config_dir / 'radiod@rx888-1.conf.d' / '30-p.conf').read_text()
         assert '${TOTALLY_UNKNOWN_VAR}' in body
+
+
+# ---------------------------------------------------------------------------
+# where a fragment lands: the local radiod that serves the coordination id
+# (the phantom radiod@<NAME>-status.local, 2026-12-23)
+# ---------------------------------------------------------------------------
+
+_STAR = """
+[[radiod.fragment]]
+priority = 40
+target = "*"
+template = "etc/radiod-fragment.conf"
+"""
+
+
+def _bind_coord(rid, status_dns=""):
+    """Coordination keyed the bring-up way: by the status name, no field."""
+    coord = Coordination()
+    coord.host = Host(call="AC0G", grid="EM38")
+    coord.radiods[rid] = Radiod(id=rid, status_dns=status_dns)
+    return coord
+
+
+class TestFragmentTarget:
+
+    def _cfg(self, tmp_path):
+        d = tmp_path / 'etc-radio'
+        d.mkdir()
+        _write_client(tmp_path, 'sd', _STAR)
+        return d
+
+    def test_status_keyed_id_writes_to_the_real_instance(self, tmp_path):
+        config_dir = self._cfg(tmp_path)
+        _local_conf(config_dir, 'AC0G-ND', 'AC0G-ND-status')
+        apply_fragments(_bind_coord('AC0G-ND-status.local'), ['sd'],
+                        git_base=tmp_path, config_dir=config_dir)
+        assert (config_dir / 'radiod@AC0G-ND.conf.d' / '40-sd.conf').exists()
+        assert not (config_dir / 'radiod@AC0G-ND-status.local.conf.d').exists()
+
+    def test_status_match_ignores_case_quotes_and_local(self, tmp_path):
+        config_dir = self._cfg(tmp_path)
+        _local_conf(config_dir, 'KV0S-B4', '"kv0s-b4-STATUS.local"')
+        apply_fragments(_bind_coord('KV0S-B4-status.local'), ['sd'],
+                        git_base=tmp_path, config_dir=config_dir)
+        assert (config_dir / 'radiod@KV0S-B4.conf.d' / '40-sd.conf').exists()
+
+    def test_status_dns_field_maps_a_short_id(self, tmp_path):
+        config_dir = self._cfg(tmp_path)
+        _local_conf(config_dir, 'AB4EJ', 'AB4EJ-status')
+        apply_fragments(_bind_coord('main', 'AB4EJ-status.local'), ['sd'],
+                        git_base=tmp_path, config_dir=config_dir)
+        assert (config_dir / 'radiod@AB4EJ.conf.d' / '40-sd.conf').exists()
+        assert not (config_dir / 'radiod@main.conf.d').exists()
+
+    def test_register_radiod_id_names_the_instance(self, tmp_path):
+        config_dir = self._cfg(tmp_path)
+        _local_conf(config_dir, 'rx888-1', 'something-else')
+        apply_fragments(_bind_coord('rx888-1', 'rx888-1-status.local'), ['sd'],
+                        git_base=tmp_path, config_dir=config_dir)
+        assert (config_dir / 'radiod@rx888-1.conf.d' / '40-sd.conf').exists()
+
+    def test_split_layout_instance_gets_the_fragment(self, tmp_path):
+        config_dir = self._cfg(tmp_path)
+        split = config_dir / 'radiod@KFS-OMNI.conf.d'
+        split.mkdir()
+        (split / 'global.conf').write_text("[global]\nstatus = KFS-OMNI-status.local\n")
+        msgs = apply_fragments(_bind_coord('KFS-OMNI-status.local'), ['sd'],
+                               git_base=tmp_path, config_dir=config_dir)
+        assert (split / '40-sd.conf').exists()
+        assert not any('reads only' in m for m in msgs)
+
+    def test_a_phantom_dir_is_never_the_target(self, tmp_path):
+        config_dir = self._cfg(tmp_path)
+        _local_conf(config_dir, 'AC0G-ND', 'AC0G-ND-status')
+        phantom = config_dir / 'radiod@AC0G-ND-status.local.conf.d'
+        phantom.mkdir()
+        (phantom / '40-sd.conf').write_text("[old]\n")
+        apply_fragments(_bind_coord('AC0G-ND-status.local'), ['sd'],
+                        git_base=tmp_path, config_dir=config_dir)
+        assert (config_dir / 'radiod@AC0G-ND.conf.d' / '40-sd.conf').exists()
+        assert (phantom / '40-sd.conf').read_text() == "[old]\n"
+
+    def test_remote_radiod_gets_no_fragment_and_one_line(self, tmp_path):
+        config_dir = self._cfg(tmp_path)
+        msgs = apply_fragments(_bind_coord('far-status.local'), ['sd'],
+                               git_base=tmp_path, config_dir=config_dir)
+        assert list(config_dir.iterdir()) == []
+        notes = [m for m in msgs if 'far-status.local' in m]
+        assert len(notes) == 1 and 'no local radiod config' in notes[0]
+        assert not notes[0].lstrip().startswith('warning')
+
+    def test_file_layout_says_radiod_reads_only_the_file(self, tmp_path):
+        config_dir = self._cfg(tmp_path)
+        _local_conf(config_dir, 'AC0G-ND', 'AC0G-ND-status')
+        msgs = apply_fragments(_bind_coord('AC0G-ND-status.local'), ['sd'],
+                               git_base=tmp_path, config_dir=config_dir)
+        assert any('reads only' in m and 'radiod@AC0G-ND.conf' in m for m in msgs)
+
+    def test_radiod_id_arg_may_name_the_local_instance(self, tmp_path):
+        """config init radiod passes the instance id from the conf it wrote;
+        coordination may key that radiod by its status name."""
+        config_dir = self._cfg(tmp_path)
+        _local_conf(config_dir, 'AC0G-ND', 'AC0G-ND-status')
+        apply_fragments(_bind_coord('AC0G-ND-status.local'), ['sd'],
+                        git_base=tmp_path, config_dir=config_dir,
+                        radiod_id='AC0G-ND')
+        assert (config_dir / 'radiod@AC0G-ND.conf.d' / '40-sd.conf').exists()
