@@ -3329,6 +3329,37 @@ def test_the_real_wizard_carries_the_console_menu():
         assert files[path].mode == mode
 
 
+# -- sigmond-add-key (v3.101) ------------------------------------------------
+#
+# From v3.101 the wizard writes sigmond-add-key; pm-align carries it to a
+# station set up before that, so its console menu item has a command to run.
+
+WIZ_V3101 = WIZ + """cat > /usr/local/sbin/sigmond-add-key <<'ADDKEYEOF'
+#!/usr/bin/python3
+print("add key")
+ADDKEYEOF
+"""
+
+
+def test_desired_files_carries_add_key_when_the_wizard_has_it():
+    src = pm_align.Sources(FB_FULL, pm_align.render_wizard(WIZ_V3101, 100), {"pm-heartbeat.py": b"hb"})
+    files = {f.path: f for f in pm_align.desired_files(src, 100)}
+    assert files["/usr/local/sbin/sigmond-add-key"].mode == 0o755
+    assert files["/usr/local/sbin/sigmond-add-key"].content == b'#!/usr/bin/python3\nprint("add key")\n'
+
+
+def test_desired_files_tolerates_a_wizard_without_add_key():
+    assert "/usr/local/sbin/sigmond-add-key" not in {f.path for f in pm_align.desired_files(_src(), 100)}
+
+
+def test_the_real_wizard_carries_add_key():
+    src = pm_align.Sources(FB_FULL, pm_align.render_wizard(WIZARD, 100), {})
+    files = {f.path: f for f in pm_align.desired_files(src, 100)}
+    assert pm_align.WIZARD_HEREDOCS_SINCE_V3101 == {"/usr/local/sbin/sigmond-add-key": 0o755}
+    assert files["/usr/local/sbin/sigmond-add-key"].mode == 0o755
+    assert files["/usr/local/sbin/sigmond-add-key"].content.startswith(b"#!/usr/bin/python3\n")
+
+
 # --- pm-storage rides with the heartbeat setup (v3.86 B4: "cannot stat
 #     /tmp/pm-align-hb-*/pm-storage.py") ---------------------------------------
 
