@@ -9514,10 +9514,26 @@ def _align_repair_ownership(base) -> None:
 
 
 def _align_install_and_repair(repo: Path, base) -> int:
-    """`_align_run_install`, then `_align_repair_ownership(base)` whatever
-    the exit — a failed install.sh can leave root-owned egg-info too."""
+    """`_align_run_install`, then deploy.toml's link steps (as `smd install`
+    runs them), then `_align_repair_ownership(base)` whatever the exit — a
+    failed install.sh can leave root-owned egg-info too.
+
+    v3.100 roll, AB4EJ and AC1SN, 2026-12-23: install.sh built
+    chirp-recorder's venv but linked neither /usr/local/bin/chirp-recorder
+    nor its units; those come from deploy.toml, which only `smd install`
+    applied, so the chirp cutover refused.  A failed install links nothing."""
     try:
-        return _align_run_install(repo)
+        rc = _align_run_install(repo)
+        if rc:
+            return rc
+        from sigmond import installer
+        msgs = installer.apply_deploy_toml_links(repo)
+        for m in msgs:
+            print(f'  | {m.strip()}')
+        if any('/etc/systemd' in m for m in msgs
+               if not m.strip().startswith('warning')):
+            subprocess.run(['systemctl', 'daemon-reload'], check=False)
+        return 0
     finally:
         _align_repair_ownership(Path(base))
 

@@ -72,8 +72,19 @@ has installed it yet.
   Stations need no login and no setting.  `IONEX_MIRROR_URL`, `GNSS_BIAS_MIRROR_URL` or
   `[gnss_vtec] bias_mirror_url` can still point elsewhere; set empty, they restore CDDIS alone.
 
+- **Align's installs link what `smd install` links.**  In the v3.100 roll the chirp cutover
+  found a chirp-recorder checkout nobody had installed, on AB4EJ and AC1SN, and ran its
+  `install.sh`.  That built the venv and nothing more: `/usr/local/bin/chirp-recorder` and the
+  `chirp-recorder@.service` unit come from the `[[install.steps]]` links in `deploy.toml`, and
+  only `smd install` made them.  The cutover then found no `chirp-recorder`, refused, and left
+  codar-sounder running.  Now every install that `smd align` runs (the cutover's, and
+  `--install-missing`) makes those links too, and reloads systemd when it links a unit.  A
+  failed `install.sh` links nothing.
+
 ### How it was proven
 
+- sigmond: align's install links tested against a real `deploy.toml`; full suite 10763 passed,
+  with the 2 failures main already shows.
 - hamsci-physics suite 610 passed; hf-timestd IONEX and Earthdata tests 36 passed;
   wsprdaemon-server suite 1838 passed.
 - The wd30 mirror's first run (2026-12-23 12:35Z) fetched 13 maps and 10 bias files, all gzip.
