@@ -169,3 +169,22 @@ def test_align_apply_and_dry_run_call_the_step():
     src = (REPO / "bin" / "smd").read_text()
     assert re.search(r"_align_phantom_radiods\(\s*True", src)
     assert re.search(r"_align_phantom_radiods\(\s*False", src)
+
+
+# ── fix round 1 ──────────────────────────────────────────────────────────────
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root reads a mode-000 file")
+def test_an_unreadable_split_layout_part_counts_as_a_radiod(tmp_path):
+    split = tmp_path / "radiod@KFS-OMNI.conf.d"; split.mkdir()
+    g = split / "00-global.conf"
+    g.write_text("[global]\nstatus = KFS-OMNI-status\n")
+    g.chmod(0)
+    try:
+        assert "KFS-OMNI" in rc.radiod_conf_instances(tmp_path)
+        assert rc.phantom_conf_dirs(tmp_path) == {}
+        lines = []
+        assert rc.retire_phantoms(tmp_path, apply=False, run=FakeSystemctl(),
+                                  stamp="20261223", say=lines.append) == 0
+        assert lines == []
+    finally:
+        g.chmod(0o644)
