@@ -98,7 +98,7 @@ def test_row_size_under_8kb():
 
 def test_services_reduced():
     s = json.loads(_row()["services_json"])
-    assert set(s["u1.service"]) == {"state", "restarts_1h"}
+    assert set(s["u1.service"]) == {"state", "restarts_24h"}
 
 
 def test_noop_sink_returns_false():

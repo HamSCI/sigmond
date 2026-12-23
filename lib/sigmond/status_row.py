@@ -67,6 +67,10 @@ def _unit_states(cgroup_root: Path) -> set:
 
 
 def _services(envelope: dict, cgroup_root: Path) -> dict:
+    """``{unit: {"state", "restarts_24h"}}``.  The state comes from cgroup
+    presence (active or inactive, never failed), and only units listed in
+    service-events.json appear.  ``restarts_24h`` counts automatic
+    restarts over that file's 24 h window."""
     res = ((envelope.get("blocks") or {}).get("resources") or {})
     units = (((res.get("data") or {}).get("services") or {}).get("units")
              or {})
@@ -78,7 +82,7 @@ def _services(envelope: dict, cgroup_root: Path) -> dict:
         ev = ev if isinstance(ev, dict) else {}
         out[str(unit)] = {
             "state": "active" if unit in running else "inactive",
-            "restarts_1h": ev.get("auto_restarts")}
+            "restarts_24h": ev.get("auto_restarts")}
     return out
 
 
