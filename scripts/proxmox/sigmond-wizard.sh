@@ -4970,7 +4970,7 @@ gexec 30 "H=\$(getent passwd sigmond | cut -d: -f6); case \"\$H\" in ''|/|/nonex
 # StrictModes silently ignored those keys (observed: ssr/ssh-copy-id
 # looped forever re-adding a key sshd refused to trust). The 'offending'
 # group is sigmond's own private group, so this is safe here.
-gexec 30 "install -d -m 755 /etc/ssh/authorized_keys.d && printf '%s\n' '$PUB' > /etc/ssh/authorized_keys.d/sigmond && chmod 644 /etc/ssh/authorized_keys.d/sigmond && install -d /etc/ssh/sshd_config.d && printf 'PasswordAuthentication yes\nPermitRootLogin no\nStrictModes no\nAuthorizedKeysFile .ssh/authorized_keys /etc/ssh/authorized_keys.d/%%u\n' > /etc/ssh/sshd_config.d/10-sigmond-operator.conf && rm -f /etc/ssh/sshd_config.d/50-sigmond-no-root.conf && { systemctl reload ssh 2>/dev/null || systemctl reload sshd 2>/dev/null || systemctl restart ssh 2>/dev/null || systemctl restart sshd; }" \
+gexec 30 "install -d -m 755 /etc/ssh/authorized_keys.d && printf '%s\n' '$PUB' > /etc/ssh/authorized_keys.d/sigmond && chmod 644 /etc/ssh/authorized_keys.d/sigmond && install -d /etc/ssh/sshd_config.d && printf 'PasswordAuthentication yes\nPermitRootLogin no\nStrictModes no\nAuthorizedKeysFile .ssh/authorized_keys /etc/ssh/authorized_keys.d/%%u /etc/ssh/operator_keys.d/%%u\n' > /etc/ssh/sshd_config.d/10-sigmond-operator.conf && rm -f /etc/ssh/sshd_config.d/50-sigmond-no-root.conf && { systemctl reload ssh 2>/dev/null || systemctl reload sshd 2>/dev/null || systemctl restart ssh 2>/dev/null || systemctl restart sshd; }" \
     || say "WARN: could not set VM ssh policy (password on / remote root off)"
 gexec 30 "systemctl enable --now serial-getty@ttyS0.service" || true
 # operator comfort (rob 2026-07-30): tmux mouse mode for every login user
@@ -5642,6 +5642,96 @@ def from_usb(run=subprocess.run, mkdtemp=None):
     if not got:
         raise SourceError("no .pub file on the USB stick; put the key file at its top level")
     return got
+
+
+# -- the VM side ------------------------------------------------------------------
+# One fixed ASCII bash script, run in the VM as root by the guest agent.  It
+# arrives base64-encoded, as an argument (the wizard's gexec form), so the
+# request holds ASCII whatever it carries.  SIGMOND_KEYS_ROOT is for tests.
+VM_SCRIPT = r'''PATH="$PATH:/usr/sbin:/sbin"
+R="${SIGMOND_KEYS_ROOT:-}"
+D="$R/etc/ssh/operator_keys.d"
+C="$R/etc/ssh/sshd_config.d/10-sigmond-operator.conf"
+account() { case "$1" in sigmond|hamsci) return 0 ;; esac
+            echo "not an account this tool serves: $1"; exit 3; }
+case "$1" in
+get)
+    account "$2"; cat "$D/$2" 2>/dev/null; exit 0 ;;
+put)
+    account "$2"
+    install -d -m 755 "$D" || exit 1
+    f="$D/$2"
+    printf %s "$3" | base64 -d > "$f.tmp" || { rm -f "$f.tmp"; exit 1; }
+    chmod 644 "$f.tmp" || exit 1
+    if [ "$(id -u)" = 0 ]; then chown 0:0 "$f.tmp" || exit 1; fi
+    mv -f "$f.tmp" "$f" ;;
+ensure-sshd)
+    [ -f "$C" ] || { echo "no sigmond ssh settings in the VM: run sigmond-setup --reconfigure"; exit 2; }
+    grep -Eq '^AuthorizedKeysFile.*[[:space:]]/etc/ssh/operator_keys\.d/%u([[:space:]]|$)' "$C" && exit 0
+    cp -p "$C" "$C.bak" || exit 1
+    if grep -q '^AuthorizedKeysFile' "$C"; then
+        sed -i '/^AuthorizedKeysFile/ s|$| /etc/ssh/operator_keys.d/%u|' "$C"
+    else
+        printf '%s\n' 'AuthorizedKeysFile .ssh/authorized_keys /etc/ssh/authorized_keys.d/%u /etc/ssh/operator_keys.d/%u' >> "$C"
+    fi
+    if ! sshd -t >/dev/null 2>&1; then
+        mv -f "$C.bak" "$C"
+        echo "sshd -t refused the change; the VM's ssh settings are as they were"; exit 1
+    fi
+    rm -f "$C.bak"
+    systemctl reload ssh 2>/dev/null || systemctl reload sshd ;;
+*)
+    echo "unknown operation: $1"; exit 3 ;;
+esac
+'''
+VM_RUN = 'eval "$(printf %s "$1" | base64 -d)"'
+
+
+class VMError(Exception):
+    """The VM did not answer, so nothing there is known to have changed."""
+
+
+def resolve_vmid(env=os.environ, unit="/etc/systemd/system/sigmond-import.service", run=subprocess.run) -> str:
+    """The wizard's order: SIGMOND_VMID, the import unit, the only VM, 100."""
+    v = (env.get("SIGMOND_VMID") or "").strip()
+    if v.isdigit():
+        return v
+    try:
+        with open(unit) as f:
+            m = re.search(r"^Environment=SIGMOND_VMID=(\d+)", f.read(), re.M)
+        if m:
+            return m.group(1)
+    except OSError:
+        pass
+    try:
+        r = run(["qm", "list"], capture_output=True, text=True, timeout=30)
+        ids = [ln.split()[0] for ln in r.stdout.splitlines()[1:] if ln.split() and ln.split()[0].isdigit()]
+    except (OSError, subprocess.SubprocessError):
+        ids = []
+    return ids[0] if len(ids) == 1 else "100"
+
+
+def vm_call(vmid: str, op: str, *args: str, run=subprocess.run):
+    """(exit code, standard output) of one VM_SCRIPT operation, run through
+    the guest agent (qm guest exec).  VMError when the agent gives no answer."""
+    import base64
+    import json
+    import shlex
+    cmd = "set -- " + shlex.join([op, *args]) + "\n" + VM_SCRIPT
+    b64 = base64.b64encode(cmd.encode("ascii")).decode("ascii")
+    argv = ["qm", "guest", "exec", str(vmid), "--timeout", "30", "--", "bash", "-c", VM_RUN, "bash", b64]
+    try:
+        r = run(argv, capture_output=True, text=True, timeout=60)
+    except (OSError, subprocess.SubprocessError) as e:
+        raise VMError(f"could not ask the VM's guest agent ({e})") from None
+    try:
+        ans = json.loads(r.stdout)
+    except ValueError:
+        ans = None
+    if not isinstance(ans, dict) or "exitcode" not in ans:
+        why = (r.stderr or r.stdout or "").strip().splitlines()
+        raise VMError("the VM's guest agent did not answer" + (f": {why[-1]}" if why else ""))
+    return int(ans["exitcode"]), ans.get("out-data", "")
 ADDKEYEOF
 chmod 755 /usr/local/sbin/sigmond-add-key
 

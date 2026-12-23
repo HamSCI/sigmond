@@ -280,3 +280,160 @@ def test_usb_with_no_pub_file_says_so(ak, tmp_path):
     with pytest.raises(ak.SourceError, match=r"no \.pub file"):
         ak.from_usb(run=run, mkdtemp=lambda **kw: str(tmp_path / "mp") if (tmp_path / "mp").mkdir() is None else "")
     assert run.calls[-1][0] == "umount"
+
+
+# -- Task 3: the VM side, through the guest agent ----------------------------
+
+import base64
+import os
+import shlex
+
+DROPIN_REL = "etc/ssh/sshd_config.d/10-sigmond-operator.conf"
+WIZARD_DROPIN = ("PasswordAuthentication yes\nPermitRootLogin no\nStrictModes no\n"
+                 "AuthorizedKeysFile .ssh/authorized_keys /etc/ssh/authorized_keys.d/%u\n")
+
+
+def vm_env(tmp_path, sshd_rc=0):
+    """A fake VM root and a PATH whose sshd and systemctl log their calls."""
+    root = tmp_path / "vmroot"
+    root.mkdir(exist_ok=True)
+    bin_ = tmp_path / "bin"
+    bin_.mkdir(exist_ok=True)
+    log = tmp_path / "calls"
+    for name, rc in (("sshd", sshd_rc), ("systemctl", 0)):
+        p = bin_ / name
+        p.write_text(f'#!/bin/bash\necho "{name} $*" >> "{log}"\nexit {rc}\n')
+        p.chmod(0o755)
+    env = dict(os.environ, SIGMOND_KEYS_ROOT=str(root), PATH=f"{bin_}:{os.environ['PATH']}")
+    return root, env, log
+
+
+def vm_run(ak, env, *args):
+    return subprocess.run(["bash", "-c", ak.VM_SCRIPT, "bash", *args], env=env,
+                          capture_output=True, text=True, timeout=30)
+
+
+def test_vm_script_put_get_round_trip(ak, tmp_path):
+    root, env, _ = vm_env(tmp_path)
+    body = ED + " gwyn added=github:g3zil,2026-12-23T18:02Z\n"
+    r = vm_run(ak, env, "put", "sigmond", base64.b64encode(body.encode()).decode())
+    assert r.returncode == 0, r.stderr
+    f = root / "etc/ssh/operator_keys.d/sigmond"
+    assert f.read_text() == body
+    assert oct(f.stat().st_mode & 0o777) == "0o644"
+    assert oct(f.parent.stat().st_mode & 0o777) == "0o755"
+    assert not list(f.parent.glob("*.tmp"))
+    g = vm_run(ak, env, "get", "sigmond")
+    assert g.returncode == 0 and g.stdout == body
+    assert vm_run(ak, env, "get", "hamsci").stdout == ""
+
+
+def test_vm_script_refuses_an_account_it_does_not_serve(ak, tmp_path):
+    _, env, _ = vm_env(tmp_path)
+    assert vm_run(ak, env, "put", "root", "eA==").returncode != 0
+    assert vm_run(ak, env, "put", "../x", "eA==").returncode != 0
+
+
+def test_ensure_sshd_appends_the_path_once(ak, tmp_path):
+    root, env, log = vm_env(tmp_path)
+    d = root / DROPIN_REL
+    d.parent.mkdir(parents=True)
+    d.write_text(WIZARD_DROPIN)
+    assert vm_run(ak, env, "ensure-sshd").returncode == 0
+    assert vm_run(ak, env, "ensure-sshd").returncode == 0
+    lines = [l for l in d.read_text().splitlines() if l.startswith("AuthorizedKeysFile")]
+    assert lines == ["AuthorizedKeysFile .ssh/authorized_keys /etc/ssh/authorized_keys.d/%u /etc/ssh/operator_keys.d/%u"]
+    calls = log.read_text().splitlines()
+    assert calls.count("sshd -t") == 1
+    assert [c for c in calls if c.startswith("systemctl reload")] == ["systemctl reload ssh"]
+
+
+def test_ensure_sshd_adds_the_line_when_the_dropin_has_none(ak, tmp_path):
+    root, env, _ = vm_env(tmp_path)
+    d = root / DROPIN_REL
+    d.parent.mkdir(parents=True)
+    d.write_text("PasswordAuthentication yes\n")
+    assert vm_run(ak, env, "ensure-sshd").returncode == 0
+    assert ("AuthorizedKeysFile .ssh/authorized_keys /etc/ssh/authorized_keys.d/%u "
+            "/etc/ssh/operator_keys.d/%u") in d.read_text().splitlines()
+
+
+def test_ensure_sshd_restores_the_file_when_sshd_t_refuses(ak, tmp_path):
+    root, env, log = vm_env(tmp_path, sshd_rc=1)
+    d = root / DROPIN_REL
+    d.parent.mkdir(parents=True)
+    d.write_text(WIZARD_DROPIN)
+    r = vm_run(ak, env, "ensure-sshd")
+    assert r.returncode == 1 and "sshd -t refused" in r.stdout + r.stderr
+    assert d.read_text() == WIZARD_DROPIN
+    assert "systemctl" not in log.read_text()
+
+
+def test_ensure_sshd_without_a_dropin_exits_2(ak, tmp_path):
+    _, env, _ = vm_env(tmp_path)
+    r = vm_run(ak, env, "ensure-sshd")
+    assert r.returncode == 2 and "sigmond-setup --reconfigure" in r.stdout + r.stderr
+
+
+class FakeQm:
+    """Plays qm: records argv; answers a guest exec with the JSON Proxmox
+    prints, after running the decoded request locally when `env` is set."""
+    def __init__(self, env=None, dead=False, exitcode=None):
+        self.env, self.dead, self.exitcode, self.calls = env, dead, exitcode, []
+
+    def __call__(self, argv, **kw):
+        self.calls.append(list(argv))
+        if self.dead:
+            return subprocess.CompletedProcess(argv, 255, "", "QEMU guest agent is not running\n")
+        rc, out = (self.exitcode or 0), ""
+        if self.env is not None:
+            i = argv.index("--")
+            r = subprocess.run(argv[i + 1:], env=self.env, capture_output=True, text=True, timeout=30)
+            rc, out = r.returncode, r.stdout
+        return subprocess.CompletedProcess(argv, 0, json.dumps({"exitcode": rc, "exited": 1, "out-data": out}), "")
+
+
+def test_every_vm_call_request_is_ascii(ak):
+    fake = FakeQm()
+    body = ak.render(ak.parse_offered(ED + " gwyn@caf\u00e9\n", "pasted", NOW, keygen_for())[0])
+    ak.vm_call("100", "put", "sigmond", base64.b64encode(body.encode()).decode(), run=fake)
+    ak.vm_call("100", "ensure-sshd", run=fake)
+    for argv in fake.calls:
+        assert argv[:4] == ["qm", "guest", "exec", "100"]
+        assert all(a.isascii() for a in argv), argv
+
+
+def test_vm_call_runs_the_operation_in_the_guest(ak, tmp_path):
+    root, env, _ = vm_env(tmp_path)
+    body = ED + " x\n"
+    fake = FakeQm(env=env)
+    rc, _ = ak.vm_call("100", "put", "hamsci", base64.b64encode(body.encode()).decode(), run=fake)
+    assert rc == 0
+    assert ak.vm_call("100", "get", "hamsci", run=fake) == (0, body)
+
+
+def test_a_dead_agent_raises_vm_error(ak):
+    with pytest.raises(ak.VMError, match="guest agent"):
+        ak.vm_call("100", "get", "sigmond", run=FakeQm(dead=True))
+
+
+def test_resolve_vmid_order(ak, tmp_path):
+    unit = tmp_path / "sigmond-import.service"
+    unit.write_text("[Service]\nEnvironment=SIGMOND_VMID=104\n")
+
+    def qm_list(n):
+        rows = "".join(f"      {100 + i} vm{i}  running 4096 32.00 1{i}\n" for i in range(n))
+        return lambda argv, **kw: subprocess.CompletedProcess(argv, 0, "      VMID NAME STATUS MEM BOOTDISK PID\n" + rows, "")
+
+    assert ak.resolve_vmid(env={"SIGMOND_VMID": "107"}, unit=str(unit), run=qm_list(1)) == "107"
+    assert ak.resolve_vmid(env={}, unit=str(unit), run=qm_list(1)) == "104"
+    missing = str(tmp_path / "none.service")
+    assert ak.resolve_vmid(env={}, unit=missing, run=qm_list(1)) == "100"
+    one = lambda argv, **kw: subprocess.CompletedProcess(argv, 0, "      VMID NAME\n       121 sig running\n", "")
+    assert ak.resolve_vmid(env={}, unit=missing, run=one) == "121"
+    assert ak.resolve_vmid(env={}, unit=missing, run=qm_list(2)) == "100"
+
+
+def test_the_wizard_dropin_lists_operator_keys():
+    line = next(l for l in WIZARD_TEXT.splitlines() if "10-sigmond-operator.conf" in l and "printf" in l)
+    assert "/etc/ssh/authorized_keys.d/%%u /etc/ssh/operator_keys.d/%%u" in line
