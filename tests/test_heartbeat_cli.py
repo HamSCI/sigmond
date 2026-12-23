@@ -77,10 +77,12 @@ class HeartbeatCliTestCase(unittest.TestCase):
     def tearDown(self):
         smd.HEARTBEAT_SPOOL_DIR = self._orig_spool
 
-    def _run_emit(self, coord, *, dry_run=False):
+    def _run_emit(self, coord, *, dry_run=False, insert=True):
         args = types.SimpleNamespace(dry_run=dry_run)
         out, err = io.StringIO(), io.StringIO()
         with mock.patch.object(smd, 'load_coordination', return_value=coord), \
+             mock.patch('sigmond.status_row.tick_row', return_value={}), \
+             mock.patch('sigmond.status_row.insert', side_effect=insert) as self.insert_mock, \
              mock.patch('sigmond.heartbeat.default_readers',
                         return_value=_fake_readers()), \
              mock.patch('sigmond.uploader_manifest.reporter_call',
@@ -159,6 +161,36 @@ class EmitDefaultWriteTests(HeartbeatCliTestCase):
         self.assertEqual(envelope['station'], 'AC0G-B4')
         self.assertEqual(envelope['callsign'], 'AC0G')
         self.assertEqual(envelope['grid'], 'EM38ww')
+
+
+class EmitStatusRowTests(HeartbeatCliTestCase):
+    """Each tick also queues one station_status row; the row never fails
+    the emit."""
+
+    def test_row_queued_after_spool_write(self):
+        rc, out, err = self._run_emit(_coord(), insert=lambda *a, **k: True)
+        self.assertEqual(rc, 0)
+        self.assertEqual(self.insert_mock.call_count, 1)
+
+    def test_dry_run_queues_no_row(self):
+        self._run_emit(_coord(), dry_run=True, insert=lambda *a, **k: True)
+        self.assertEqual(self.insert_mock.call_count, 0)
+
+    def test_noop_sink_logs_once_and_keeps_exit_code(self):
+        with self.assertLogs('sigmond.status_row', level='WARNING') as cm:
+            rc, out, err = self._run_emit(_coord(), insert=lambda *a, **k: False)
+        self.assertEqual(rc, 0)
+        self.assertEqual(len(cm.output), 1)
+        self.assertIn('status row not queued', cm.output[0])
+        self.assertEqual(len(list(self.spool.glob('*.json'))), 1)
+
+    def test_exception_logs_and_keeps_exit_code(self):
+        def boom(*a, **k):
+            raise RuntimeError('disk full')
+        with self.assertLogs('sigmond.status_row', level='WARNING') as cm:
+            rc, out, err = self._run_emit(_coord(), insert=boom)
+        self.assertEqual(rc, 0)
+        self.assertIn('status row not queued: RuntimeError: disk full', cm.output[0])
 
 
 class EmitInvalidEnvelopeNeverWritesTests(HeartbeatCliTestCase):

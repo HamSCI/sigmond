@@ -12459,7 +12459,28 @@ def cmd_admin_heartbeat_emit(args) -> int:
     rollup = envelope['rollup']
     _ok(f'wrote {path}')
     _info(f"rollup: {rollup['verdict']} — {rollup['reason']}")
+    _queue_status_row(envelope, coord)
     return 0
+
+
+def _queue_status_row(envelope, coord) -> None:
+    """Queue this tick's sigmondb.station_status row.  Never fails the
+    emit: a False return or an exception says one line and goes on."""
+    import time
+    reason = None
+    try:
+        from sigmond import status_row
+        from sigmond.receivers import load_receivers
+        row = status_row.tick_row(envelope, coord=coord,
+                                  receivers=load_receivers(), now=time.time())
+        if not status_row.insert(row):
+            reason = 'no sigmondb sink took the row'
+    except Exception as exc:  # noqa: BLE001
+        reason = f'{type(exc).__name__}: {exc}'
+    if reason:
+        import logging
+        logging.getLogger('sigmond.status_row').warning(
+            'status row not queued: %s', reason)
 
 
 def cmd_admin_heartbeat_slow(args) -> int:

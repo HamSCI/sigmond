@@ -34,9 +34,34 @@ def run(now: float, path: Path = SLOW_PATH, *, paths=None,
         block = HB._assemble_block(name, readers)
         block.pop("age_s", None)        # the age is computed at read time
         blocks[name] = block
-    doc = {"written_at": now, "blocks": blocks}
+    try:
+        clients = _live_clients()
+    except Exception:  # noqa: BLE001 - the clients never sink the blocks
+        clients = {}
+    doc = {"written_at": now, "blocks": blocks, "clients": clients}
     _write_atomic(Path(path), doc)
     return doc
+
+
+def _live_clients() -> dict:
+    """Each client's state, from systemctl: the hourly job may spawn, the
+    tick may not."""
+    from .drift import facts
+    return facts.clients(facts.live_units_by_client())
+
+
+def cached_clients(now: float, path: Path = SLOW_PATH,
+                   max_age_s: int = MAX_AGE_S) -> dict:
+    """The cached client states, or ``{}`` when the file is missing,
+    unreadable or older than ``max_age_s``."""
+    try:
+        doc = json.loads(Path(path).read_text())
+        if now - float(doc["written_at"]) > max_age_s:
+            return {}
+        clients = doc.get("clients")
+        return dict(clients) if isinstance(clients, dict) else {}
+    except (OSError, ValueError, KeyError, TypeError):
+        return {}
 
 
 def _write_atomic(path: Path, doc: dict) -> None:

@@ -1080,6 +1080,11 @@ DRIFT_FEATURE = "sigmondb-tar"
 DRIFT_TABLE_FEATURE = "sigmondb-station-drift"
 DRIFT_FEATURES = frozenset({DRIFT_FEATURE, DRIFT_TABLE_FEATURE})
 
+STATUS_PIPELINE = "sigmond-sigmondb-status"
+# hs-uploader that maps sigmondb.station_status to its chirp-status leaf.
+STATUS_TABLE_FEATURE = "sigmondb-station-status"
+STATUS_FEATURES = frozenset({DRIFT_FEATURE, STATUS_TABLE_FEATURE})
+
 
 def _participates(coord: Coordination) -> bool:
     """``[fleet] participate`` (default true): false keeps the station's
@@ -1139,6 +1144,54 @@ def drift_pipeline(coord: Coordination,
     }
 
 
+def status_pipeline(coord: Coordination,
+                    features: Optional[frozenset]) -> Optional[dict]:
+    """The station's five-minute status row: sigmondb.station_status,
+    producer sigmond, in the same tar as the drift row.  Same shape as
+    :func:`drift_pipeline`; ``None`` unless hs-uploader offers
+    ``sigmondb-tar`` and ``sigmondb-station-status``, or when
+    ``[fleet] participate`` is false.  No sink switch governs it (the
+    status says how the station runs, not what its clients hold)."""
+    if not STATUS_FEATURES <= (features or frozenset()):
+        return None
+    if not _participates(coord):
+        return None
+    from .coordination import station_designator
+    call = station_designator(coord)
+    if not call:
+        return None
+    return {
+        "name": STATUS_PIPELINE,
+        "client": "sigmond",
+        "governed": False,
+        "batch_limit": 5000,
+        "source": {
+            "type": "sqlite",
+            "database": "sigmondb",
+            "table": "station_status",
+            "accepted_schema_versions": [1],
+            "producer": "sigmond",
+        },
+        "transport": {
+            "type": "wsprdaemon_tar",
+            "name": f"wsprdaemon-tar-sftp:{STATUS_PIPELINE}",
+            "servers": ["gw1.wsprdaemon.org", "gw2.wsprdaemon.org"],
+            "version": "4.0",
+            "receiver": call.replace("/", "_"),
+            "compression": "bz2",
+            "tar_root": "wsprdaemon",
+            "primary_table_name": "sigmondb.station_status",
+            "tar_tag": "chirp-status",
+            "ftp_fallback": {
+                "servers": ["gw2.wsprdaemon.org"],
+                "ftp_user": "noisegraphs",
+                "remote_path": "upload",
+            },
+        },
+        "retry": {"base": 2.0, "cap_sec": 900.0},
+    }
+
+
 def sigmond_pipeline_file(coord: Coordination,
                           features: Optional[frozenset] = None
                           ) -> Optional[str]:
@@ -1161,6 +1214,11 @@ def sigmond_pipeline_file(coord: Coordination,
     if dr is not None:
         entry = {"name": dr["name"], "client": dr["client"], "governed": False}
         entry.update((k, v) for k, v in dr.items() if k not in entry)
+        entries.append(entry)
+    st = status_pipeline(coord, features)
+    if st is not None:
+        entry = {"name": st["name"], "client": st["client"], "governed": False}
+        entry.update((k, v) for k, v in st.items() if k not in entry)
         entries.append(entry)
     if not entries:
         return None
