@@ -8,9 +8,10 @@ and stripped its CPU pinning (KFS-OMNI, 2026-11-13 to 11-28).
 """
 from __future__ import annotations
 
+import os
 import re
 from pathlib import Path
-from typing import Dict, Union
+from typing import Callable, Dict, Union
 
 CONF_SUFFIX = ".conf"
 CONF_D_SUFFIX = ".conf.d"
@@ -93,3 +94,120 @@ def read_radiod_conf(path: Union[str, Path]) -> str:
     if path.is_dir():
         return "\n".join(p.read_text() for p in _conf_d_parts(path))
     return path.read_text()
+
+
+# ---------------------------------------------------------------------------
+# phantom radiods: a .conf.d of client fragments that no radiod owns
+# ---------------------------------------------------------------------------
+
+#: is-active states in which a unit runs, starts or stops (a crash-looping
+#: unit reads `activating` between restarts).
+_RUNNING_STATES = ("active", "activating", "reloading", "deactivating")
+#: is-enabled states that start a unit at boot.
+_ENABLED_STATES = ("enabled", "enabled-runtime", "linked", "linked-runtime", "alias")
+
+
+def phantom_conf_dirs(conf_dir: Union[str, Path],
+                      base: str = "radiod") -> Dict[str, Path]:
+    """{instance: dir} for each ``<base>@<x>.conf.d`` that holds ``*.conf``
+    files, none of them with a ``[global]`` section, and has no
+    ``<base>@<x>.conf`` file beside it: client fragments no radiod reads.
+    A symlink, an empty directory and a retired copy are none."""
+    conf_dir = Path(conf_dir)
+    prefix = base + "@"
+    found: Dict[str, Path] = {}
+    try:
+        entries = sorted(conf_dir.iterdir())
+    except OSError:
+        return found
+    for p in entries:
+        name = p.name
+        if (not name.startswith(prefix) or not name.endswith(CONF_D_SUFFIX)
+                or p.is_symlink() or not p.is_dir()):
+            continue
+        inst = name[len(prefix):-len(CONF_D_SUFFIX)]
+        if not inst or (conf_dir / f"{prefix}{inst}{CONF_SUFFIX}").is_file():
+            continue
+        if _conf_d_parts(p) and not _conf_d_is_radiod(p):
+            found[inst] = p
+    return found
+
+
+def _first_word(r) -> str:
+    out = (getattr(r, "stdout", "") or "").strip().split()
+    return out[0] if out else ""
+
+
+def _free_name(parent: Path, name: str) -> str:
+    """``name``, or ``name.1``, ``name.2``, ... : the first not taken."""
+    n, dest = 0, name
+    while os.path.lexists(parent / dest):
+        n += 1
+        dest = f"{name}.{n}"
+    return dest
+
+
+def retire_phantoms(conf_dir: Union[str, Path], *, apply: bool, run: Callable,
+                    stamp: str, say: Callable[[str], None] = print,
+                    no_restart: bool = False) -> int:
+    """Retire each phantom radiod under ``conf_dir`` (phantom_conf_dirs).
+
+    For each one, ``sigmond-radiod-park@<x>.timer`` and then
+    ``radiod@<x>.service`` are stopped when they run and disabled when
+    enabled, and the directory is renamed
+    ``radiod@<x>.conf.d.retired-<stamp>`` (never deleted, never over an
+    older copy).  A stop or disable that fails keeps the directory, so the
+    next run tries again.  With ``no_restart`` a phantom whose units would
+    need stopping or disabling is left, one line.  With ``apply`` False only
+    the lines are said.  ``run(argv)`` runs systemctl and returns a
+    CompletedProcess.  Idempotent: once retired, nothing is found.
+
+    Returns 1 when the dry run finds a phantom or a step fails, else 0."""
+    from .instance import systemd_escape, unescape_systemd_instance
+    rc = 0
+    for inst, d in phantom_conf_dirs(conf_dir).items():
+        esc = systemd_escape(unescape_systemd_instance(inst))
+        units = (f"sigmond-radiod-park@{esc}.timer", f"radiod@{esc}.service")
+        todo = []                       # (verb, unit) in order
+        for unit in units:
+            active = _first_word(run(["systemctl", "is-active", unit]))
+            enabled = _first_word(run(["systemctl", "is-enabled", unit]))
+            if active in _RUNNING_STATES:
+                todo.append(("stop", unit))
+            if enabled in _ENABLED_STATES:
+                todo.append(("disable", unit))
+        dest = _free_name(d.parent, f"{d.name}.retired-{stamp}")
+        why = (f"{d.name} holds client fragments only (no [global], no "
+               f"radiod@{inst}.conf), so no radiod reads it")
+        if not apply:
+            acts = "; ".join(f"{v} {u}" for v, u in todo)
+            say(f"  phantom radiod@{inst}: {why}; --apply would "
+                f"{acts + ', then ' if acts else ''}rename it {dest}")
+            rc = 1
+            continue
+        if todo and no_restart:
+            say(f"  phantom radiod@{inst} left: --no-restart, and "
+                f"{', '.join(u for _v, u in todo)} would stop or be disabled")
+            continue
+        failed = False
+        for verb, unit in todo:
+            r = run(["systemctl", verb, unit])
+            if getattr(r, "returncode", 1) != 0:
+                err = ((getattr(r, "stderr", "") or "").strip()
+                       or f"exit {getattr(r, 'returncode', '?')}")
+                say(f"  phantom radiod@{inst}: systemctl {verb} {unit} "
+                    f"failed ({err}); {d.name} kept")
+                failed = True
+                break
+            say(f"  phantom radiod@{inst}: {'stopped' if verb == 'stop' else 'disabled'} {unit}")
+        if failed:
+            rc = 1
+            continue
+        try:
+            os.rename(d, d.parent / dest)
+        except OSError as exc:
+            say(f"  phantom radiod@{inst}: could not rename {d}: {exc}")
+            rc = 1
+            continue
+        say(f"  phantom radiod@{inst}: retired {d} as {dest}: {why}")
+    return rc
