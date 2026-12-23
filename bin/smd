@@ -12398,10 +12398,11 @@ def cmd_admin_heartbeat_emit(args) -> int:
         return 1
 
     import json
+    import time
     from datetime import datetime, timezone
     from sigmond.heartbeat import assemble, default_readers, read_uptime, write_tick
     from sigmond.heartbeat_schema import validate
-    from sigmond.uploader_manifest import reporter_call
+    from sigmond import status_slow
 
     coord = load_coordination()
     hb = coord.heartbeat
@@ -12417,9 +12418,11 @@ def cmd_admin_heartbeat_emit(args) -> int:
 
     # Callsign/grid reuse the SAME identity lookups smd already uses for
     # reporter identity elsewhere (sigmond.uploader_manifest, the
-    # hs-uploader manifest renderer) rather than re-deriving it here.
+    # hs-uploader manifest renderer) rather than re-deriving it here.  The
+    # tick reads the hourly job's answer: reporter_call lists instances
+    # through systemctl, and the tick spawns nothing.
     try:
-        callsign = reporter_call(coord)
+        callsign = status_slow.cached_reporter(time.time(), coord)
     except Exception:
         callsign = coord.host.call or None
 
@@ -12506,7 +12509,8 @@ def cmd_admin_heartbeat_slow(args) -> int:
             # not INCONCLUSIVE, on a station that has switched uploads off.
             uploads_policy={'enabled': coord.uploads.enabled,
                             'mode': coord.uploads.mode,
-                            'reason': coord.uploads.reason})
+                            'reason': coord.uploads.reason},
+            coord=coord)
     except OSError as exc:
         _err(f'admin heartbeat slow: could not write {status_slow.SLOW_PATH}: {exc}')
         return 1

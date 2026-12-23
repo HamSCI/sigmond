@@ -20,11 +20,13 @@ SLOW_BLOCKS = ("versions", "manifest", "uploads", "doctor")
 
 def run(now: float, path: Path = SLOW_PATH, *, paths=None,
         doctor_reader: Optional[Callable] = None,
-        uploads_policy: Optional[dict] = None) -> dict:
+        uploads_policy: Optional[dict] = None, coord=None) -> dict:
     """Run the four heavy readers once and write their blocks to ``path``.
 
     ``doctor_reader`` and ``uploads_policy`` come from ``bin/smd``, as for
-    ``default_readers``.  Returns the document written.
+    ``default_readers``.  ``coord``, when given, lets the job resolve the
+    station's reporter call (``reporter_call`` lists instances through
+    systemctl, which the tick may not do).  Returns the document written.
     """
     from . import heartbeat as HB
     readers = HB.default_readers(paths, doctor_reader=doctor_reader,
@@ -39,6 +41,12 @@ def run(now: float, path: Path = SLOW_PATH, *, paths=None,
     except Exception:  # noqa: BLE001 - the clients never sink the blocks
         clients = {}
     doc = {"written_at": now, "blocks": blocks, "clients": clients}
+    if coord is not None:
+        try:
+            from .uploader_manifest import reporter_call
+            doc["reporter"] = reporter_call(coord)
+        except Exception:  # noqa: BLE001 - the tick falls back to the config
+            pass
     _write_atomic(Path(path), doc)
     return doc
 
@@ -62,6 +70,33 @@ def cached_clients(now: float, path: Path = SLOW_PATH,
         return dict(clients) if isinstance(clients, dict) else {}
     except (OSError, ValueError, KeyError, TypeError):
         return {}
+
+
+def cheap_reporter(coord) -> Optional[str]:
+    """``reporter_call`` without its instance listing: the operator's
+    ``[station] uploader_call``, else the coordination ``[host].call``."""
+    chosen = (getattr(coord.station, "uploader_call", "") or "").strip()
+    return chosen or coord.host.call or None
+
+
+def cached_reporter(now: float, coord, path: Optional[Path] = None,
+                    max_age_s: int = MAX_AGE_S) -> Optional[str]:
+    """The tick's reporter call, spawning nothing.  The operator's
+    ``uploader_call`` wins, as in ``reporter_call``; then the hourly job's
+    answer; when that is missing, unreadable or older than ``max_age_s``,
+    ``[host].call``."""
+    chosen = (getattr(coord.station, "uploader_call", "") or "").strip()
+    if chosen:
+        return chosen
+    try:
+        doc = json.loads(Path(SLOW_PATH if path is None else path).read_text())
+        if now - float(doc["written_at"]) <= max_age_s:
+            call = doc.get("reporter")
+            if isinstance(call, str) and call:
+                return call
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+    return cheap_reporter(coord)
 
 
 def _write_atomic(path: Path, doc: dict) -> None:
