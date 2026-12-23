@@ -81,6 +81,12 @@ has installed it yet.
   `--install-missing`) makes those links too, and reloads systemd when it links a unit.  A
   failed `install.sh` links nothing.
 
+- **jt9 takes about 41 MB less per process** (ubersdr_wsprd 3bfa5e8 → 706fe92, Rob's fix,
+  offered to madpsy as PR #9).  `jt9 --fst4w` held a 30-minute buffer for every file; it now
+  sizes the buffer to the file's period.  A 2-minute FST4W decode drops from 73 to 32 MB, with
+  the same decodes.  Until madpsy merges it, the build fetches 706fe92 by its sha.  The next
+  align rebuilds each station's decoders.
+
 ### How it was proven
 
 - sigmond: align's install links tested against a real `deploy.toml`; full suite 10763 passed,
