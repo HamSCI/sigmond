@@ -437,3 +437,153 @@ def test_resolve_vmid_order(ak, tmp_path):
 def test_the_wizard_dropin_lists_operator_keys():
     line = next(l for l in WIZARD_TEXT.splitlines() if "10-sigmond-operator.conf" in l and "printf" in l)
     assert "/etc/ssh/authorized_keys.d/%%u /etc/ssh/operator_keys.d/%%u" in line
+
+
+# -- Task 4: the command ----------------------------------------------------------
+
+def real_key(tmp_path, name):
+    p = tmp_path / name
+    subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", name, "-f", str(p)], check=True)
+    return (tmp_path / (name + ".pub")).read_text().strip()
+
+
+class Station:
+    """A fake host: `run` sends qm to a FakeQm that runs VM_SCRIPT in a fake
+    VM root, and everything else (ssh-keygen) to the real thing."""
+    def __init__(self, tmp_path, ak):
+        root, env, _ = vm_env(tmp_path)
+        d = root / DROPIN_REL
+        d.parent.mkdir(parents=True)
+        d.write_text(WIZARD_DROPIN)
+        self.root, self.qm, self.log = root, FakeQm(env=env), tmp_path / "add-key.log"
+        self.calls = []
+
+    def run(self, argv, **kw):
+        self.calls.append(list(argv))
+        if argv[0] == "qm":
+            return self.qm(argv, **kw)
+        return subprocess.run(argv, **kw)
+
+    def keys(self, account):
+        f = self.root / "etc/ssh/operator_keys.d" / account
+        return f.read_text() if f.exists() else ""
+
+
+def call(ak, st, argv, *, stdin="", answer="y", urlopen=None, euid=0, env=None):
+    out = io.StringIO()
+    rc = ak.main(argv, stdin=io.StringIO(stdin), out=out, run=st.run, urlopen=urlopen or FakeUrlopen(),
+                 now=NOW, euid=lambda: euid, log_path=str(st.log),
+                 env=env if env is not None else {"SIGMOND_VMID": "100", "SUDO_USER": "mjh"},
+                 ask=lambda prompt: answer)
+    return rc, out.getvalue()
+
+
+def test_non_root_is_refused_before_any_fetch(ak, tmp_path):
+    st, fake = Station(tmp_path, ak), FakeUrlopen(b"x")
+    rc, out = call(ak, st, ["github", "g3zil"], urlopen=fake, euid=1000)
+    assert rc == 1 and "root" in out
+    assert fake.calls == [] and st.calls == []
+
+
+def test_github_add_writes_both_accounts_and_logs(ak, tmp_path):
+    st = Station(tmp_path, ak)
+    k = real_key(tmp_path, "gwyn")
+    rc, out = call(ak, st, ["github", "g3zil", "--yes"], urlopen=FakeUrlopen((k + "\n").encode()))
+    assert rc == 0, out
+    for acct in ("sigmond", "hamsci"):
+        assert st.keys(acct) == k + " added=github:g3zil,2026-12-23T18:02Z\n"
+    assert "Added 1 key" in out and "SHA256:" in out
+    log = st.log.read_text()
+    assert log.startswith("2026-12-23T18:02Z add github:g3zil SHA256:") and log.rstrip().endswith("by=mjh")
+    assert "/etc/ssh/operator_keys.d/%u" in (st.root / DROPIN_REL).read_text()
+
+
+def test_answering_no_writes_nothing_and_exits_3(ak, tmp_path):
+    st = Station(tmp_path, ak)
+    k = real_key(tmp_path, "gwyn")
+    rc, out = call(ak, st, ["github", "g3zil"], urlopen=FakeUrlopen(k.encode()), answer="n")
+    assert rc == 3
+    assert st.keys("sigmond") == "" and not st.log.exists()
+    # reading the VM's current keys is allowed; no write or sshd change is
+    assert not [c for c in st.calls if c[0] == "qm" and any(
+        op in base64.b64decode(c[-1]).decode().splitlines()[0] for op in ("put", "ensure-sshd"))]
+
+
+def test_a_key_already_present_exits_4(ak, tmp_path):
+    st = Station(tmp_path, ak)
+    k = real_key(tmp_path, "gwyn")
+    assert call(ak, st, ["github", "g3zil", "--yes"], urlopen=FakeUrlopen(k.encode()))[0] == 0
+    rc, out = call(ak, st, ["paste", "--yes"], stdin=k + "\n")
+    assert rc == 4 and "already" in out
+
+
+def test_a_failed_put_for_hamsci_names_the_split_and_exits_1(ak, tmp_path):
+    st = Station(tmp_path, ak)
+    blocker = st.root / "etc/ssh/operator_keys.d/hamsci.tmp"
+    blocker.mkdir(parents=True)
+    (blocker / "x").write_text("x")
+    k = real_key(tmp_path, "gwyn")
+    rc, out = call(ak, st, ["paste", "--yes"], stdin=k + "\n")
+    assert rc == 1
+    assert "sigmond" in out and "hamsci" in out and "not" in out.lower()
+    assert st.keys("sigmond") != "" and st.keys("hamsci") == ""
+
+
+def test_a_dead_agent_fails_cleanly(ak, tmp_path):
+    st = Station(tmp_path, ak)
+    st.qm.dead = True
+    rc, out = call(ak, st, ["paste", "--yes"], stdin=real_key(tmp_path, "gwyn") + "\n")
+    assert rc == 1 and "guest agent" in out and not st.log.exists()
+
+
+def test_list_numbers_the_keys(ak, tmp_path):
+    st = Station(tmp_path, ak)
+    k1, k2 = real_key(tmp_path, "gwyn"), real_key(tmp_path, "rob")
+    call(ak, st, ["paste", "--yes"], stdin=k1 + "\n" + k2 + "\n")
+    rc, out = call(ak, st, ["--list"])
+    assert rc == 0
+    lines = [l for l in out.splitlines() if l.strip()[:1].isdigit()]
+    assert len(lines) == 2 and lines[0].lstrip().startswith("1") and "gwyn" in lines[0] and "rob" in lines[1]
+    assert "SHA256:" in lines[0] and "pasted" in lines[0]
+
+
+def test_list_with_no_keys_says_so(ak, tmp_path):
+    rc, out = call(ak, Station(tmp_path, ak), ["--list"])
+    assert rc == 0 and "No keys" in out
+
+
+def test_remove_takes_the_key_from_both_accounts(ak, tmp_path):
+    st = Station(tmp_path, ak)
+    k1, k2 = real_key(tmp_path, "gwyn"), real_key(tmp_path, "rob")
+    call(ak, st, ["paste", "--yes"], stdin=k1 + "\n" + k2 + "\n")
+    rc, out = call(ak, st, ["--remove", "1"])
+    assert rc == 0, out
+    for acct in ("sigmond", "hamsci"):
+        assert "gwyn" not in st.keys(acct) and "rob" in st.keys(acct)
+    assert " remove pasted SHA256:" in st.log.read_text()
+
+
+def test_remove_a_number_not_in_the_list_exits_1(ak, tmp_path):
+    st = Station(tmp_path, ak)
+    call(ak, st, ["paste", "--yes"], stdin=real_key(tmp_path, "gwyn") + "\n")
+    assert call(ak, st, ["--remove", "5"])[0] == 1
+
+
+def test_paste_reads_stdin_and_reports_refusals(ak, tmp_path):
+    st = Station(tmp_path, ak)
+    k = real_key(tmp_path, "gwyn")
+    rc, out = call(ak, st, ["paste", "--yes"], stdin='command="x" ' + k + "\n" + k + "\n")
+    assert rc == 0 and "options" in out
+    assert st.keys("sigmond").count("\n") == 1
+
+
+def test_nothing_acceptable_exits_1(ak, tmp_path):
+    st = Station(tmp_path, ak)
+    rc, out = call(ak, st, ["paste", "--yes"], stdin="ssh-dss AAAA x\n")
+    assert rc == 1 and not [c for c in st.calls if c[0] == "qm"]
+
+
+def test_usage_errors_exit_2(ak, tmp_path):
+    st = Station(tmp_path, ak)
+    for argv in ([], ["github"], ["--remove"], ["--remove", "x"], ["fly"], ["file"]):
+        assert call(ak, st, argv)[0] == 2, argv

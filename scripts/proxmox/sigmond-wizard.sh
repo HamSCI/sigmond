@@ -5732,6 +5732,170 @@ def vm_call(vmid: str, op: str, *args: str, run=subprocess.run):
         why = (r.stderr or r.stdout or "").strip().splitlines()
         raise VMError("the VM's guest agent did not answer" + (f": {why[-1]}" if why else ""))
     return int(ans["exitcode"]), ans.get("out-data", "")
+
+
+# -- the command --------------------------------------------------------------------
+
+USAGE = __doc__.split("\n\n")[1]
+LOG_PATH = "/var/log/sigmond/add-key.log"
+
+
+def _tty_ask(prompt: str) -> str:
+    """The answer from the terminal; paste has used standard input up."""
+    try:
+        with open("/dev/tty", "r+") as tty:
+            tty.write(prompt)
+            tty.flush()
+            return tty.readline()
+    except OSError:
+        return ""
+
+
+def _who(env) -> str:
+    if env.get("SUDO_USER"):
+        return env["SUDO_USER"]
+    conn = (env.get("SSH_CONNECTION") or "").split()
+    return conn[0] if conn else "console"
+
+
+def main(argv, *, stdin=sys.stdin, out=sys.stdout, run=subprocess.run, urlopen=None, now=None,
+         euid=os.geteuid, log_path=LOG_PATH, env=os.environ, ask=None) -> int:
+    def say(text=""):
+        print(text, file=out)
+
+    args = [a for a in argv if a != "--yes"]
+    yes = len(args) != len(argv)
+    mode = args[0] if args else ""
+    want = {"github": 2, "file": 2, "usb": 1, "paste": 1, "--list": 1, "--remove": 2}
+    if mode not in want or len(args) != want[mode] or (mode == "--remove" and not args[1].isdigit()):
+        say(USAGE)
+        return 2
+    if euid() != 0:
+        say("sigmond-add-key: run as root (at the console, or with sudo)")
+        return 1
+    now = now or datetime.now(timezone.utc)
+    keygen = lambda k: ssh_keygen(k, run=run)
+    if ask is None:
+        ask = _tty_ask if mode == "paste" else (lambda p: (out.write(p), out.flush(), stdin.readline())[2])
+
+    def confirm(question):
+        return yes or ask(question + " [y/N] ").strip().lower() in ("y", "yes")
+
+    def log(action, source, key):
+        bits_fp = keygen(key) or (0, "SHA256:?")
+        try:
+            os.makedirs(os.path.dirname(log_path), exist_ok=True)
+            with open(log_path, "a") as f:
+                f.write(f"{now:%Y-%m-%dT%H:%MZ} {action} {source} {bits_fp[1]} {key.type} by={_who(env)}\n")
+        except OSError as e:
+            say(f"(could not write {log_path}: {e.strerror})")
+
+    def show(n, key):
+        bits, fp = keygen(key) or (0, "SHA256:?")
+        src = key.added.split(",")[0] if key.added else "unrecorded"
+        when = key.added.split(",")[1] if "," in key.added else ""
+        prefix = f"{n:3}  " if n else "     "
+        say(f"{prefix}{key.type} {bits} {fp}  {key.comment or '(no comment)'}  from {src} {when}".rstrip())
+
+    try:
+        vmid = resolve_vmid(env=env, run=run)
+
+        def stored(account):
+            rc, text = vm_call(vmid, "get", account, run=run)
+            if rc != 0:
+                raise VMError(f"could not read {account}'s keys in the VM ({text.strip()})")
+            return parse_stored(text)
+
+        def put(account, keys):
+            import base64
+            rc, text = vm_call(vmid, "put", account, base64.b64encode(render(keys).encode()).decode(), run=run)
+            return rc == 0
+
+        if mode == "--list":
+            keys = stored(ACCOUNTS[0])
+            if not keys:
+                say("No keys added with sigmond-add-key; only the station's built-in keys can log in.")
+            for n, k in enumerate(keys, 1):
+                show(n, k)
+            return 0
+
+        if mode == "--remove":
+            keys = stored(ACCOUNTS[0])
+            try:
+                _, gone = remove(keys, int(args[1]))
+            except ValueError as e:
+                say(str(e))
+                return 1
+            show(0, gone)
+            if not confirm(f"Remove this key from {' and '.join(ACCOUNTS)} on the station?"):
+                say("Nothing changed.")
+                return 3
+            done = []
+            for account in ACCOUNTS:
+                rest = [k for k in stored(account) if k.blob != gone.blob]
+                if not put(account, rest):
+                    say(f"Removed from {', '.join(done) or 'no account'}, but NOT from {account}; run it again.")
+                    return 1
+                done.append(account)
+            log("remove", gone.added.split(",")[0] or "unrecorded", gone)
+            say("Removed.  That key no longer logs in.")
+            return 0
+
+        # an add: fetch, check, show, ask, write
+        try:
+            if mode == "github":
+                offered = [(f"github:{args[1]}", from_github(args[1], urlopen=urlopen))]
+            elif mode == "file":
+                offered = [(f"file:{os.path.basename(args[1])}", from_file(args[1]))]
+            elif mode == "usb":
+                offered = [(f"usb:{name}", text) for name, text in from_usb(run=run)]
+            else:
+                offered = [("pasted", stdin.read(MAX_KEYS_BYTES + 1)[:MAX_KEYS_BYTES])]
+        except SourceError as e:
+            say(str(e))
+            return 1
+        keys = []
+        for source, text in offered:
+            got, msgs = parse_offered(text, source, now, keygen)
+            for m in msgs:
+                say(f"{source}: {m}")
+            keys += got
+        if not keys:
+            say("No key to add.")
+            return 1
+        _, new = merge(stored(ACCOUNTS[0]), keys)
+        if not new:
+            say("Every key offered can already log in.  Nothing changed.")
+            return 4
+        say("Keys to add:")
+        for k in new:
+            show(0, k)
+        if not confirm(f"Add these keys for {' and '.join(ACCOUNTS)} on the station?"):
+            say("Nothing changed.")
+            return 3
+        rc, text = vm_call(vmid, "ensure-sshd", run=run)
+        if rc != 0:
+            say(text.strip() or "the VM's ssh settings could not take the key path")
+            return 1
+        done = []
+        for account in ACCOUNTS:
+            merged, _ = merge(stored(account), new)
+            if not put(account, merged):
+                say(f"The keys reached {', '.join(done) or 'no account'} but NOT {account}; run it again.")
+                return 1
+            done.append(account)
+        for k in new:
+            log("add", k.added.split(",")[0], k)
+        say(f"Added {len(new)} key(s) for {' and '.join(ACCOUNTS)}.")
+        say("They log in with:  ssh -p 2222 sigmond@<this station's address>")
+        return 0
+    except VMError as e:
+        say(f"{e}.  Nothing was changed in the VM, or the change is incomplete; run it again once the VM is up.")
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
 ADDKEYEOF
 chmod 755 /usr/local/sbin/sigmond-add-key
 
