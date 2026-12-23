@@ -10872,6 +10872,10 @@ def _align_station_pins(apply: bool, *, say=print) -> int:
     return 0
 
 
+#: Where radiod's configs live; tests point it at a temp tree.
+_RADIOD_CONF_DIR = Path('/etc/radio')
+
+
 def _align_phantom_radiods(apply: bool, *, conf_dir=None, run=None, say=print,
                            no_restart: bool = False) -> int:
     """Retire phantom radiods (sigmond.radiod_confs.retire_phantoms): a
@@ -10887,10 +10891,11 @@ def _align_phantom_radiods(apply: bool, *, conf_dir=None, run=None, say=print,
     from datetime import datetime, timezone
     from sigmond import radiod_confs
     if run is None:
-        run = lambda argv: _run(argv, sudo=argv[1] in ('stop', 'disable'))  # noqa: E731
+        run = lambda argv: _run(  # noqa: E731
+            argv, sudo=argv[1] in ('stop', 'disable', 'reset-failed'))
     stamp = datetime.now(timezone.utc).strftime('%Y%m%d')
     return radiod_confs.retire_phantoms(
-        Path(conf_dir) if conf_dir is not None else Path('/etc/radio'),
+        Path(conf_dir) if conf_dir is not None else _RADIOD_CONF_DIR,
         apply=apply, run=run, stamp=stamp, say=say, no_restart=no_restart)
 
 

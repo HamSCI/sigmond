@@ -172,13 +172,16 @@ def retire_phantoms(conf_dir: Union[str, Path], *, apply: bool, run: Callable,
     ``radiod@<x>.service`` are stopped when they run and disabled when
     enabled, and the directory is renamed
     ``radiod@<x>.conf.d.retired-<stamp>`` (never deleted, never over an
-    older copy).  A stop or disable that fails keeps the directory, so the
-    next run tries again.  With ``no_restart`` a phantom whose units would
-    need stopping or disabling is left, one line.  With ``apply`` False only
+    older copy), after a best-effort ``systemctl reset-failed``.  A stop or
+    disable that fails keeps the directory, so the next run tries again.
+    With ``no_restart`` a phantom whose units would need stopping or
+    disabling is left, one line naming them, and the result is 1, so align
+    does not read as clean.  With ``apply`` False only
     the lines are said.  ``run(argv)`` runs systemctl and returns a
     CompletedProcess.  Idempotent: once retired, nothing is found.
 
-    Returns 1 when the dry run finds a phantom or a step fails, else 0."""
+    Returns 1 when the dry run finds a phantom, a step fails or
+    ``no_restart`` leaves one, else 0."""
     from .instance import systemd_escape, unescape_systemd_instance
     rc = 0
     for inst, d in phantom_conf_dirs(conf_dir).items():
@@ -202,8 +205,10 @@ def retire_phantoms(conf_dir: Union[str, Path], *, apply: bool, run: Callable,
             rc = 1
             continue
         if todo and no_restart:
-            say(f"  phantom radiod@{inst} left: --no-restart, and "
-                f"{', '.join(u for _v, u in todo)} would stop or be disabled")
+            acts = "; ".join(f"{v} {u}" for v, u in todo)
+            say(f"  phantom radiod@{inst} left: --no-restart, and it needs "
+                f"{acts}; re-run smd align --apply without --no-restart")
+            rc = 1
             continue
         failed = False
         for verb, unit in todo:
@@ -219,6 +224,14 @@ def retire_phantoms(conf_dir: Union[str, Path], *, apply: bool, run: Callable,
         if failed:
             rc = 1
             continue
+        if todo:
+            # Best effort: clears the crash loop's failed record, so
+            # `systemctl --failed` stops naming the phantom.
+            for unit in dict.fromkeys(u for _v, u in todo):
+                try:
+                    run(["systemctl", "reset-failed", unit])
+                except Exception:                              # noqa: BLE001
+                    pass
         try:
             os.rename(d, d.parent / dest)
         except OSError as exc:
