@@ -114,7 +114,11 @@ def phantom_conf_dirs(conf_dir: Union[str, Path],
     """{instance: dir} for each ``<base>@<x>.conf.d`` that holds ``*.conf``
     files, none of them with a ``[global]`` section, and has no
     ``<base>@<x>.conf`` file beside it: client fragments no radiod reads.
-    A symlink, an empty directory and a retired copy are none."""
+    A symlink, an empty directory and a retired copy are none.  Neither is
+    one with anything at ``<base>@<x>.conf`` (ka9q-radio reads a directory
+    of that name too), nor one whose name, escaped or unescaped the systemd
+    way (``AC0G\\x2dND`` = ``AC0G-ND``), names a configured instance."""
+    from .instance import systemd_escape, unescape_systemd_instance
     conf_dir = Path(conf_dir)
     prefix = base + "@"
     found: Dict[str, Path] = {}
@@ -122,13 +126,23 @@ def phantom_conf_dirs(conf_dir: Union[str, Path],
         entries = sorted(conf_dir.iterdir())
     except OSError:
         return found
+
+    def _forms(name: str) -> set:
+        plain = unescape_systemd_instance(name)
+        return {name, plain, systemd_escape(plain)}
+
+    real = set()
+    for inst in radiod_conf_instances(conf_dir, base):
+        real |= _forms(inst)
     for p in entries:
         name = p.name
         if (not name.startswith(prefix) or not name.endswith(CONF_D_SUFFIX)
                 or p.is_symlink() or not p.is_dir()):
             continue
         inst = name[len(prefix):-len(CONF_D_SUFFIX)]
-        if not inst or (conf_dir / f"{prefix}{inst}{CONF_SUFFIX}").is_file():
+        if not inst or os.path.lexists(conf_dir / f"{prefix}{inst}{CONF_SUFFIX}"):
+            continue
+        if _forms(inst) & real:
             continue
         if _conf_d_parts(p) and not _conf_d_is_radiod(p):
             found[inst] = p

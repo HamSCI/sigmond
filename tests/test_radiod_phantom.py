@@ -188,3 +188,28 @@ def test_an_unreadable_split_layout_part_counts_as_a_radiod(tmp_path):
         assert lines == []
     finally:
         g.chmod(0o644)
+
+
+def _fragment_dir(d: Path, inst: str) -> Path:
+    ph = d / f"radiod@{inst}.conf.d"; ph.mkdir()
+    (ph / "40-hfdl-recorder.conf").write_text("[hfdl]\n")
+    return ph
+
+
+def test_a_conf_directory_beside_it_owns_the_conf_d(tmp_path):
+    """ka9q-radio also reads a DIRECTORY named radiod@X.conf."""
+    (tmp_path / "radiod@X.conf").mkdir()
+    (tmp_path / "radiod@X.conf" / "global.conf").write_text("[global]\nstatus = x\n")
+    _fragment_dir(tmp_path, "X")
+    assert rc.phantom_conf_dirs(tmp_path) == {}
+
+
+def test_an_escaped_name_of_a_real_instance_is_no_phantom(tmp_path):
+    (tmp_path / "radiod@AC0G-ND.conf").write_text("[global]\nstatus = AC0G-ND-status\n")
+    _fragment_dir(tmp_path, "AC0G\\x2dND")
+    assert rc.phantom_conf_dirs(tmp_path) == {}
+    # ...and the reverse: a plain-named fragment dir beside an escaped conf.
+    other = tmp_path / "o"; other.mkdir()
+    (other / "radiod@KV0S\\x2dB4.conf").write_text("[global]\nstatus = KV0S-B4-status\n")
+    _fragment_dir(other, "KV0S-B4")
+    assert rc.phantom_conf_dirs(other) == {}
