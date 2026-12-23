@@ -2,7 +2,7 @@
 
 > **Audience:** operator
 > **Status:** current
-> **Verified against:** sigmond v3.99 (blessed 2026-12-19): the rig's bare-metal install test follows this page word for word on a fresh Debian 13 machine for every release.
+> **Verified against:** sigmond v3.100 (blessed 2026-12-23): the rig's bare-metal install test follows this page word for word on a fresh Debian 13 machine for every release.
 > **Canonical for:** installing sigmond on a machine you already run (no Proxmox)
 > **The other way:** to turn a dedicated mini-PC into a station from the Proxmox USB image (Proxmox
 > host plus a decoder VM), follow the appliance guide,
@@ -65,7 +65,7 @@ not the newest main of each component.
 `--non-interactive` accepts radiod's defaults; fine-tune clients afterwards with
 `smd config edit`.  The `dasi2` profile gives a local radiod and the core clients: hf-timestd,
 wspr-recorder, psk-recorder, mag-recorder, gmag-webui, meteor-scatter, hamsci-physics,
-hfdl-recorder, codar-sounder and station-web.  `--with-optional` adds hf-tec and superdarn-sounder.
+hfdl-recorder, chirp-recorder and station-web.  `--with-optional` adds hf-tec and superdarn-sounder.
 The `client` profile decodes from radiods on other machines (section 7).
 
 What bring-up does to your machine:
