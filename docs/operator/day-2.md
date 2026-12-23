@@ -918,6 +918,20 @@ passwd
 Full detail, including the Proxmox GUI login:
 [INSTALL.md §10](https://github.com/HamSCI/sigmond-proxmox/blob/main/INSTALL.md#10-logins--and-change-the-password).
 
+**Log in with a key, not a password.**  Log in as `root` at the station's own
+screen; the station menu appears.  Choose *Let someone log in with a key*, then
+*Keys from a GitHub user name* and type the GitHub name of the person who will
+log in.  The station fetches that person's public keys, shows them, and asks
+before it adds them.  From then on that person logs in to the `[VM]` from their
+own computer with `ssh -p 2222 sigmond@<host address>` (or `hamsci@`), and no
+password.  A USB stick holding a `.pub` file works the same way.  Over ssh, on
+the `[host]`, the command reads `sigmond-add-key github <name>`.
+
+The same menu lists the keys that can log in and removes one; removing a key
+ends that person's access.  A key added this way opens the `[VM]` only, never
+the `[host]`.  `ssh-copy-id` to the VM still works for now, but it needs a
+password login, which the station will turn off.
+
 If you typed a wrong answer to the setup wizard — reporter ID, grid square,
 PSWS ids — you do not reinstall: run `sigmond-setup --reconfigure` from the
 `[host]`. It asks for your reporter ID and PSWS ids afresh, so have them at

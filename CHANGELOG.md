@@ -21,6 +21,24 @@ what has run on real hardware.  A release that no station has yet installed says
   madpsy's URL until madpsy merges it.  Live on AI6VN-1 since 2026-12-24 03:01:58Z, peak RSS
   per jt9: 120 s 73 → 32 MB, 300 s 105 → 64 MB, 900 s 175 → 134 MB, 1800 s 337 → 296 MB, with
   no jt9 errors and spots at the usual rate.  The next align rebuilds each station's decoders.
+- **A key login to the station, granted at its console: `sigmond-add-key`.**  Operators added
+  their ssh keys with `ssh-copy-id`, which logs in by password, so password ssh could not go
+  off.  The console menu now offers *Let someone log in with a key*: keys from a GitHub user
+  name, or from `.pub` files on a USB stick, reach the decoder VM's `sigmond` and `hamsci`
+  accounts, never the host's root.  The same command runs on the host over ssh
+  (`sigmond-add-key github <name>`, `usb`, `file <path>`, `paste`, `--list`, `--remove <n>`).
+  - The host checks each key before it writes: no options such as `command=`, a known type,
+    and RSA of at least 3072 bits.  It shows each key's fingerprint and asks first.
+  - Keys land in root-owned files, `/etc/ssh/operator_keys.d/<user>` in the VM, written through
+    the guest agent; nobody logged in to the VM can add one.  Each line records where the key
+    came from and when, and `/var/log/sigmond/add-key.log` on the host records each add and
+    removal.
+  - The wizard's `10-sigmond-operator.conf` lists the new path; on an older VM the command adds
+    it, checks with `sshd -t`, and puts the file back if sshd refuses.
+  - pm-align carries the command to stations set up before v3.101.
+- **The wizard's summary and the operator docs name the station's own password.**  The
+  appliance image no longer ships a shared root password (sigmond-proxmox, same release).
+
 - **Client channel fragments now go to the radiod that reads them, and align retires the
   phantom radiod they made.**  coordination.toml names a radiod by its status name, such as
   `AC0G-ND-status.local`.  `smd apply` used that name as the radiod's unit name, so it wrote
