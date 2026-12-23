@@ -47,6 +47,39 @@ Unit tests cover the fragment target, the discovery rule and align's retirement,
 systemctl.  One test drives `smd align --apply --no-restart` through its own code.  No station
 has installed it yet.
 
+## sigmond v3.100.1
+
+### What moves, and why
+
+- **Station VTEC loses its bias** (hamsci-physics ec6dbf55 → 0a7826b).  Against Madrigal's
+  world-wide GNSS TEC map, the VTEC from AC0G-B4 and AC0G-ND read 2.5 to 16 TECU high,
+  and the error repeated each sidereal day.  Six faults caused it.  No station had the
+  satellites' code biases, because the download needed an Earthdata login that none held.
+  One sign in the bias chain ran backwards.  The receiver's own bias came from one epoch
+  and could only push VTEC up.  The outlier cut removed only low values, the cycle-slip
+  test missed single slips, and the phase leveling averaged over 100 s, not the whole arc.
+  The service now fetches the satellite biases from the fleet mirror on wd30, estimates the
+  receiver bias over a day so that simultaneous satellites agree, and saves it in
+  `/var/lib/timestd/data/dcb/rx_dcb.json`.  Until that first estimate settles, about a day
+  after the update, each row carries `dcb_corrected = false`.  `processing_version` moves to 2.0.0.
+- **The IONEX download keeps only real maps** (hf-timestd d426d762 → 0ea3638a).  When the
+  Earthdata login failed, CDDIS answered with its login page and HTTP 200, and the download
+  saved that page under the map's name; later runs took it as already fetched.  Now the
+  download keeps only gzip data, fetches a saved page again, and keeps the login across
+  CDDIS's redirect to the Earthdata server.
+- **Both read the fleet mirror first.**  wd30 fetches the IGS maps and the CAS bias files
+  with one Earthdata login and serves them at https://wd30.wsprdaemon.org/gnss-products/.
+  Stations need no login and no setting.  `IONEX_MIRROR_URL`, `GNSS_BIAS_MIRROR_URL` or
+  `[gnss_vtec] bias_mirror_url` can still point elsewhere; set empty, they restore CDDIS alone.
+
+### How it was proven
+
+- hamsci-physics suite 610 passed; hf-timestd IONEX and Earthdata tests 36 passed;
+  wsprdaemon-server suite 1838 passed.
+- The wd30 mirror's first run (2026-12-23 12:35Z) fetched 13 maps and 10 bias files, all gzip.
+  The bias file carries C1C-C2W for 32 GPS satellites and C2W-C2L for the 28 with L2C.
+- Canary on SIGMA (B4 held by the archive-seam bench): in progress.
+
 ## sigmond v3.100 — blessed 2026-12-23
 
 ### What moves, and why
