@@ -429,7 +429,7 @@ else
     fi
 fi
 
-# ─── fuse3 (libfuse3 for ring_fs) ─────────────────────────────────────────────
+# ─── libfuse3 (for ring_fs) ───────────────────────────────────────────────────
 # wspr-recorder and meteor-scatter can serve their decode WAVs straight out of
 # their ring buffers through a small read-only FUSE file system ("ring_fs",
 # opt-in per unit: WSPR_RING_FS=1 / METEOR_SCATTER_RING_FS=1), instead of
@@ -438,20 +438,40 @@ fi
 # SSD spool it saves ~2 GB/day/channel of writes.  The Python binding
 # (mfusepy) is pure ctypes and comes with each client's venv; the library
 # libfuse3 comes from here.  Each client's systemd/60-ring-fs.conf.example is
-# the drop-in that turns it on (root mounts in ExecStartPre, the service keeps
-# NoNewPrivileges=yes and no CAP_SYS_ADMIN).
+# the drop-in that turns it on.
+#
+# Only the library: the drop-in's root ExecStartPre does the mount() itself and
+# the service serves the inherited /dev/fuse fd, so nothing runs fusermount3.
+# The fuse3 package would add that setuid-root binary to every station,
+# including the ones that never turn ring_fs on.  pacman has no separate
+# library package, so there it is fuse3.
 #
 # Absence degrades to a warning: without libfuse3 the clients log it and write
 # real WAVs as before.
-if [ -e /usr/bin/fusermount3 ] || ldconfig -p 2>/dev/null | grep 'libfuse3\.so' >/dev/null; then
-    ok "fuse3: present"
+# ldconfig is in /sbin, off an ordinary user's PATH (install.sh may run unprivileged).
+if { ldconfig -p 2>/dev/null || /sbin/ldconfig -p 2>/dev/null; } | grep -q 'libfuse3\.so\.'; then
+    ok "libfuse3: present"
 else
-    info "Installing fuse3 (libfuse3 for ring_fs)…"
-    if _pkg_install fuse3; then
-        ok "fuse3: installed"
+    _fuse_pkg=""
+    case "$_PKG_MGR" in
+        apt)     # libfuse3-4 on Debian 13 / Ubuntu 24.10+, libfuse3-3 before
+                 for _p in libfuse3-4 libfuse3-3; do
+                     if apt-cache show "$_p" >/dev/null 2>&1; then _fuse_pkg="$_p"; break; fi
+                 done ;;
+        dnf|yum) _fuse_pkg="fuse3-libs" ;;
+        pacman)  _fuse_pkg="fuse3" ;;
+    esac
+    if [ -z "$_fuse_pkg" ]; then
+        warn "no libfuse3 package found for $_PKG_MGR — ring_fs unavailable; wspr-recorder and meteor-scatter write real WAVs instead"
     else
-        warn "fuse3 could not be installed via $_PKG_MGR — ring_fs unavailable; wspr-recorder and meteor-scatter write real WAVs instead"
+        info "Installing $_fuse_pkg (libfuse3 for ring_fs)…"
+        if _pkg_install "$_fuse_pkg"; then
+            ok "libfuse3: installed ($_fuse_pkg)"
+        else
+            warn "$_fuse_pkg could not be installed via $_PKG_MGR — ring_fs unavailable; wspr-recorder and meteor-scatter write real WAVs instead"
+        fi
     fi
+    unset _fuse_pkg _p
 fi
 
 # ─── health-check prerequisites (sqlite3, lsof, bc) ──────────────────────────
