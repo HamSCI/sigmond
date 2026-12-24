@@ -7236,6 +7236,8 @@ _PRELOAD_MODULES = {
               'sigmond.heartbeat', 'sigmond.doctor', 'sigmond.lifecycle',
               # heartbeat's integrity reader imports these late
               'sigmond.integrity_events', 'sigmond.integrity_machine',
+              # heartbeat's tick reads the hourly cache late
+              'sigmond.status_slow',
               # the native-rebuild failure markers (_align_native_decoders)
               'sigmond.safe_write',
               # the operator-catalog prune (_align_catalog_prune)
@@ -8841,6 +8843,10 @@ def _align_plan_restarts(move_steps, bringup_steps, staleness, *, say=print):
 _ALIGN_FAST_CHECK_WAIT_S = 120
 _ALIGN_HEARTBEAT_UNIT = 'sigmond-heartbeat.service'
 _ALIGN_HEARTBEAT_TIMER = 'sigmond-heartbeat.timer'
+# The hourly half of the heartbeat: the tick reads the blocks it caches, so
+# it is enabled wherever the heartbeat timer is, and run before the first tick.
+_ALIGN_SLOW_UNIT = 'sigmond-status-slow.service'
+_ALIGN_SLOW_TIMER = 'sigmond-status-slow.timer'
 
 
 def _align_unit_state(unit, *, run):
@@ -8873,7 +8879,8 @@ def _align_fast_checks(restarted_units, *, run=subprocess.run, sleep=time.sleep,
     hf-timestd runs, authority.json must be readable and no older than
     heartbeat's own AUTHORITY_FRESHNESS_SEC (`heartbeat._read_authority`,
     which measures its age by mtime).  Last, `systemctl start
-    sigmond-heartbeat.service` must return 0; the unit is a oneshot, so
+    sigmond-heartbeat.service` must return 0, after `sigmond-status-slow.timer`
+    is enabled and `sigmond-status-slow.service` has run once; the unit is a oneshot, so
     `start` returns once the emit has finished.  When
     `sigmond-heartbeat.timer` is not enabled, heartbeat is off here:
     ``heartbeat_sent`` is None and nothing is started.
@@ -8937,6 +8944,20 @@ def _align_fast_checks(restarted_units, *, run=subprocess.run, sleep=time.sleep,
     if (r.stdout or '').strip() != 'enabled':
         heartbeat_sent = None
     else:
+        # Couple the hourly timer to the heartbeat timer, then run its job
+        # once so the first tick has a cache instead of "no hourly check yet".
+        r = _align_run(['systemctl', 'enable', '--now', _ALIGN_SLOW_TIMER], run=run,
+                       timeout=60, action=f'systemctl enable --now {_ALIGN_SLOW_TIMER}')
+        if r.returncode != 0:
+            lines = (r.stderr or '').strip().splitlines()
+            notes.append(f'heartbeat: systemctl enable {_ALIGN_SLOW_TIMER}: '
+                         f'{lines[-1] if lines else f"exit {r.returncode}"}')
+        r = _align_run(['systemctl', 'start', _ALIGN_SLOW_UNIT], run=run, timeout=600,
+                       action=f'systemctl start {_ALIGN_SLOW_UNIT}')
+        if r.returncode != 0:
+            lines = (r.stderr or '').strip().splitlines()
+            notes.append(f'heartbeat: systemctl start {_ALIGN_SLOW_UNIT}: '
+                         f'{lines[-1] if lines else f"exit {r.returncode}"}')
         r = _align_run(['systemctl', 'start', _ALIGN_HEARTBEAT_UNIT], run=run, timeout=120,
                        action=f'systemctl start {_ALIGN_HEARTBEAT_UNIT}')
         heartbeat_sent = r.returncode == 0
@@ -12434,10 +12455,11 @@ def cmd_admin_heartbeat_emit(args) -> int:
         return 1
 
     import json
+    import time
     from datetime import datetime, timezone
     from sigmond.heartbeat import assemble, default_readers, read_uptime, write_tick
     from sigmond.heartbeat_schema import validate
-    from sigmond.uploader_manifest import reporter_call
+    from sigmond import status_slow
 
     coord = load_coordination()
     hb = coord.heartbeat
@@ -12453,9 +12475,11 @@ def cmd_admin_heartbeat_emit(args) -> int:
 
     # Callsign/grid reuse the SAME identity lookups smd already uses for
     # reporter identity elsewhere (sigmond.uploader_manifest, the
-    # hs-uploader manifest renderer) rather than re-deriving it here.
+    # hs-uploader manifest renderer) rather than re-deriving it here.  The
+    # tick reads the hourly job's answer: reporter_call lists instances
+    # through systemctl, and the tick spawns nothing.
     try:
-        callsign = reporter_call(coord)
+        callsign = status_slow.cached_reporter(time.time(), coord)
     except Exception:
         callsign = coord.host.call or None
 
@@ -12466,13 +12490,9 @@ def cmd_admin_heartbeat_emit(args) -> int:
         'interval_sec': hb.interval_sec,
     }
 
-    readers = default_readers(
-        doctor_reader=lambda: collect_findings(strict=False),
-        # sigmond#53: the uploads block must say "disabled by policy",
-        # not INCONCLUSIVE, on a station that has switched uploads off.
-        uploads_policy={'enabled': coord.uploads.enabled,
-                        'mode': coord.uploads.mode,
-                        'reason': coord.uploads.reason})
+    # The tick spawns nothing and runs no doctor: slow=True reads the hourly
+    # job's cached blocks (`smd admin heartbeat slow`, sigmond-status-slow.timer).
+    readers = default_readers(slow=True)
     envelope = assemble(datetime.now(timezone.utc), config, readers,
                         uptime_s=read_uptime())
 
@@ -12499,6 +12519,61 @@ def cmd_admin_heartbeat_emit(args) -> int:
     rollup = envelope['rollup']
     _ok(f'wrote {path}')
     _info(f"rollup: {rollup['verdict']} — {rollup['reason']}")
+    _queue_status_row(envelope, coord)
+    return 0
+
+
+def _queue_status_row(envelope, coord) -> None:
+    """Queue this tick's sigmondb.station_status row.  Never fails the
+    emit: a False return or an exception says one line and goes on."""
+    import time
+    reason = None
+    try:
+        from sigmond import status_row
+        from sigmond.receivers import load_receivers
+        row = status_row.tick_row(envelope, coord=coord,
+                                  receivers=load_receivers(), now=time.time())
+        if not status_row.insert(row):
+            reason = 'no sigmondb sink took the row'
+    except Exception as exc:  # noqa: BLE001
+        reason = f'{type(exc).__name__}: {exc}'
+    if reason:
+        import logging
+        logging.getLogger('sigmond.status_row').warning(
+            'status row not queued: %s', reason)
+
+
+def cmd_admin_heartbeat_slow(args) -> int:
+    """`smd admin heartbeat slow` — the hourly job: run the doctor and the
+    other heavy readers once and cache their blocks in /run/sigmond for the
+    five-minute `emit` tick (sigmond-status-slow.timer)."""
+    if not _HAS_SIGMOND_LIB:
+        _err('admin heartbeat slow: sigmond library not importable')
+        return 1
+
+    import time
+    from sigmond import status_slow
+
+    coord = load_coordination()
+    if not coord.heartbeat.enabled:
+        print('heartbeat: not enabled ([heartbeat] in coordination.toml)')
+        return 2
+    try:
+        doc = status_slow.run(
+            time.time(),
+            doctor_reader=lambda: collect_findings(strict=False),
+            # sigmond#53: the uploads block must say "disabled by policy",
+            # not INCONCLUSIVE, on a station that has switched uploads off.
+            uploads_policy={'enabled': coord.uploads.enabled,
+                            'mode': coord.uploads.mode,
+                            'reason': coord.uploads.reason},
+            coord=coord)
+    except OSError as exc:
+        _err(f'admin heartbeat slow: could not write {status_slow.SLOW_PATH}: {exc}')
+        return 1
+    _ok(f'wrote {status_slow.SLOW_PATH}')
+    for name, block in doc['blocks'].items():
+        _info(f"{name}: {block['verdict']} — {block['reason']}")
     return 0
 
 
@@ -37392,6 +37467,10 @@ def _build_parser() -> argparse.ArgumentParser:
              '[heartbeat] is absent/disabled or station is unset')
     p_hb_emit.add_argument('--dry-run', dest='dry_run', action='store_true',
         help='print the assembled envelope as JSON on stdout only (no write)')
+    heartbeat_sub.add_parser(
+        'slow',
+        help='the hourly job: run the doctor and other heavy readers and '
+             'cache their blocks for the five-minute emit tick')
     p_hb_show = heartbeat_sub.add_parser(
         'show',
         help='pretty-print the newest spooled heartbeat tick')
@@ -38774,6 +38853,8 @@ def main() -> int:
             return 0
         if hb_cmd == 'emit':
             return cmd_admin_heartbeat_emit(args)
+        if hb_cmd == 'slow':
+            return cmd_admin_heartbeat_slow(args)
         if hb_cmd == 'show':
             return cmd_admin_heartbeat_show(args)
         p_heartbeat.print_help()

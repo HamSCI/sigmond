@@ -1,0 +1,29 @@
+# /etc/systemd/system/sigmond-status-slow.service
+[Unit]
+Description=Station heartbeat, hourly part — run the doctor and cache the heavy blocks
+Documentation=https://github.com/HamSCI/sigmond
+# `smd admin heartbeat slow` is self-gating on [heartbeat].enabled in
+# coordination.toml (exit 2, no write).  The five-minute tick
+# (sigmond-heartbeat.service) reads what this job writes.
+
+[Service]
+Type=oneshot
+User=root
+Group=root
+# The doctor starts every client's Python, and numpy there opens a math
+# thread per core on import: 38 s of CPU per run on B4's 14 cores, 34 s with
+# one thread.  The children inherit these.
+Environment=OPENBLAS_NUM_THREADS=1
+Environment=OMP_NUM_THREADS=1
+Environment=MKL_NUM_THREADS=1
+# Runs once an hour, so it waits behind everything else.  The recorders come
+# first: on AC0G-B4 equal shares cost the HFDL recorder packets (2026-12-15).
+Nice=10
+CPUWeight=idle
+IOSchedulingClass=idle
+MemoryMax=1536M
+ExecStart=/usr/local/bin/smd admin heartbeat slow
+
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=sigmond-status-slow

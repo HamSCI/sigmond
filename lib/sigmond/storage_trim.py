@@ -139,6 +139,7 @@ _DEFAULT_RETENTION_MINUTES: Dict[Tuple[str, str], int] = {
     ("sigmondb", "hfdl_frame"):   3 * 24 * 60,
     ("sigmondb", "hfdl_heard"):   3 * 24 * 60,
     ("sigmondb", "hfdl_listen"):  3 * 24 * 60,
+    ("sigmondb", "station_status"):  24 * 60,
 }
 
 _ENV_OVERRIDES: Dict[Tuple[str, str], str] = {

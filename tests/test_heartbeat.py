@@ -1678,21 +1678,14 @@ def test_the_storage_key_where_the_ledger_timer_runs():
     assert fields["storage"]["worst_stage"] == "OK"
 
 
-def test_the_timer_check_asks_systemctl_and_fails_to_absent():
-    from types import SimpleNamespace
+def test_the_timer_check_reads_the_wants_link_and_fails_to_absent(tmp_path):
     from sigmond.heartbeat import _storage_timer_enabled
-    seen = []
-
-    def run(argv, **kw):
-        seen.append(argv)
-        return SimpleNamespace(returncode=0)
-    assert _storage_timer_enabled(run=run) is True
-    assert seen == [["systemctl", "is-enabled", "--quiet", "sigmond-storage.timer"]]
-    assert _storage_timer_enabled(run=lambda a, **k: SimpleNamespace(returncode=1)) is False
-
-    def boom(argv, **kw):
-        raise OSError("no systemctl")
-    assert _storage_timer_enabled(run=boom) is False
+    assert _storage_timer_enabled(unit_dirs=(str(tmp_path),)) is False
+    wants = tmp_path / "timers.target.wants"
+    wants.mkdir()
+    (wants / "sigmond-storage.timer").symlink_to("/nonexistent/unit")
+    assert _storage_timer_enabled(unit_dirs=(str(tmp_path),)) is True
+    assert _storage_timer_enabled(unit_dirs=("/nonexistent",)) is False
 
 
 def test_read_authority_carries_the_standard_timing_fields_to_the_label(tmp_path):

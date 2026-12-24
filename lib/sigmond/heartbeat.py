@@ -38,6 +38,7 @@ import json
 import logging
 import math
 import os
+import re
 import subprocess
 import sys
 import time
@@ -269,11 +270,21 @@ def _rank(verdict) -> int:
     return PRECEDENCE.get(verdict, PRECEDENCE["INDETERMINATE"])
 
 
+class PrebuiltBlock(dict):
+    """A finished block, returned by a reader in place of raw data.  The
+    mapper does not run on it.  The cached hourly blocks use this: the
+    slow job already mapped them."""
+
+
 def _assemble_block(name: str, readers) -> dict:
     try:
         reader = _reader(readers, name)
         raw = reader()
-        return _MAPPERS[name](raw)
+        if isinstance(raw, PrebuiltBlock):
+            return dict(raw)
+        # age_s: null on a block this tick computed.  A cached block
+        # carries the seconds since its hourly job wrote it.
+        return dict(_MAPPERS[name](raw), age_s=None)
     except NotApplicable:
         raise
     except ReaderUnavailable as exc:
@@ -1455,7 +1466,8 @@ def _no_data_rows() -> dict:
 
 def default_readers(paths: Optional[HeartbeatPaths] = None,
                     doctor_reader: Optional[Callable[[], Any]] = None,
-                    uploads_policy: Optional[dict] = None) -> dict:
+                    uploads_policy: Optional[dict] = None,
+                    slow: bool = False) -> dict:
     """The seven production readers.
 
     ``doctor_reader`` is INJECTED, not built here: ``collect_findings()``
@@ -1470,6 +1482,11 @@ def default_readers(paths: Optional[HeartbeatPaths] = None,
     ``uploads_policy`` (sigmond#53) is the site's ``[uploads]`` policy as a
     dict (``{"enabled": bool, "reason": str}``), merged into the uploads
     reader's raw result so the mapper can render "disabled by policy".
+
+    ``slow=True`` is the five-minute tick: the versions, manifest, uploads
+    and doctor readers return the hourly job's cached blocks
+    (``status_slow``), and no reader spawns a subprocess.  The hourly job
+    itself calls with ``slow=False``.
     """
     paths = paths or HeartbeatPaths()
 
@@ -1482,7 +1499,7 @@ def default_readers(paths: Optional[HeartbeatPaths] = None,
             raw["policy"] = dict(uploads_policy)
         return raw
 
-    return {
+    readers = {
         "versions": lambda: _read_versions(paths),
         "manifest": lambda: _read_manifest(paths),
         "timing": lambda: _with_levels(_read_authority(paths.authority_json),
@@ -1491,8 +1508,21 @@ def default_readers(paths: Optional[HeartbeatPaths] = None,
         "integrity": lambda: _read_integrity_here(paths),
         "uploads": _uploads,
         "doctor": doctor_reader or _doctor_not_wired,
-        "resources": _read_resources,
+        "resources": lambda: _read_resources(spawn=not slow),
     }
+    if slow:
+        from . import status_slow
+        cache: dict = {}
+
+        def _cached(name):
+            def read():
+                if not cache:
+                    cache.update(status_slow.cached_blocks(time.time()))
+                return PrebuiltBlock(cache[name])
+            return read
+        for name in status_slow.SLOW_BLOCKS:
+            readers[name] = _cached(name)
+    return readers
 
 
 def _doctor_not_wired():
@@ -1677,35 +1707,112 @@ def _read_authority(path: str = AUTHORITY_PATH,
     }
 
 
+# The newest parse of the integrity day files, reused within a tick.  The
+# three readers that want the rows each ask with their own clock, a few
+# milliseconds apart, so the entry covers a margin around the window and each
+# caller filters it down to its own.
+_INTEGRITY_MARGIN_SEC = 120
+_integrity_cache: dict = {}
+
+# A row that opens `{"kind": ..., "utc": "<stamp>"` with no brace or bracket
+# before the stamp: the stamp is then the row's own, not a nested one.
+_INTEGRITY_UTC_RE = re.compile(
+    r'\{[^{}\[\]]*?"utc": ?"(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ)"')
+
+
+_STAMP_FIELDS = ((0, 4), (5, 7), (8, 10), (11, 13), (14, 16), (17, 19))
+
+
+def _utc_epoch_s(text) -> float:
+    """Epoch seconds of a GAP_ROW_UTC_FORMAT_S stamp.  Raises TypeError or
+    ValueError for anything strptime rejects.  The usual fixed-width stamp
+    skips strptime, which costs ~30 us a call."""
+    if (isinstance(text, str) and len(text) == 20 and text.isascii()
+            and text[4] == "-" and text[7] == "-" and text[10] == "T"
+            and text[13] == ":" and text[16] == ":" and text[19] == "Z"
+            and all(text[a:b].isdigit() for a, b in _STAMP_FIELDS)):
+        try:
+            return datetime(int(text[0:4]), int(text[5:7]), int(text[8:10]),
+                            int(text[11:13]), int(text[14:16]), int(text[17:19]),
+                            tzinfo=timezone.utc).timestamp()
+        except ValueError:
+            pass            # strptime decides below, and raises the same way
+    return datetime.strptime(text, GAP_ROW_UTC_FORMAT_S
+                             ).replace(tzinfo=timezone.utc).timestamp()
+
+
+def _stamp_s(t: float) -> str:
+    return datetime.fromtimestamp(t, tz=timezone.utc).strftime(GAP_ROW_UTC_FORMAT_S)
+
+
+def _parse_integrity_file(path: Path, lo: float, hi: float) -> list:
+    """Rows of one day file with lo < t <= hi.  A line whose own stamp lies
+    outside that range is dropped before json.loads: the stamp format is
+    fixed-width, so stamps compare as text."""
+    try:
+        text = path.read_text()
+    except FileNotFoundError:
+        return []
+    first = _stamp_s(math.floor(lo) + 1)      # t is whole seconds: t > lo
+    last = _stamp_s(math.floor(hi))           # and t <= hi
+    match = _INTEGRITY_UTC_RE.match
+    rows = []
+    for line in text.splitlines():
+        m = match(line)
+        if m is not None and not first <= m.group(1) <= last:
+            continue
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(row, dict):
+            continue
+        try:
+            t = _utc_epoch_s(row.get("utc", ""))
+        except (TypeError, ValueError):
+            continue
+        if lo < t <= hi:
+            row["_t"] = t
+            rows.append(row)
+    return rows
+
+
 def _integrity_rows(directory: str, now: float) -> list:
     """Rows from the last INTEGRITY_WINDOW_SEC, from today's and yesterday's
-    files, oldest first."""
+    files, oldest first.
+
+    Each file is parsed once per tick (see _integrity_cache), only lines
+    stamped near the window are decoded, and yesterday's file stays unread
+    once the window starts after midnight."""
     from datetime import timedelta
     day = datetime.fromtimestamp(now, tz=timezone.utc)
-    names = [(day - timedelta(days=1)).strftime("%Y%m%d"), day.strftime("%Y%m%d")]
+    midnight = day.replace(hour=0, minute=0, second=0, microsecond=0).timestamp()
     start = now - INTEGRITY_WINDOW_SEC
-    rows = []
+    names = []
+    if start - _INTEGRITY_MARGIN_SEC < midnight:
+        names.append((day - timedelta(days=1)).strftime("%Y%m%d"))
+    names.append(day.strftime("%Y%m%d"))
+
+    stats = []
     for name in names:
         try:
-            text = Path(directory, f"{name}.jsonl").read_text()
+            st = os.stat(Path(directory, f"{name}.jsonl"))
+            stats.append((name, st.st_mtime_ns, st.st_size))
         except FileNotFoundError:
-            continue
-        for line in text.splitlines():
-            try:
-                row = json.loads(line)
-            except ValueError:
-                continue
-            if not isinstance(row, dict):
-                continue
-            try:
-                t = datetime.strptime(row.get("utc", ""), GAP_ROW_UTC_FORMAT_S
-                                      ).replace(tzinfo=timezone.utc).timestamp()
-            except (TypeError, ValueError):
-                continue
-            if start < t <= now + 60:
-                row["_t"] = t
-                rows.append(row)
-    return rows
+            stats.append((name, None, None))
+    key = (directory, tuple(stats))
+    hit = _integrity_cache.get("entry")
+    if (hit is not None and hit["key"] == key
+            and hit["lo"] <= start and now + 60 <= hit["hi"]):
+        rows = hit["rows"]
+    else:
+        lo = start - _INTEGRITY_MARGIN_SEC
+        hi = now + 60 + _INTEGRITY_MARGIN_SEC
+        rows = []
+        for name in names:
+            rows += _parse_integrity_file(Path(directory, f"{name}.jsonl"), lo, hi)
+        _integrity_cache["entry"] = {"key": key, "lo": lo, "hi": hi, "rows": rows}
+    return [dict(r) for r in rows if start < r["_t"] <= now + 60]
 
 
 def _read_integrity(directory: str = INTEGRITY_DIR,
@@ -1857,8 +1964,16 @@ def _read_backlog(paths: HeartbeatPaths, timeout: int = BACKLOG_TIMEOUT_SEC) -> 
         raise ReaderUnavailable(f"hs_uploader.backlog output unparseable: {exc}")
 
 
-def _read_resources() -> dict:
+def _no_output(*_args) -> str:
+    return ""
+
+
+def _read_resources(spawn: bool = True) -> dict:
     """Fields dict from the local_resources probe.
+
+    ``spawn=False`` (the five-minute tick) keeps the probe from running
+    ethtool and dmesg.  Their output fills ``nics`` and ``usb``, which
+    ``_map_resources`` does not read.
 
     NOTE the probe persists a /proc snapshot for the next run's delta
     math; that is its normal contract (rates need two samples) and the
@@ -1867,7 +1982,8 @@ def _read_resources() -> dict:
     from .discovery import local_resources
     from .environment import load_environment
 
-    observations = local_resources.probe(load_environment())
+    extra = {} if spawn else {"run_ethtool": _no_output, "read_dmesg": _no_output}
+    observations = local_resources.probe(load_environment(), **extra)
     if not observations:
         raise ReaderUnavailable("local_resources probe returned nothing")
     fields = dict(observations[0].fields)
@@ -1884,15 +2000,20 @@ def _read_service_events(path=None, now=None) -> Optional[dict]:
 STORAGE_TIMER = "sigmond-storage.timer"
 
 
-def _storage_timer_enabled(run=subprocess.run) -> bool:
-    """sigmond-storage.timer installed and enabled.  Any failure to ask
-    counts as absent."""
-    try:
-        r = run(["systemctl", "is-enabled", "--quiet", STORAGE_TIMER],
-                capture_output=True, timeout=10)
-    except (OSError, subprocess.SubprocessError):
-        return False
-    return r.returncode == 0
+SYSTEMD_UNIT_DIRS = ("/etc/systemd/system", "/run/systemd/system")
+
+
+def _storage_timer_enabled(unit_dirs=SYSTEMD_UNIT_DIRS) -> bool:
+    """sigmond-storage.timer installed and enabled, read from the
+    ``timers.target.wants`` link ``systemctl enable`` leaves, so no
+    subprocess runs.  Any failure to look counts as absent."""
+    for d in unit_dirs:
+        try:
+            if os.path.lexists(os.path.join(d, "timers.target.wants", STORAGE_TIMER)):
+                return True
+        except OSError:
+            continue
+    return False
 
 
 def _add_storage(fields: dict, timer_enabled=None, read=None) -> None:
