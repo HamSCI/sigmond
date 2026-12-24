@@ -89,6 +89,27 @@ what has run on real hardware.  A release that no station has yet installed says
   32-bit complex samples.  `HFDL_IQ_ENCODING=f32` in a station's environment brings F32 back.
   Each band moves to a new SSRC once, at the first restart.
 
+- **hf-timestd's archive stops dropping samples at its 10-minute seams** (hf-timestd
+  0ea3638a → 3266ea52).  The archive laid out each chunk from the timing estimate, and that
+  mapping moved a little from one chunk to the next, so a seam dropped samples or left a hole
+  at a chunk's start.  On AC0G-B4, in the 24 h before the fix, 446 of 864 chunks had dropped
+  samples.  Now seams follow radiod's sample counter, each chunk records `seam_label_offset_ns`,
+  and the archive warns when the label drifts past 50 ms and moves the seam to match.  AC0G-B4
+  runs it since 2026-12-23 15:53Z; that bench decides the bless.
+- **Stations keep the global ionosphere maps, and physics uses them as a TEC anchor**
+  (hamsci-dsp 22639a2 → 40b677d, 0.21.1; hamsci-physics 0a7826b → e993d39; the same
+  hf-timestd move).
+  - hf-timestd fetches today's and tomorrow's CODE forecast maps every 3 h, plus the best map
+    of the last three days, from the wd30 mirror first.  A failed fetch never fails the unit.
+  - hamsci-physics anchors each path's dTEC on calibrated GNSS VTEC where the station has it,
+    and otherwise on the map's VTEC at the path's midpoint (`ANCHORED_GIM`).  So a station
+    without GNSS now gets an absolute anchor.  A new 10-minute product,
+    `L2_iono_tec_check`, sets the delay model's profile TEC beside the map's.
+  - hamsci-dsp fixes the IONEX parser: it honours `EXPONENT`, reads 9999 as missing, and no
+    longer mirrors latitudes north to south.
+  - No timing delay changes.  On wd30, wsprdaemon-server eae4d40 mirrors the CODE maps; it
+    deploys by Rob's process, and until then the stations' CODE requests return 404 and skip.
+
 ### How it was proven
 
 Rob's tuning: its own tests, and the four test systems.  The station heartbeat: its tests, and
