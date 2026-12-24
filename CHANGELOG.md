@@ -64,7 +64,10 @@ what has run on real hardware.  A release that no station has yet installed says
   manifest, uploads, `smd doctor`) into `/run/sigmond/status-slow.json`.  The tick reads that
   file and starts no subprocess.  Each block says how old it is.  Each tick also queues one
   `sigmondb.station_status` row for upload, kept one day.  `smd align` enables both timers; the
-  tick first fires two minutes after boot.
+  tick first fires two minutes after boot.  hs-uploader (ca2da9d → bd752cd) carries those rows
+  in the wsprdaemon tar, never acknowledges rows of a table its build cannot map, and keeps a
+  transiently failed upload queued until it goes through.  Once each station sends these rows,
+  the old heartbeat (`hamsci-hb`) retires one station at a time.
 
 - **wspr-recorder needs about 346 MB less on a 17-band station** (048a1a4 → 53a22d5).
   - Each band's ring now holds its longest decode period plus 120 s, or plus 600 s when that
@@ -78,11 +81,16 @@ what has run on real hardware.  A release that no station has yet installed says
     `WSPR_DECODE_LONG_MIN_PERIOD`, `WSPR_JT9_MAX_CONCURRENT`).  A 512 MB Pi Zero ran 18 h
     without running out of memory on it.
 - **chirp-recorder's `agree` check stops failing a dechirped channel that agrees**
-  (b22d957 → 656b15d).  Each arrival row carries the UTC second its echo arrived in.  A
+  (b22d957 → 5534017).  Each arrival row carries the UTC second its echo arrived in.  A
   dechirped interval opens part way into a second, so one interval's rows carry two seconds,
   and `agree` read each interval as two.  It now groups arrivals by capture interval.  AC0G-B4
   dechirped against AC0G-SIGMA raw, 2026-12-23: pass, with arrivals found again one interval
   later 72 % of the time, a median offset of 0.05 and 0.43 µs, and no slips.
+- **chirp-recorder stops getting killed while radiod falls behind** (same move).  Its watchdog
+  waited for a delivered interval.  On AC0G-SIGMA, 2026-12-22, radiod's FFT ran late for
+  minutes, every interval was discarded, and systemd killed a working process three times.  An
+  interval the source discards now counts as a sign of life, unless it dropped on a full queue,
+  which means a stuck worker.  One warning and a status line report the spell.
 - **hfdl-recorder asks radiod for half-precision IQ** (01d3790 → 3bef552).  F16 halves the
   bytes, and so the packets, that the receive thread handles.  On AC0G-B4 it cut that thread
   from 0.46 to 0.31 cores and cost no decodes against AC1SN on F32.  dumphfdl still reads
