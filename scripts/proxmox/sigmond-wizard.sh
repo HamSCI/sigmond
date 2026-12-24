@@ -6035,6 +6035,58 @@ if __name__ == "__main__":
     sys.exit(main(sys.argv[1:]))
 ADDKEYEOF
 chmod 755 /usr/local/sbin/sigmond-add-key
+# -- the station password: typed back before the panel hides it --------------
+# sigmond-proxmox firstboot writes the same text at install; this copy reaches
+# stations set up before it (pm-align, WIZARD_HEREDOCS_SINCE_V3101), which a
+# remote sigmond-password-reset needs.  tests/test_password_tools.py holds the
+# two copies equal.
+cat > /usr/local/sbin/sigmond-password-recorded <<'SPREOF'
+#!/bin/bash
+# sigmond-password-recorded - stop showing the station password on the panel,
+# once the person at the console proves they wrote it down by typing it back.
+#
+#   sigmond-password-recorded            ask for the password (three tries)
+#   sigmond-password-recorded --vaulted  HamSCI has it in the vault; no typing
+#
+# The password itself does not change.  The same text stands in sigmond's
+# wizard (which pm-align carries) and in sigmond-proxmox firstboot; a sigmond
+# test holds the two equal.  Test knobs: SIGMOND_STATION_PW_FILE, SIGMOND_PW_TTY.
+F="${SIGMOND_STATION_PW_FILE:-/root/sigmond-station-password}"
+TTY="${SIGMOND_PW_TTY:-/dev/tty}"
+ADVICE="Keep it in a password manager, or in a sealed envelope with your site's IT office.
+Never tape it to the station.  Whoever has it controls the station.
+HamSCI holds a recovery copy for funded stations."
+[ "$(id -u)" = 0 ] || { echo "run as root" >&2; exit 2; }
+if [ ! -s "$F" ]; then
+    echo "Nothing to record: the panel shows no station password."
+    exit 0
+fi
+done_() {
+    rm -f "$F"
+    systemctl start --no-block sigmond-issue.service 2>/dev/null || true
+    echo "Recorded.  The console panel no longer shows the station password."
+    echo "$ADVICE"
+    exit 0
+}
+[ "${1:-}" = --vaulted ] && done_
+if ! { exec 3<"$TTY"; } 2>/dev/null; then
+    echo "No terminal to type on.  At the console, run it again; HamSCI, after vaulting, adds --vaulted."
+    exit 2
+fi
+want=$(head -n 1 "$F")
+for try in 1 2 3; do
+    printf 'Type the station password from your written copy: ' >&2
+    stty -echo <&3 2>/dev/null
+    IFS= read -r got <&3 || got=""
+    stty echo <&3 2>/dev/null
+    echo >&2
+    [ "$got" = "$want" ] && done_
+    [ "$try" -lt 3 ] && echo "That does not match.  Check your copy and try again." >&2
+done
+echo "Three tries did not match.  The panel keeps showing the password; copy it again, then rerun this."
+exit 1
+SPREOF
+chmod 755 /usr/local/sbin/sigmond-password-recorded
 
 # ── PROVE the operator login works (don't just claim it) ───────────────────
 # Key login, host→VM, via the same helper path the operator will use.
