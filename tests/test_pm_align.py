@@ -3355,7 +3355,13 @@ def test_desired_files_tolerates_a_wizard_without_add_key():
 def test_the_real_wizard_carries_add_key():
     src = pm_align.Sources(FB_FULL, pm_align.render_wizard(WIZARD, 100), {})
     files = {f.path: f for f in pm_align.desired_files(src, 100)}
-    assert pm_align.WIZARD_HEREDOCS_SINCE_V3101 == {"/usr/local/sbin/sigmond-add-key": 0o755}
+    assert pm_align.WIZARD_HEREDOCS_SINCE_V3101 == {
+        "/usr/local/sbin/sigmond-add-key": 0o755,
+        "/usr/local/sbin/sigmond-password-recorded": 0o755,
+        "/usr/local/sbin/sigmond-password-reset": 0o755,
+    }
+    for path in pm_align.WIZARD_HEREDOCS_SINCE_V3101:
+        assert files[path].mode == 0o755, path
     assert files["/usr/local/sbin/sigmond-add-key"].mode == 0o755
     assert files["/usr/local/sbin/sigmond-add-key"].content.startswith(b"#!/usr/bin/python3\n")
 

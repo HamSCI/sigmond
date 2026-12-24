@@ -6087,6 +6087,152 @@ echo "Three tries did not match.  The panel keeps showing the password; copy it 
 exit 1
 SPREOF
 chmod 755 /usr/local/sbin/sigmond-password-recorded
+# -- sigmond-password-reset: a new station password, shown only at the station --
+# For a forgotten password.  HamSCI runs it over a key login (hamsci-ops
+# station-pw reset feeds --stdin and keeps the vault); the new password then
+# shows on this station's console panel, never to whoever asked.
+cat > /usr/local/sbin/sigmond-password-reset <<'PWRESETEOF'
+#!/usr/bin/python3
+"""sigmond-password-reset - give this station a new password.
+
+  sigmond-password-reset            make a new station password
+  sigmond-password-reset --stdin    take it from standard input (station-pw reset)
+  sigmond-password-reset --sync-vm  copy the host's current password to the VM
+
+Sets this host's root password, copies it to the decoder VM's sigmond, hamsci
+and root accounts, and shows it on the console panel until someone at the
+station types it back (sigmond-password-recorded).  It prints no password.
+Exit: 0 done; 1 nothing changed; 2 usage or a refused password; 6 the host
+changed but the VM did not (run --sync-vm once the VM is up).  Keep this file
+ASCII."""
+import base64
+import json
+import os
+import re
+import secrets
+import shlex
+import subprocess
+import sys
+
+ALPHABET = "abcdefghjkmnpqrstuvwxyz23456789"
+VM_ACCOUNTS = ("sigmond", "hamsci", "root")
+PW_FILE = "/root/sigmond-station-password"
+VM_RUN = 'eval "$(printf %s "$1" | base64 -d)"'
+
+
+def make_password() -> str:
+    s = "".join(secrets.choice(ALPHABET) for _ in range(20))
+    return "-".join(s[i:i + 4] for i in range(0, 20, 4))
+
+
+def check_password(pw: str):
+    """Why `pw` is refused, or None."""
+    if not 14 <= len(pw) <= 128:
+        return "a station password needs 14 to 128 characters"
+    if not all(33 <= ord(c) <= 126 for c in pw):
+        return "a station password takes printable ASCII only, with no spaces"
+    if ":" in pw:
+        return "a station password cannot hold ':'"
+    return None
+
+
+def resolve_vmid(env, run, unit="/etc/systemd/system/sigmond-import.service") -> str:
+    """The wizard's order: SIGMOND_VMID, the import unit, the only VM, 100."""
+    v = (env.get("SIGMOND_VMID") or "").strip()
+    if v.isdigit():
+        return v
+    try:
+        with open(unit) as f:
+            m = re.search(r"^Environment=SIGMOND_VMID=(\d+)", f.read(), re.M)
+        if m:
+            return m.group(1)
+    except OSError:
+        pass
+    try:
+        r = run(["qm", "list"], capture_output=True, text=True, timeout=30)
+        ids = [ln.split()[0] for ln in r.stdout.splitlines()[1:] if ln.split() and ln.split()[0].isdigit()]
+    except (OSError, subprocess.SubprocessError):
+        ids = []
+    return ids[0] if len(ids) == 1 else "100"
+
+
+def copy_to_vm(run, env):
+    """Root's hash into the VM accounts, base64 as an argument.  (ok, why).
+    The request goes through qm guest exec, the wizard's gexec form."""
+    r = run(["getent", "shadow", "root"], capture_output=True, text=True, timeout=10)
+    fields = r.stdout.split(":")
+    if r.returncode != 0 or len(fields) < 2 or not fields[1].startswith("$"):
+        return False, "cannot read root's password hash on this host"
+    hb64 = base64.b64encode(fields[1].encode("ascii")).decode("ascii")
+    cmd = (f"H=$(printf %s {shlex.quote(hb64)} | base64 -d)\n"
+           f"for u in {' '.join(VM_ACCOUNTS)}; do usermod -p \"$H\" \"$u\" || exit 1; done\n")
+    vmid = resolve_vmid(env, run)
+    argv = ["qm", "guest", "exec", vmid, "--timeout", "30", "--", "bash", "-c", VM_RUN, "bash",
+            base64.b64encode(cmd.encode("ascii")).decode("ascii")]
+    r = None
+    try:
+        r = run(argv, capture_output=True, text=True, timeout=60)
+        ans = json.loads(r.stdout)
+    except (OSError, subprocess.SubprocessError, ValueError):
+        ans = None
+    if not isinstance(ans, dict) or "exitcode" not in ans:
+        why = ((r.stderr or "").strip().splitlines() or [""])[-1] if r is not None else ""
+        return False, f"the VM {vmid} guest agent did not answer{': ' + why if why else ''}"
+    if ans["exitcode"] != 0:
+        return False, f"the VM {vmid} refused the change"
+    return True, ""
+
+
+def main(argv, *, stdin=sys.stdin, out=sys.stdout, run=subprocess.run, euid=os.geteuid,
+         env=os.environ, pw_file=PW_FILE) -> int:
+    def say(text):
+        print(text, file=out)
+
+    if len(argv) > 1 or (argv and argv[0] not in ("--stdin", "--sync-vm")):
+        say(__doc__.split("\n\n")[1])
+        return 2
+    if euid() != 0:
+        say("sigmond-password-reset: run as root")
+        return 2
+    mode = argv[0] if argv else ""
+    if mode == "--sync-vm":
+        ok, why = copy_to_vm(run, env)
+        say("The VM accounts now take the host's password." if ok else f"{why}.  Nothing changed in the VM.")
+        return 0 if ok else 6
+    if mode == "--stdin":
+        pw = stdin.readline().rstrip("\r\n")
+        why = check_password(pw)
+        if why:
+            say(f"{why}.  Nothing changed.")
+            return 2
+    else:
+        pw = make_password()
+    r = run(["chpasswd"], input=f"root:{pw}\n", capture_output=True, text=True, timeout=30)
+    if r.returncode != 0:
+        say("chpasswd refused the new password.  Nothing changed.")
+        return 1
+    old = os.umask(0o077)
+    try:
+        with open(pw_file, "w") as f:
+            f.write(pw + "\n")
+        os.chmod(pw_file, 0o600)
+    finally:
+        os.umask(old)
+    ok, why = copy_to_vm(run, env)
+    run(["systemctl", "start", "--no-block", "sigmond-issue.service"], capture_output=True, text=True, timeout=30)
+    say("The station password changed.  It shows on the station's console screen until someone")
+    say("there types it back (sigmond-password-recorded).")
+    if not ok:
+        say(f"The host took it, but {why}; the VM accounts keep the old password.  "
+            "Run sigmond-password-reset --sync-vm once the VM is up.")
+        return 6
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
+PWRESETEOF
+chmod 755 /usr/local/sbin/sigmond-password-reset
 
 # ── PROVE the operator login works (don't just claim it) ───────────────────
 # Key login, host→VM, via the same helper path the operator will use.

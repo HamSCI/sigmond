@@ -377,9 +377,11 @@ def test_every_direct_request_in_the_wizard_is_ascii_and_counted():
     The ninth mention: sigmond-add-key's docstring for vm_call.  That heredoc
     is Python and builds its request as an argv list, the wizard's gexec form
     (base64 command as an argument); tests/test_add_key.py
-    test_every_vm_call_request_is_ascii holds every argument ASCII."""
+    test_every_vm_call_request_is_ascii holds every argument ASCII.  The tenth:
+    sigmond-password-reset's copy_to_vm docstring, the same form;
+    tests/test_password_tools.py test_every_request_is_ascii holds it."""
     direct = direct_requests()
     for s in direct:
         assert s.isascii(), s
     assert len(direct) == 4, "\n---\n".join(direct)
-    assert TEXT.count("qm guest exec") == 9, "a new mention of `qm guest exec`: is it a request?"
+    assert TEXT.count("qm guest exec") == 10, "a new mention of `qm guest exec`: is it a request?"

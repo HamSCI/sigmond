@@ -578,6 +578,8 @@ WIZARD_HEREDOCS_SINCE_V382 = {
 # a password; hamsci-ops docs/security/2026-12-23-hardening-stage1-plan.md).
 WIZARD_HEREDOCS_SINCE_V3101 = {
     "/usr/local/sbin/sigmond-add-key": 0o755,
+    "/usr/local/sbin/sigmond-password-recorded": 0o755,
+    "/usr/local/sbin/sigmond-password-reset": 0o755,
 }
 
 SETUP = "/usr/local/sbin/sigmond-setup"
