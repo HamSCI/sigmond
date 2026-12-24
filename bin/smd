@@ -10699,6 +10699,40 @@ def _align_host_uploads(*, topology=None, catalog=None) -> bool:
     return False
 
 
+def _align_child_tail(r) -> str:
+    # A child that failed says why on stderr, after any progress lines
+    # on stdout; a child that succeeded keeps stdout first.
+    streams = (r.stdout, r.stderr)
+    if r.returncode != 0:
+        streams = (r.stderr, r.stdout)
+    for stream in streams:
+        lines = [ln for ln in (stream or '').strip().splitlines() if ln.strip()]
+        if lines:
+            return lines[-1]
+    return ''
+
+
+def _align_cpu_affinity_step(*, run=subprocess.run):
+    """`admin diag cpu-affinity --apply --services` as a child smd, as one
+    Step that never blocks.  It writes the service CPU drop-ins, applies
+    them to running units without a restart, and keeps a kernel isolation
+    drop-in sigmond already wrote on the same plan (f9062b0c).  Both write
+    only what differs, so a station already on its plan sees no change.
+
+    Bring-up runs it, and so does the --apply that finds nothing to do.  An
+    align that moved sigmond alone took that path, and so skipped the step
+    (v3.100.2 canary, AC0G-SIGMA 2026-12-24: the isolation fix landed and
+    did not run until someone ran the command by hand)."""
+    from sigmond import align_apply
+    r = _align_run([sys.executable, str(_SCRIPT), 'admin', 'diag', 'cpu-affinity',
+                    '--apply', '--services'], run=run, timeout=180,
+                   action='admin diag cpu-affinity --apply --services',
+                   stdin=subprocess.DEVNULL)
+    detail = _align_child_tail(r) if r.returncode == 0 else \
+        f'not applied (exit {r.returncode}): {_align_child_tail(r)}'
+    return align_apply.Step('cpu affinity', 'ran', detail)
+
+
 def _align_bringup(*, run=subprocess.run, say=print, site_timing_refreshed: bool = False,
                    base='/opt/git/sigmond', start_timers: bool = True,
                    timers_out=None, host_uploads=None, held_moves=None) -> list:
@@ -10746,17 +10780,7 @@ def _align_bringup(*, run=subprocess.run, say=print, site_timing_refreshed: bool
     from sigmond import align_apply
     from sigmond import uploader_manifest as um
 
-    def _tail(r) -> str:
-        # A child that failed says why on stderr, after any progress lines
-        # on stdout; a child that succeeded keeps stdout first.
-        streams = (r.stdout, r.stderr)
-        if r.returncode != 0:
-            streams = (r.stderr, r.stdout)
-        for stream in streams:
-            lines = [ln for ln in (stream or '').strip().splitlines() if ln.strip()]
-            if lines:
-                return lines[-1]
-        return ''
+    _tail = _align_child_tail
 
     steps = []
 
@@ -10813,13 +10837,7 @@ def _align_bringup(*, run=subprocess.run, say=print, site_timing_refreshed: bool
     # runs `smd apply` (AC0G-B4, 2026-12-13: timestd-authority-manager and
     # hamsci-physics-vtec on 0-13).  Never blocks: an unpinned unit is a
     # warning in the detail, not a failed bring-up.
-    r = _align_run([sys.executable, str(_SCRIPT), 'admin', 'diag', 'cpu-affinity',
-                    '--apply', '--services'], run=run, timeout=180,
-                   action='admin diag cpu-affinity --apply --services',
-                   stdin=subprocess.DEVNULL)
-    detail = _tail(r) if r.returncode == 0 else \
-        f'not applied (exit {r.returncode}): {_tail(r)}'
-    steps.append(align_apply.Step('cpu affinity', 'ran', detail))
+    steps.append(_align_cpu_affinity_step(run=run))
 
     if host_uploads is None:
         host_uploads = _align_host_uploads()
@@ -11679,6 +11697,10 @@ def _align_make_live(args, rel, move_steps, *, base, catalog, now,
             _align_print_steps(_align_device_steps(start=_start, base=base))
             _align_print_steps(_align_declared_units_steps(
                 base, timers_out=timers_out, held_moves=held_moves))
+            # The CPU step too, as bring-up runs it: a release that moved
+            # sigmond alone lands here, and its CPU or isolation fixes would
+            # otherwise wait for the next release that moves something else.
+            _align_print_steps([_align_cpu_affinity_step()])
             # Still route: this retries a routing run that failed on an
             # earlier align or update (uniform routing, ruling R7).
             routing_step = _align_routing()

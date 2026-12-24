@@ -67,6 +67,7 @@ def _drive(*, dry=False, active=True, enabled=True, unit_file=True,
         # succeed; systemctl answers as fake_run does.
         if argv[0] == "systemctl":
             return fake_run(argv)
+        calls.append(list(argv))
         return subprocess.CompletedProcess(list(argv), 0, "", "")
 
     out = io.StringIO()
@@ -178,6 +179,31 @@ def test_quiet_apply_enables_declared_timer():
     calls, out = _drive(quiet=True)
     assert "nothing to do" in out
     assert ["systemctl", "enable", "x-events.timer"] in calls
+
+
+def _cpu_step_runs(calls):
+    return [c for c in calls if "cpu-affinity" in c]
+
+
+def test_quiet_apply_runs_the_cpu_step():
+    # v3.100.2 canary, AC0G-SIGMA: an align that moved sigmond alone found
+    # nothing else to do and skipped bring-up, so the isolation fix it
+    # carried never ran.  The no-op path runs the CPU step itself.
+    calls, out = _drive(quiet=True)
+    assert "nothing to do" in out
+    assert _cpu_step_runs(calls) == [[smd.sys.executable, str(smd._SCRIPT), "admin", "diag",
+                                      "cpu-affinity", "--apply", "--services"]]
+
+
+def test_full_apply_runs_the_cpu_step_once():
+    calls, out = _drive()
+    assert "nothing to do" not in out
+    assert len(_cpu_step_runs(calls)) == 1
+
+
+def test_dry_run_runs_no_cpu_step():
+    calls, _ = _drive(dry=True)
+    assert _cpu_step_runs(calls) == []
 
 
 def test_dry_run_lists_own_timers():
