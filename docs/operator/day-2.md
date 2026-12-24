@@ -932,6 +932,21 @@ ends that person's access.  A key added this way opens the `[VM]` only, never
 the `[host]`.  `ssh-copy-id` to the VM still works for now, but it needs a
 password login, which the station will turn off.
 
+**Recording the password.**  First boot shows the station's password on the
+console screen.  Write it down, then run `sigmond-password-recorded` on the
+`[host]`: it asks you to type the password back, up to three tries, and the
+screen stops showing it once you get it right.  Keep it in a password manager,
+or in a sealed envelope with your site's IT office, never taped to the station.
+
+**If you forget the password.**  On a funded station, the station's owner or
+site contact asks Rob or Michael.  They run `station-pw reset` from the HamSCI
+side.  The station makes a new password and shows it on its own console screen
+only: it never travels by email, chat or phone, so a caller who only claims to
+own the station learns nothing.  Someone at the station reads it there and
+types it back with `sigmond-password-recorded`.  A community station with no
+HamSCI tunnel recovers at the machine itself; the steps sit in
+[INSTALL.md §10](https://github.com/HamSCI/sigmond-proxmox/blob/main/INSTALL.md#10-logins--and-change-the-password).
+
 If you typed a wrong answer to the setup wizard — reporter ID, grid square,
 PSWS ids — you do not reinstall: run `sigmond-setup --reconfigure` from the
 `[host]`. It asks for your reporter ID and PSWS ids afresh, so have them at

@@ -38,6 +38,15 @@ what has run on real hardware.  A release that no station has yet installed says
   - pm-align carries the command to stations set up before v3.101.
 - **The wizard's summary and the operator docs name the station's own password.**  The
   appliance image no longer ships a shared root password (sigmond-proxmox, same release).
+- **Recording the station password takes typing it back, and HamSCI can reset a forgotten one.**
+  `sigmond-password-recorded` asks for the password up to three times before the console panel
+  stops showing it, so a mistyped note shows up at install.  `--vaulted` skips the check where no
+  keyboard reaches the station.  `sigmond-password-reset` sets a new password on the host and
+  copies it to the VM's `root`, `hamsci` and `sigmond`; the panel shows it until someone types it
+  back.  `station-pw reset` in hamsci-ops drives it over ssh and vaults the result, so the new
+  password appears only on the station's screen and in the vault.  Exit 6 means the host took it
+  and the VM did not; `sigmond-password-reset --sync-vm` finishes the job.  pm-align carries both
+  commands to older stations.
 
 - **Client channel fragments now go to the radiod that reads them, and align retires the
   phantom radiod they made.**  coordination.toml names a radiod by its status name, such as
