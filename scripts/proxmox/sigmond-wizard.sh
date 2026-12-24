@@ -6055,7 +6055,7 @@ F="${SIGMOND_STATION_PW_FILE:-/root/sigmond-station-password}"
 TTY="${SIGMOND_PW_TTY:-/dev/tty}"
 ADVICE="Keep it in a password manager, or in a sealed envelope with your site's IT office.
 Never tape it to the station.  Whoever has it controls the station.
-HamSCI holds a recovery copy for funded stations."
+If HamSCI set up your station, it holds a recovery copy; if not, yours is the only one."
 [ "$(id -u)" = 0 ] || { echo "run as root" >&2; exit 2; }
 if [ ! -s "$F" ]; then
     echo "Nothing to record: the panel shows no station password."
@@ -6074,6 +6074,8 @@ if ! { exec 3<"$TTY"; } 2>/dev/null; then
     exit 2
 fi
 want=$(head -n 1 "$F")
+trap 'stty echo <&3 2>/dev/null' EXIT
+trap 'exit 130' INT TERM
 for try in 1 2 3; do
     printf 'Type the station password from your written copy: ' >&2
     stty -echo <&3 2>/dev/null
@@ -6159,13 +6161,19 @@ def resolve_vmid(env, run, unit="/etc/systemd/system/sigmond-import.service") ->
 def copy_to_vm(run, env):
     """Root's hash into the VM accounts, base64 as an argument.  (ok, why).
     The request goes through qm guest exec, the wizard's gexec form."""
-    r = run(["getent", "shadow", "root"], capture_output=True, text=True, timeout=10)
+    try:
+        r = run(["getent", "shadow", "root"], capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.SubprocessError):
+        return False, "cannot read root's password hash on this host"
     fields = r.stdout.split(":")
     if r.returncode != 0 or len(fields) < 2 or not fields[1].startswith("$"):
         return False, "cannot read root's password hash on this host"
     hb64 = base64.b64encode(fields[1].encode("ascii")).decode("ascii")
     cmd = (f"H=$(printf %s {shlex.quote(hb64)} | base64 -d)\n"
-           f"for u in {' '.join(VM_ACCOUNTS)}; do usermod -p \"$H\" \"$u\" || exit 1; done\n")
+           f"for u in {' '.join(VM_ACCOUNTS)}; do\n"
+           f"  getent passwd \"$u\" >/dev/null || continue\n"
+           f"  usermod -p \"$H\" \"$u\" || exit 1\n"
+           f"done\n")
     vmid = resolve_vmid(env, run)
     argv = ["qm", "guest", "exec", vmid, "--timeout", "30", "--", "bash", "-c", VM_RUN, "bash",
             base64.b64encode(cmd.encode("ascii")).decode("ascii")]
@@ -6211,15 +6219,26 @@ def main(argv, *, stdin=sys.stdin, out=sys.stdout, run=subprocess.run, euid=os.g
     if r.returncode != 0:
         say("chpasswd refused the new password.  Nothing changed.")
         return 1
+    # From here on root has the new password: no failure may report "nothing changed" (exit 1).
     old = os.umask(0o077)
     try:
         with open(pw_file, "w") as f:
             f.write(pw + "\n")
         os.chmod(pw_file, 0o600)
+        shown = ""
+    except OSError as e:
+        shown = f"cannot write {pw_file} ({e.strerror}), so the console cannot show it"
     finally:
         os.umask(old)
     ok, why = copy_to_vm(run, env)
-    run(["systemctl", "start", "--no-block", "sigmond-issue.service"], capture_output=True, text=True, timeout=30)
+    try:
+        run(["systemctl", "start", "--no-block", "sigmond-issue.service"], capture_output=True, text=True, timeout=30)
+    except (OSError, subprocess.SubprocessError):
+        pass
+    if shown:
+        say(f"The host took the new password, but {shown}.")
+        say("Whoever set it holds the only copy; run sigmond-password-reset again once the disk has room.")
+        return 6
     say("The station password changed.  It shows on the station's console screen until someone")
     say("there types it back (sigmond-password-recorded).")
     if not ok:
