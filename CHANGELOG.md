@@ -14,11 +14,11 @@ what has run on real hardware.  A release that no station has yet installed says
 
 ### What moves, and why
 
-- **jt9 takes about 41 MB less per FST4W decode** (ubersdr_wsprd 3bfa5e8 → 706fe92, Rob's
-  fix, offered to madpsy as PR #9; Rob's call, 2026-12-24, to pin it before madpsy merges).
-  `jt9 --fst4w` held a 30-minute sample buffer for every file; it now sizes the buffer to the
-  file's period.  706fe92 is madpsy main 3bfa5e8 plus that one commit, fetched by its sha from
-  madpsy's URL until madpsy merges it.  Live on AI6VN-1 since 2026-12-24 03:01:58Z, peak RSS
+- **jt9 takes about 41 MB less per FST4W decode** (ubersdr_wsprd 3bfa5e8 → 88e8f6a, madpsy
+  main).  Rob's fix: madpsy merged it as PR #9 on 2026-12-24.  `jt9 --fst4w` held a 30-minute
+  sample buffer for every file; it now sizes the buffer to the file's period.  madpsy main
+  also bounds a period under 15 s and changes build.sh, which sigmond's build does not run.
+  Rob's 706fe92, live on AI6VN-1 since 2026-12-24 03:01:58Z, peak RSS
   per jt9: 120 s 73 → 32 MB, 300 s 105 → 64 MB, 900 s 175 → 134 MB, 1800 s 337 → 296 MB, with
   no jt9 errors and spots at the usual rate.  The next align rebuilds each station's decoders.
 - **Client channel fragments now go to the radiod that reads them, and align retires the

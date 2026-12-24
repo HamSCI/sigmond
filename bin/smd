@@ -1504,13 +1504,15 @@ _JT9_DECODE_BUILDER = 'jt9-decode'
 # origin names another repo is repointed here before its fetch
 # (_native_repoint_origin).
 #
-# 706fe92 (v3.101; Rob, 2026-12-24): 3bfa5e8 plus jt9 --fst4w sizing id2 to
-# the file's period instead of NTMAX (about 41 MB less per jt9, decodes
-# identical; live on AI6VN-1 since 2026-12-24), proposed as madpsy PR #9
-# from rrobinett:jt9-id2-npts.  Until madpsy merges it, 706fe92 is on no
-# madpsy branch and is fetched by sha from madpsy's URL, as 668cfd2 was.
+# 88e8f6a (v3.101): madpsy main after he merged Rob's jt9 --fst4w fix as
+# e9f01498 (#9, 2026-12-24): id2 sized to the file's period instead of NTMAX,
+# about 41 MB less per jt9, decodes identical.  It also carries madpsy's
+# 8f4b103d (a -p under 15 no longer reads past the samples; our periods start
+# at 120 s) and 88e8f6a5 (build.sh builds in Ubuntu 24.04 Docker; sigmond
+# runs cmake itself, so that does not reach us).  Rob's own 706fe92 never
+# landed on a madpsy branch: madpsy squashed it.
 _UBERSDR_REPO   = 'https://github.com/madpsy/ubersdr_wsprd.git'
-_UBERSDR_COMMIT = '706fe928faf762b4a6b1a8eb0490d5a352b631df'   # madpsy 3bfa5e8 + jt9 id2 fix (PR #9)
+_UBERSDR_COMMIT = '88e8f6a562f0e0264bb6a759491adb484184aec6'   # madpsy main, with the jt9 id2 fix (#9)
 _UBERSDR_SRC    = Path('/opt/git/sigmond/ubersdr_wsprd')
 
 # Both decoder implementations live here; /usr/local/bin/{wsprd,jt9} are
