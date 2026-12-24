@@ -129,7 +129,23 @@ has installed it yet.
   wsprdaemon-server suite 1838 passed.
 - The wd30 mirror's first run (2026-12-23 12:35Z) fetched 13 maps and 10 bias files, all gzip.
   The bias file carries C1C-C2W for 32 GPS satellites and C2W-C2L for the 28 with L2C.
-- Canary on SIGMA (B4 held by the archive-seam bench): in progress.
+- Canary on SIGMA, 2026-12-23 23:17Z to 12-24 03:33Z (B4 held by the archive-seam bench):
+  only hf-timestd and hamsci-physics moved, and radiod@sigma never restarted.
+  - The new IONEX download fetched a real IGS rapid map (2026-355, gzip, 13 maps) from the
+    wd30 mirror with no netrc.
+  - hamsci-physics-vtec loaded the newest CAS bias file on the mirror (2026-353, 6173 entries)
+    with no netrc.
+  - After 4.0 h of data the service estimated the receiver bias (6.648 m, 22.2 ns) and wrote
+    `rx_dcb.json`.  VTEC then read 4.7 to 5.2 TECU at 21:30 local, with `dcb_corrected = 1`.
+
+### Known on update
+
+- **A station loses its first 4 hours of VTEC.**  Until the receiver bias estimate lands, VTEC
+  carries the whole receiver bias, and on SIGMA it read -32 to -47 TECU.  The writer refuses
+  values below -5 TECU, so it stored one row in those 4 hours.  The saved `rx_dcb.json` keeps
+  later restarts from losing rows again.
+- The VTEC service logs `ERROR: No usable Earthdata credentials` on a station without a netrc,
+  then loads the biases from the mirror anyway.  The line misleads; nothing failed.
 
 ## sigmond v3.100 — blessed 2026-12-23
 
