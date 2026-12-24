@@ -21,32 +21,18 @@ what has run on real hardware.  A release that no station has yet installed says
   Rob's 706fe92, live on AI6VN-1 since 2026-12-24 03:01:58Z, peak RSS
   per jt9: 120 s 73 → 32 MB, 300 s 105 → 64 MB, 900 s 175 → 134 MB, 1800 s 337 → 296 MB, with
   no jt9 errors and spots at the usual rate.  The next align rebuilds each station's decoders.
-- **Client channel fragments now go to the radiod that reads them, and align retires the
-  phantom radiod they made.**  coordination.toml names a radiod by its status name, such as
-  `AC0G-ND-status.local`.  `smd apply` used that name as the radiod's unit name, so it wrote
-  fragments to `/etc/radio/radiod@AC0G-ND-status.local.conf.d/`, a directory no radiod reads.
-  sigmond then counted that directory as a radiod of its own.  On KV0S-B4 a bring-up enabled and
-  started `radiod@KV0S-B4-status.local`, which found no `[global]` section and crash-looped
-  with exit 78.  AC0G-ND and AB4EJ carry the same directory.
-  - `smd apply` now finds the local radiod whose `[global] status` names that radiod, and
-    writes the fragment there.  The match ignores case and a trailing `.local` on either side.
-    A radiod on another host gets no fragment, and one line says so.  When this host runs
-    radiods but none of their status names matches, `smd apply` warns, names their status
-    values, and writes no fragment.
-  - sigmond no longer counts a `radiod@<x>.conf.d` as a radiod unless one of its files holds a
-    `[global]` section.  Phil's split layout (KFS-OMNI) still counts, and so does a file sigmond
-    cannot read.
-  - `smd align --apply` stops and disables `radiod@<x>.service` and its park timer when they run
-    or start at boot, and clears the unit's failed record.  It then renames the directory
-    `radiod@<x>.conf.d.retired-<date>`; it deletes nothing.  A second run finds nothing to do.
-    No real radiod restarts.  Without `--apply`, align names what it would do.
-  - Under `--no-restart`, align leaves a phantom that still runs or starts at boot, names its
-    units, and exits 1.  The next plain `smd align --apply` retires it.
-  - align does not move the fragments out of the retired directory.  The next `smd apply`
-    writes fresh ones to the real radiod's `.conf.d`.
-  - radiod reads `radiod@<x>.conf` alone whenever that file exists, and ignores
-    `radiod@<x>.conf.d/` beside it.  On such a station a fragment still takes no effect, and
-    `smd apply` says so once when it writes one.
+- **Carried from v3.100.2**, for a station that comes from v3.100 or v3.100.1; the v3.100.2
+  section below has the details.
+  - Client channel fragments go to the radiod that reads them.  A `.conf.d` of fragments alone
+    no longer counts as a radiod, and `smd align --apply` retires the phantom radiod such a
+    directory made: it stops and disables the unit, and renames the directory
+    `.retired-<date>`.  v3.100.2 retired the ones on AC0G-SIGMA and AC0G-ND; KPH2 still
+    carries one.
+  - Align's CPU step brings an isolation file sigmond already wrote
+    (`/etc/default/grub.d/sigmond-cpu-isolation.cfg`) up to date with the current CPU plan,
+    and runs update-grub.  It never creates one.  Align runs this step only in bring-up, which
+    it skips when no component besides sigmond moves.
+  - Align's installs make the links that `smd install` makes (27ca3479).
 - **Every station gets the CPU and memory tuning the four test systems proved** (Rob,
   77931d25).  On those systems the full set left zero garbled FFT blocks; single settings did
   not.  Three pieces still lived in hand-made files there:
@@ -130,11 +116,8 @@ what has run on real hardware.  A release that no station has yet installed says
 ### How it was proven
 
 Rob's tuning: its own tests, and the four test systems.  The station heartbeat: its tests, and
-the review before PR #123 merged.  The fragment work:
-
-Unit tests cover the fragment target, the discovery rule and align's retirement, with a fake
-systemctl.  One test drives `smd align --apply --no-restart` through its own code.  No station
-has installed it yet.
+the review before PR #123 merged.  The work carried from v3.100.2 was proven there: its
+tests, the AC0G-SIGMA canary, and the roll to 12 stations on 2026-12-24.
 
 ## sigmond v3.100.2
 
