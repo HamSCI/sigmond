@@ -20680,8 +20680,9 @@ def _apply_service_affinity(topology) -> int:
     of --apply alone.  Writes the smd-cpu-affinity.conf drop-in of every
     AFFINITY_UNITS entry (`_ensure_other_affinity_drop_ins`, as `smd apply`
     does), removes foreign ones, reloads systemd, and applies the CPU set to
-    running units without restarting them.  radiod's drop-ins, the guest
-    kernel's isolation and systemd's manager are left alone.
+    running units without restarting them.  A guest kernel isolation drop-in
+    sigmond already wrote is kept current with the same plan; none is
+    created.  radiod's drop-ins and systemd's manager are left alone.
 
     `smd align` runs it in bring-up, after the declared units: new units it
     brings in (a release's new service, a unit move) otherwise start on
@@ -20702,6 +20703,15 @@ def _apply_service_affinity(topology) -> int:
         _ok(f'cpu affinity: service drop-ins written, CPUs {cpus}')
     else:
         _ok(f'cpu affinity: service drop-ins already in place, CPUs {cpus}')
+    # A kernel isolation drop-in sigmond already wrote follows the same plan,
+    # or the next boot fences cores the services now run on.  SIGMA,
+    # 2026-12-24: `smd apply` wrote isolcpus=4-7 while a phantom radiod
+    # counted; align retired it and moved the clients onto 4-5, and the
+    # drop-in (and grub.cfg) still said 4-7.  This only keeps an existing
+    # drop-in current; it never creates one.
+    from sigmond.cpu import GUEST_ISOLATION_PATH
+    if GUEST_ISOLATION_PATH.exists():
+        _ensure_guest_cpu_isolation(ca)
     return 0
 
 

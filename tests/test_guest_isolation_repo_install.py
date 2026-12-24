@@ -165,3 +165,41 @@ class ApplianceSignal(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class AlignKeepsIsolationCurrent(_Harness):
+    """`smd align` re-plans service CPUs through `admin diag cpu-affinity
+    --apply --services` (_apply_service_affinity).  SIGMA, 2026-12-24: an
+    `smd apply` while a phantom radiod counted wrote isolcpus=4-7; align
+    retired the phantom and moved the clients onto 4-5, but left the grub
+    drop-in, so the next reboot would isolate the clients' cores.  The
+    services step now keeps a drop-in sigmond already wrote current; it
+    never creates one."""
+
+    def run_services(self, existing):
+        if existing is not None:
+            self.path.write_text(existing)
+        calls = []
+
+        def fake_ensure(ca):
+            calls.append(ca)
+            return True
+        plan = mock.Mock(other_cpus={0, 1, 2, 3, 4, 5})
+        with mock.patch('sigmond.cpu.GUEST_ISOLATION_PATH', self.path), \
+             mock.patch.object(self.smd, '_service_cpu_set', return_value=('ok', plan)), \
+             mock.patch.object(self.smd, '_ensure_other_affinity_drop_ins', return_value=False), \
+             mock.patch.object(self.smd, '_ensure_guest_cpu_isolation', side_effect=fake_ensure):
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf):
+                rc = self.smd._apply_service_affinity({'cpu_affinity': {'radiod_cpus': '6-7'}})
+        return rc, calls
+
+    def test_an_existing_drop_in_is_brought_current(self):
+        rc, calls = self.run_services(render_guest_isolation({4, 5, 6, 7}))
+        self.assertEqual(rc, 0)
+        self.assertEqual(calls, [{'radiod_cpus': '6-7'}])
+
+    def test_no_drop_in_means_grub_stays_untouched(self):
+        rc, calls = self.run_services(None)
+        self.assertEqual(rc, 0)
+        self.assertEqual(calls, [])
