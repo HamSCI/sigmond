@@ -42,7 +42,7 @@ STUBS = {
                  'printf %s "$a" >&2; exit 0'),
     "sigmond-check": LOGGED + 'exit "$(cat "$SCENE/check.rc" 2>/dev/null || echo 0)"',
     "sigmond-setup": LOGGED + "exit 0",
-    "sigmond-add-key": LOGGED + "exit 0",
+    "sigmond-add-key": LOGGED + 'case "$1" in --list) exit "$(cat "$SCENE/list.rc" 2>/dev/null || echo 0)" ;; esac; exit 0',
     "sigmond-rac-switch": LOGGED + 'cat "$SCENE/rac"; [ -e "$SCENE/rac.hang" ] && exec sleep 30; exit 0',
     "ip": ('case "$1" in -4) cat "$SCENE/route4" 2>/dev/null ;; -6) cat "$SCENE/route6" 2>/dev/null ;; esac'),
     "ping": LOGGED + 'for a; do :; done; grep -qxF -- "$a" "$SCENE/answers" 2>/dev/null',
@@ -438,3 +438,11 @@ def test_keys_esc_returns_to_the_main_menu(tmp_path):
     assert "sigmond-check " in log.read_text().splitlines()
     # Esc in the submenu brings no "Press Enter" pause of its own
     assert r.stdout.count("Press Enter to return to the menu") == 1
+
+
+def test_keys_remove_asks_nothing_when_the_list_failed(tmp_path):
+    script, env, log = scene(tmp_path, answers="keys remove shell")
+    (Path(env["SCENE"]) / "list.rc").write_text("1")
+    r = run_input(script, env, "2\n\n")
+    assert add_key_calls(log) == ["sigmond-add-key --list"]
+    assert "Number of the key to remove" not in r.stdout

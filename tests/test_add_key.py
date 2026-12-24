@@ -277,7 +277,7 @@ def test_usb_with_no_removable_partition_says_so(ak):
 
 def test_usb_with_no_pub_file_says_so(ak, tmp_path):
     run = FakeRun(files={"notes.txt": "hello"})
-    with pytest.raises(ak.SourceError, match=r"no \.pub file"):
+    with pytest.raises(ak.SourceError, match=r"no usable \.pub file"):
         ak.from_usb(run=run, mkdtemp=lambda **kw: str(tmp_path / "mp") if (tmp_path / "mp").mkdir() is None else "")
     assert run.calls[-1][0] == "umount"
 
@@ -720,3 +720,125 @@ def test_usb_skips_a_symlinked_pub(ak, tmp_path):
     run = LinkRun(files={"me.pub": ED2 + " me\n"})
     got = ak.from_usb(run=run, mkdtemp=lambda **kw: str(mp) if mp.mkdir() is None else "")
     assert got == [("me.pub", ED2 + " me\n")]
+
+
+# -- the deferred minors ---------------------------------------------------------------
+
+def usb_mp(tmp_path):
+    mp = tmp_path / "mp"
+    return lambda **kw: str(mp) if mp.mkdir() is None else ""
+
+
+def test_usb_skips_a_bad_pub_and_says_why(ak, tmp_path):
+    class BadRun(FakeRun):
+        def __call__(self, argv, **kw):
+            r = super().__call__(argv, **kw)
+            if argv[0] == "mount":
+                (Path(argv[-1]) / "notepad.pub").write_bytes("\ufeffssh-ed25519 AAAA".encode("utf-16"))
+            return r
+    notes = []
+    got = ak.from_usb(run=BadRun(files={"me.pub": ED + " me\n"}), mkdtemp=usb_mp(tmp_path), notes=notes)
+    assert got == [("me.pub", ED + " me\n")]
+    assert len(notes) == 1 and "notepad.pub" in notes[0] and "UTF-8" in notes[0]
+
+
+def test_a_utf16_file_gets_a_hint(ak, tmp_path):
+    f = tmp_path / "k.pub"
+    f.write_bytes((ED + "\n").encode("utf-16"))
+    with pytest.raises(ak.SourceError, match="UTF-8"):
+        ak.from_file(str(f))
+
+
+def test_putty_ssh2_format_gets_a_hint(ak):
+    text = ("---- BEGIN SSH2 PUBLIC KEY ----\nComment: \"rsa-key\"\nAAAAB3NzaC1yc2EAAAAB\nJQAAAQEA\n"
+            "---- END SSH2 PUBLIC KEY ----\n")
+    keys, msgs = ak.parse_offered(text, "usb:putty.pub", NOW, keygen_for())
+    assert keys == [] and len(msgs) == 1 and "OpenSSH" in msgs[0]
+
+
+def test_usb_finds_a_disk_that_reports_rm_0_but_hotplug(ak, tmp_path):
+    lsblk = json.dumps({"blockdevices": [
+        {"name": "sdb", "path": "/dev/sdb", "rm": False, "hotplug": True, "tran": "usb", "type": "disk",
+         "fstype": None, "mountpoint": None,
+         "children": [{"name": "sdb1", "path": "/dev/sdb1", "rm": False, "hotplug": True, "tran": None,
+                       "type": "part", "fstype": "exfat", "mountpoint": None}]}]})
+    run = FakeRun(lsblk=lsblk, files={"me.pub": ED + "\n"})
+    assert ak.from_usb(run=run, mkdtemp=usb_mp(tmp_path)) == [("me.pub", ED + "\n")]
+    assert [c for c in run.calls if c[0] == "mount"][0][-2] == "/dev/sdb1"
+
+
+def test_usb_never_touches_a_mounted_partition(ak):
+    lsblk = json.dumps({"blockdevices": [
+        {"name": "sda", "path": "/dev/sda", "rm": False, "hotplug": True, "tran": "usb", "type": "disk",
+         "fstype": None, "mountpoint": None,
+         "children": [{"name": "sda2", "path": "/dev/sda2", "rm": False, "hotplug": True, "tran": None,
+                       "type": "part", "fstype": "ext4", "mountpoint": "/"}]}]})
+    run = FakeRun(lsblk=lsblk)
+    with pytest.raises(ak.SourceError, match="no USB stick"):
+        ak.from_usb(run=run)
+    assert not [c for c in run.calls if c[0] in ("mount", "umount")]
+
+
+def test_a_failed_unmount_is_reported(ak, tmp_path):
+    class StuckRun(FakeRun):
+        def __call__(self, argv, **kw):
+            if argv[0] == "umount":
+                self.calls.append(list(argv))
+                return subprocess.CompletedProcess(argv, 32, "", "target is busy\n")
+            return super().__call__(argv, **kw)
+    notes = []
+    ak.from_usb(run=StuckRun(files={"me.pub": ED + "\n"}), mkdtemp=usb_mp(tmp_path), notes=notes)
+    assert any("still mounted" in n for n in notes)
+
+
+def test_github_refuses_an_oversized_answer(ak):
+    with pytest.raises(ak.SourceError, match="too large"):
+        ak.from_github("g3zil", urlopen=FakeUrlopen(b"x" * (ak.MAX_KEYS_BYTES + 1)))
+
+
+def test_paste_with_no_terminal_says_add_yes(ak, tmp_path):
+    st = Station(tmp_path, ak)
+    out = io.StringIO()
+    rc = ak.main(["paste"], stdin=io.StringIO(real_key(tmp_path, "gwyn") + "\n"), out=out, run=st.run,
+                 urlopen=FakeUrlopen(), now=NOW, euid=lambda: 0, log_path=str(st.log),
+                 env={"SIGMOND_VMID": "100"}, ask=lambda prompt: None)
+    assert rc == 3 and "--yes" in out.getvalue()
+    assert st.keys("sigmond") == ""
+
+
+def test_the_command_names_the_vm_it_chose(ak, tmp_path):
+    rc, out = call(ak, Station(tmp_path, ak), ["--list"], env={"SIGMOND_VMID": "107"})
+    assert "VM 107" in out
+
+
+def test_a_failed_ssh_reload_is_not_reported_as_success(ak, tmp_path):
+    st = Station(tmp_path, ak)
+    sc = Path(st.qm.env["PATH"].split(":")[0]) / "systemctl"
+    sc.write_text("#!/bin/bash\nexit 1\n")
+    rc, out = call(ak, st, ["paste", "--yes"], stdin=real_key(tmp_path, "gwyn") + "\n")
+    assert rc == 1 and "did not reload" in out
+    assert st.keys("sigmond") != ""     # stored; they work once ssh reloads
+
+
+def test_a_key_list_too_large_for_one_request_is_refused(ak, tmp_path):
+    st = Station(tmp_path, ak)
+    d = st.root / "etc/ssh/operator_keys.d"
+    d.mkdir(parents=True)
+    big = "".join(f"{ED[:-4]}{i:04d} filler-comment-{'x' * 40} added=pasted,2026-12-23T18:02Z\n" for i in range(400))
+    for acct in ("sigmond", "hamsci"):
+        (d / acct).write_text(big)
+    rc, out = call(ak, st, ["paste", "--yes"], stdin=real_key(tmp_path, "gwyn") + "\n")
+    assert rc == 1 and "remove some keys" in out
+    assert (d / "sigmond").read_text() == big
+
+
+def test_usb_notes_reach_the_operator(ak, tmp_path, monkeypatch):
+    st = Station(tmp_path, ak)
+    k = real_key(tmp_path, "gwyn")
+
+    def fake_from_usb(run=None, mkdtemp=None, notes=None):
+        notes.append("usb:notepad.pub: skipped, saved as UTF-16")
+        return [("gwyn.pub", k + "\n")]
+    monkeypatch.setattr(ak, "from_usb", fake_from_usb)
+    rc, out = call(ak, st, ["usb", "--yes"])
+    assert rc == 0 and "notepad.pub: skipped" in out

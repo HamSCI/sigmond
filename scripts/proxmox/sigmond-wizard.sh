@@ -5328,6 +5328,7 @@ run_item() {
     echo
     "$@"; rc=$?
     [ "$rc" -eq 0 ] || echo "($* ended with exit status $rc)"
+    return "$rc"
 }
 
 pause() {
@@ -5358,7 +5359,7 @@ keys_menu() {
         usb) run_item sigmond-add-key usb ;;
         list) run_item sigmond-add-key --list ;;
         remove)
-            run_item sigmond-add-key --list
+            run_item sigmond-add-key --list || return 0
             echo
             printf 'Number of the key to remove (Enter keeps them all): '
             read -r n || n=""
@@ -5522,8 +5523,17 @@ def parse_offered(text: str, source: str, now: datetime, keygen):
     each line refused."""
     keys, msgs = [], []
     added = stamp(source, now)
+    in_ssh2 = False
     for n, raw in enumerate(text.splitlines(), 1):
         line = raw.replace("\ufeff", "").strip()
+        if line.startswith("---- BEGIN SSH2 PUBLIC KEY"):
+            in_ssh2 = True
+            msgs.append(f"line {n}: refused, this is PuTTY's SSH2 format; export the OpenSSH one-line key "
+                        "(PuTTYgen: 'Public key for pasting into OpenSSH authorized_keys file')")
+            continue
+        if in_ssh2:
+            in_ssh2 = not line.startswith("---- END SSH2 PUBLIC KEY")
+            continue
         if not line or line.startswith("#"):
             continue
         tokens = line.split()
@@ -5591,6 +5601,7 @@ def remove(stored, n: int):
 GITHUB_USER_RE = re.compile(r"^[A-Za-z0-9-]{1,39}$")
 FETCH_TIMEOUT = 15
 MAX_KEYS_BYTES = 65536
+MAX_STORED_BYTES = 32768    # one account's file; base64 twice stays well under MAX_ARG_STRLEN
 
 
 class SourceError(Exception):
@@ -5612,6 +5623,8 @@ def from_github(user: str, urlopen=None) -> str:
         raise SourceError(f"GitHub answered {e.code} for {url}") from None
     except (urllib.error.URLError, OSError) as e:
         raise SourceError(f"could not reach GitHub ({e}); check the network test in the menu") from None
+    if len(body) > MAX_KEYS_BYTES:
+        raise SourceError(f"GitHub's answer for {user} is too large to be a key list")
     text = body.decode("utf-8", "replace")
     if not text.strip():
         raise SourceError(f"GitHub user {user} has no public keys; add one at github.com/settings/keys")
@@ -5626,6 +5639,8 @@ def from_file(path: str) -> str:
         raise SourceError(f"cannot read {path}: {e.strerror}") from None
     if len(body) > MAX_KEYS_BYTES:
         raise SourceError(f"{path} is too large to be a key file")
+    if body[:2] in (b"\xff\xfe", b"\xfe\xff") or b"\x00" in body:
+        raise SourceError(f"{path} was saved as UTF-16 (Notepad's 'Unicode'); save it as UTF-8 or ANSI")
     try:
         return body.decode("utf-8")
     except UnicodeDecodeError:
@@ -5633,26 +5648,36 @@ def from_file(path: str) -> str:
 
 
 def _removable_partitions(run):
+    """Unmounted partitions on removable or USB disks.  Many USB SSDs report
+    RM=0, so HOTPLUG and TRAN=usb count too, inherited from the disk.  A
+    partition already mounted is never touched: a host that boots from a USB
+    disk must not have its own system mounted again."""
     import json
-    r = run(["lsblk", "-J", "-o", "NAME,PATH,RM,TYPE,FSTYPE"], capture_output=True, text=True, timeout=10)
+    r = run(["lsblk", "-J", "-o", "NAME,PATH,RM,HOTPLUG,TRAN,TYPE,FSTYPE,MOUNTPOINT"],
+            capture_output=True, text=True, timeout=10)
     if r.returncode != 0:
         raise SourceError("lsblk could not list the disks")
+    yes = (True, "1", 1)
     found = []
 
-    def walk(devs):
+    def walk(devs, outer):
         for d in devs or ():
-            if d.get("rm") in (True, "1", 1) and d.get("fstype") and d.get("type") in ("part", "disk"):
+            mine = outer or d.get("rm") in yes or d.get("hotplug") in yes or d.get("tran") == "usb"
+            if (mine and d.get("fstype") and d.get("type") in ("part", "disk")
+                    and not d.get("mountpoint") and not d.get("children")):
                 found.append(d["path"])
-            walk(d.get("children"))
-    walk(json.loads(r.stdout).get("blockdevices"))
+            walk(d.get("children"), mine)
+    walk(json.loads(r.stdout).get("blockdevices"), False)
     return found
 
 
-def from_usb(run=subprocess.run, mkdtemp=None):
+def from_usb(run=subprocess.run, mkdtemp=None, notes=None):
     """(file name, text) for each *.pub at the top of each removable
-    partition, mounted read-only and always unmounted again."""
+    partition, mounted read-only and always unmounted again.  A file that
+    cannot be used, or a stick that will not unmount, adds a line to `notes`."""
     import tempfile
     mkdtemp = mkdtemp or tempfile.mkdtemp
+    notes = notes if notes is not None else []
     parts = _removable_partitions(run)
     if not parts:
         raise SourceError("no USB stick found; plug it in, wait a few seconds, and try again")
@@ -5665,19 +5690,28 @@ def from_usb(run=subprocess.run, mkdtemp=None):
             continue
         try:
             for name in sorted(os.listdir(mp)):
+                path = os.path.join(mp, name)
                 # lstat: a link on the stick must not read a file of this host
-                if name.endswith(".pub") and stat.S_ISREG(os.lstat(os.path.join(mp, name)).st_mode):
-                    got.append((name, from_file(os.path.join(mp, name))))
+                if not (name.endswith(".pub") and stat.S_ISREG(os.lstat(path).st_mode)):
+                    continue
+                try:
+                    got.append((name, from_file(path)))
+                except SourceError as e:
+                    notes.append(f"usb:{name}: skipped, {str(e).replace(path, 'this file')}")
         except OSError as e:
             raise SourceError(f"could not read the USB stick ({e.strerror})") from None
         finally:
-            run(["umount", mp], capture_output=True, text=True, timeout=30)
-            try:
-                os.rmdir(mp)
-            except OSError:
-                pass
+            u = run(["umount", mp], capture_output=True, text=True, timeout=30)
+            if u.returncode != 0:
+                notes.append(f"could not unmount {dev}; it is still mounted at {mp}.  "
+                             f"Run 'umount {mp}' before you pull the stick.")
+            else:
+                try:
+                    os.rmdir(mp)
+                except OSError:
+                    pass
     if not got:
-        raise SourceError("no .pub file on the USB stick; put the key file at its top level")
+        raise SourceError("no usable .pub file on the USB stick; put the key file at its top level")
     return got
 
 
@@ -5727,7 +5761,7 @@ ensure-sshd)
     effective || undo "$OVERRIDE"
     rm -f "$C.bak"
     systemctl reload ssh 2>/dev/null || systemctl reload sshd 2>/dev/null \
-        || echo "the VM's ssh settings changed, but ssh did not reload; restart the VM to use them" ;;
+        || { echo "the VM's ssh settings changed, but ssh did not reload; restart the VM before these keys work"; exit 5; } ;;
 *)
     echo "unknown operation: $1"; exit 3 ;;
 esac
@@ -5796,7 +5830,7 @@ def _tty_ask(prompt: str) -> str:
             tty.flush()
             return tty.readline()
     except OSError:
-        return ""
+        return None
 
 
 def _who(env) -> str:
@@ -5831,7 +5865,13 @@ def main(argv, *, stdin=sys.stdin, out=sys.stdout, run=subprocess.run, urlopen=N
         ask = _tty_ask if mode == "paste" else (lambda p: (out.write(p), out.flush(), stdin.readline())[2])
 
     def confirm(question):
-        return yes or ask(question + " [y/N] ").strip().lower() in ("y", "yes")
+        if yes:
+            return True
+        answer = ask(question + " [y/N] ")
+        if answer is None:
+            say("No terminal to ask on; nothing changed.  Add --yes to run without asking.")
+            return False
+        return answer.strip().lower() in ("y", "yes")
 
     def log(action, key, account):
         bits_fp = keygen(key) or (0, "SHA256:?")
@@ -5856,6 +5896,7 @@ def main(argv, *, stdin=sys.stdin, out=sys.stdout, run=subprocess.run, urlopen=N
     verb = "changed"
     try:
         vmid = resolve_vmid(env=env, run=run)
+        say(f"Station: decoder VM {vmid}")
 
         def stored(account):
             rc, text = vm_call(vmid, "get", account, run=run)
@@ -5865,6 +5906,9 @@ def main(argv, *, stdin=sys.stdin, out=sys.stdout, run=subprocess.run, urlopen=N
 
         def put(account, keys):
             import base64
+            if len(render(keys)) > MAX_STORED_BYTES:
+                return False, (f"the key list would pass {MAX_STORED_BYTES // 1024} KiB, more than one "
+                               "request carries; remove some keys first")
             rc, text = vm_call(vmid, "put", account, base64.b64encode(render(keys).encode()).decode(), run=run)
             return rc == 0, text.strip()
 
@@ -5925,7 +5969,12 @@ def main(argv, *, stdin=sys.stdin, out=sys.stdout, run=subprocess.run, urlopen=N
             elif mode == "file":
                 offered = [(f"file:{os.path.basename(args[1])}", from_file(args[1]))]
             elif mode == "usb":
-                offered = [(f"usb:{name}", text) for name, text in from_usb(run=run)]
+                notes = []
+                try:
+                    offered = [(f"usb:{name}", text) for name, text in from_usb(run=run, notes=notes)]
+                finally:
+                    for n in notes:
+                        say(n)
             else:
                 offered = [("pasted", stdin.read(MAX_KEYS_BYTES + 1)[:MAX_KEYS_BYTES])]
         except SourceError as e:
@@ -5953,11 +6002,10 @@ def main(argv, *, stdin=sys.stdin, out=sys.stdout, run=subprocess.run, urlopen=N
             say("Nothing changed.")
             return 3
         rc, text = vm_call(vmid, "ensure-sshd", run=run)
-        if rc != 0:
+        reload_note = text.strip() if rc == 5 else ""
+        if rc not in (0, 5):
             say(text.strip() or "the VM's ssh settings could not take the key path")
             return 1
-        if text.strip():
-            say(text.strip())
         for account in ACCOUNTS:
             merged, added = merge(have[account], new)
             if not added:
@@ -5969,6 +6017,9 @@ def main(argv, *, stdin=sys.stdin, out=sys.stdout, run=subprocess.run, urlopen=N
             for k in added:
                 log("add", k, account)
         say(f"Added {len(new)} key(s) for {' and '.join(ACCOUNTS)}.")
+        if reload_note:
+            say(reload_note)
+            return 1
         say("They log in with:  ssh -p 2222 sigmond@<this station's address>")
         return 0
     except VMError as e:
