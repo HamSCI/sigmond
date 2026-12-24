@@ -10,17 +10,10 @@ what has run on real hardware.  A release that no station has yet installed says
 
 ---
 
-## sigmond v3.101 (draft)
+## sigmond v3.102 (draft)
 
 ### What moves, and why
 
-- **jt9 takes about 41 MB less per FST4W decode** (ubersdr_wsprd 3bfa5e8 → 706fe92, Rob's
-  fix, offered to madpsy as PR #9; Rob's call, 2026-12-24, to pin it before madpsy merges).
-  `jt9 --fst4w` held a 30-minute sample buffer for every file; it now sizes the buffer to the
-  file's period.  706fe92 is madpsy main 3bfa5e8 plus that one commit, fetched by its sha from
-  madpsy's URL until madpsy merges it.  Live on AI6VN-1 since 2026-12-24 03:01:58Z, peak RSS
-  per jt9: 120 s 73 → 32 MB, 300 s 105 → 64 MB, 900 s 175 → 134 MB, 1800 s 337 → 296 MB, with
-  no jt9 errors and spots at the usual rate.  The next align rebuilds each station's decoders.
 - **A key login to the station, granted at its console: `sigmond-add-key`.**  Operators added
   their ssh keys with `ssh-copy-id`, which logs in by password, so password ssh could not go
   off.  The console menu now offers *Let someone log in with a key*: keys from a GitHub user
@@ -35,7 +28,7 @@ what has run on real hardware.  A release that no station has yet installed says
     removal.
   - The wizard's `10-sigmond-operator.conf` lists the new path; on an older VM the command adds
     it, checks with `sshd -t`, and puts the file back if sshd refuses.
-  - pm-align carries the command to stations set up before v3.101.
+  - pm-align carries the command to stations set up before v3.102.
 - **The wizard's summary and the operator docs name the station's own password.**  The
   appliance image no longer ships a shared root password (sigmond-proxmox, same release).
 - **Recording the station password takes typing it back, and HamSCI can reset a forgotten one.**
@@ -48,6 +41,20 @@ what has run on real hardware.  A release that no station has yet installed says
   and the VM did not; `sigmond-password-reset --sync-vm` finishes the job.  pm-align carries both
   commands to older stations.
 
+Not yet run on a station: the B4 trial and Rob's review come first, and the image half needs
+the B3 install test.
+
+## sigmond v3.101 (draft)
+
+### What moves, and why
+
+- **jt9 takes about 41 MB less per FST4W decode** (ubersdr_wsprd 3bfa5e8 → 706fe92, Rob's
+  fix, offered to madpsy as PR #9; Rob's call, 2026-12-24, to pin it before madpsy merges).
+  `jt9 --fst4w` held a 30-minute sample buffer for every file; it now sizes the buffer to the
+  file's period.  706fe92 is madpsy main 3bfa5e8 plus that one commit, fetched by its sha from
+  madpsy's URL until madpsy merges it.  Live on AI6VN-1 since 2026-12-24 03:01:58Z, peak RSS
+  per jt9: 120 s 73 → 32 MB, 300 s 105 → 64 MB, 900 s 175 → 134 MB, 1800 s 337 → 296 MB, with
+  no jt9 errors and spots at the usual rate.  The next align rebuilds each station's decoders.
 - **Client channel fragments now go to the radiod that reads them, and align retires the
   phantom radiod they made.**  coordination.toml names a radiod by its status name, such as
   `AC0G-ND-status.local`.  `smd apply` used that name as the radiod's unit name, so it wrote

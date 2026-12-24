@@ -573,10 +573,10 @@ WIZARD_HEREDOCS_SINCE_V382 = {
     "/usr/local/sbin/sigmond-console-menu": 0o755,
     "/etc/profile.d/sigmond-console-menu.sh": 0o644,
 }
-# From v3.101 the wizard also writes sigmond-add-key, the command behind the
+# From v3.102 the wizard also writes sigmond-add-key, the command behind the
 # console menu's "Let someone log in with a key" (key logins to the VM without
 # a password; hamsci-ops docs/security/2026-12-23-hardening-stage1-plan.md).
-WIZARD_HEREDOCS_SINCE_V3101 = {
+WIZARD_HEREDOCS_SINCE_V3102 = {
     "/usr/local/sbin/sigmond-add-key": 0o755,
     "/usr/local/sbin/sigmond-password-recorded": 0o755,
     "/usr/local/sbin/sigmond-password-reset": 0o755,
@@ -687,7 +687,7 @@ def desired_files(src: Sources, vmid: int, notes: Optional[list] = None) -> list
         notes.append(f"this release's wizard carries {len(carried)} of the "
                      f"{len(WIZARD_HEREDOCS_SINCE_V371)} remote-access files ({', '.join(missing)})")
     for path, mode in {**WIZARD_HEREDOCS_SINCE_V372, **WIZARD_HEREDOCS_SINCE_V382,
-                       **WIZARD_HEREDOCS_SINCE_V3101}.items():
+                       **WIZARD_HEREDOCS_SINCE_V3102}.items():
         if path in wz:
             out.append(HostFile(path, wz[path].encode(), mode, "sigmond-wizard.sh"))
     out.extend(relay_units(src.wizard, vmid))

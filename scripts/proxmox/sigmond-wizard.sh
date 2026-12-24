@@ -5441,7 +5441,7 @@ chmod 644 /etc/profile.d/sigmond-console-menu.sh
 # go off (hamsci-ops docs/security/2026-12-23-hardening-stage1-plan.md).  Keys
 # reach the VM's sigmond and hamsci accounts only, never this host's root.
 # Design: docs/superpowers/specs/2026-12-23-console-add-key-design.md.
-# pm-align carries it (WIZARD_HEREDOCS_SINCE_V3101).
+# pm-align carries it (WIZARD_HEREDOCS_SINCE_V3102).
 cat > /usr/local/sbin/sigmond-add-key <<'ADDKEYEOF'
 #!/usr/bin/python3
 """sigmond-add-key - let someone log in to the decoder VM with an ssh key.
@@ -6037,7 +6037,7 @@ ADDKEYEOF
 chmod 755 /usr/local/sbin/sigmond-add-key
 # -- the station password: typed back before the panel hides it --------------
 # sigmond-proxmox firstboot writes the same text at install; this copy reaches
-# stations set up before it (pm-align, WIZARD_HEREDOCS_SINCE_V3101), which a
+# stations set up before it (pm-align, WIZARD_HEREDOCS_SINCE_V3102), which a
 # remote sigmond-password-reset needs.  tests/test_password_tools.py holds the
 # two copies equal.
 cat > /usr/local/sbin/sigmond-password-recorded <<'SPREOF'
