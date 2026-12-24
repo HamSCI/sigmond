@@ -14,6 +14,13 @@ what has run on real hardware.  A release that no station has yet installed says
 
 ### What moves, and why
 
+- **jt9 takes about 41 MB less per FST4W decode** (ubersdr_wsprd 3bfa5e8 → 706fe92, Rob's
+  fix, offered to madpsy as PR #9; Rob's call, 2026-12-24, to pin it before madpsy merges).
+  `jt9 --fst4w` held a 30-minute sample buffer for every file; it now sizes the buffer to the
+  file's period.  706fe92 is madpsy main 3bfa5e8 plus that one commit, fetched by its sha from
+  madpsy's URL until madpsy merges it.  Live on AI6VN-1 since 2026-12-24 03:01:58Z, peak RSS
+  per jt9: 120 s 73 → 32 MB, 300 s 105 → 64 MB, 900 s 175 → 134 MB, 1800 s 337 → 296 MB, with
+  no jt9 errors and spots at the usual rate.  The next align rebuilds each station's decoders.
 - **Client channel fragments now go to the radiod that reads them, and align retires the
   phantom radiod they made.**  coordination.toml names a radiod by its status name, such as
   `AC0G-ND-status.local`.  `smd apply` used that name as the radiod's unit name, so it wrote
@@ -89,8 +96,8 @@ has installed it yet.
   `jt9_decode` too old to pass them on, so a station whose wrapper has not been rebuilt keeps
   decoding as before.  The next align rebuilds the wrapper.  `decoder_fast_subtract` and
   `decoder_patience` turn them off.
-- **The UberSDR decoders stay on madpsy main, 3bfa5e8.**  Rob's jt9 memory fix (706fe92,
-  about 41 MB less per jt9) waits until madpsy merges it as PR #9 and it has been tested.
+- **The UberSDR decoders stay on madpsy main, 3bfa5e8, in v3.100.2.**  Rob's jt9 memory fix
+  (706fe92, about 41 MB less per jt9) rides v3.101.
 
 ### How it was proven
 
