@@ -75,7 +75,7 @@ Unit tests cover the fragment target, the discovery rule and align's retirement,
 systemctl.  One test drives `smd align --apply --no-restart` through its own code.  No station
 has installed it yet.
 
-## sigmond v3.100.2 (draft)
+## sigmond v3.100.2
 
 ### What moves, and why
 
@@ -116,6 +116,14 @@ has installed it yet.
   block sweeps 51,468 Hz, wider than 0.8 × 64 kHz, so the cutover refused the whole block and
   left codar-sounder running.  The converter now hands the transmitters to chirp-recorder's
   own planner, which gives that block 96 kHz.
+- **Align keeps the kernel CPU isolation current.**  Align's CPU step rewrote the service
+  drop-ins but left `/etc/default/grub.d/sigmond-cpu-isolation.cfg` alone.  While the phantom
+  radiod above ran on SIGMA, the planner wrote isolcpus=4-7 into that file and into
+  `grub.cfg`, though the running kernel kept 6-7; the next reboot would have isolated four
+  cores.  Now the CPU step rewrites an isolation file sigmond already wrote, from the same
+  plan, and runs update-grub.  It creates none where none exists.  Align runs this step only
+  in bring-up, which it skips when no component besides sigmond moves; there,
+  `smd admin diag cpu-affinity --apply --services` runs it by hand.
 
 ### How it was proven
 
@@ -125,7 +133,19 @@ has installed it yet.
   same failures as v3.100.1 (TUI argv tests and the COMPONENTS.md check).  chirp-recorder
   b22d957: 803 passed; one failure also fails at 3a358008, and `test_version_json` fails only
   in a detached worktree.
-- No station has run this code yet.
+- The isolation fix: a new test brings an existing isolation file current and leaves grub
+  untouched when none exists; 485 passed across the isolation, CPU, affinity, align and
+  phantom tests on the branch.
+- Canary on SIGMA, 2026-12-24.  `smd align --apply` to the candidate list moved sigmond,
+  chirp-recorder and psk-recorder, and exited 0.  It retired the phantom
+  (`radiod@sigma-status.local` disabled and inactive, its directory renamed
+  `.retired-20261224`).  Clients run on CPUs 0-5 and 8-15; radiod@sigma kept its pid and its
+  IRQs stayed on CPUs 0-1; `sdr-events.jsonl` stayed empty; jt9 runs with
+  `--fast-subtract -w 2`; chirp-recorder b22d957 runs without errors.  A second align moved
+  sigmond to the isolation fix but found nothing else to move, so it skipped bring-up.  Its
+  CPU step, run by hand, rewrote the isolation file to 6-7 and ran update-grub, which gave
+  `grub.cfg` a new timestamp.  `grub.cfg` reads only as root, and no one has yet read its
+  isolcpus value.  No unit failed.
 
 ## sigmond v3.100.1
 
