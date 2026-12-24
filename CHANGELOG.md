@@ -66,6 +66,28 @@ what has run on real hardware.  A release that no station has yet installed says
   `sigmondb.station_status` row for upload, kept one day.  `smd align` enables both timers; the
   tick first fires two minutes after boot.
 
+- **wspr-recorder needs about 346 MB less on a 17-band station** (048a1a4 → 53a22d5).
+  - Each band's ring now holds its longest decode period plus 120 s, or plus 600 s when that
+    period is F15, W15 or F30, whose samples wait in the ring for a decode slot shared across
+    the host.  The 600 s had applied to every band; on AC0G-B4 and AC1SN 15 of 17 bands never
+    wait.  Python's allocation tracer on B4 put the 17 rings at 799 MB before the change.
+  - It carries Rob's small-host work (c3f772f): a KiwiSDR band keeps 16-bit samples in its
+    ring, half the memory; WAV writing converts one second at a time instead of copying whole
+    slices; and four settings for small hosts, all off by default
+    (`WSPR_RING_HEADROOM_SECONDS`, which now moves only the 600 s, `WSPR_DEFER_SLICE_MIN_PERIOD`,
+    `WSPR_DECODE_LONG_MIN_PERIOD`, `WSPR_JT9_MAX_CONCURRENT`).  A 512 MB Pi Zero ran 18 h
+    without running out of memory on it.
+- **chirp-recorder's `agree` check stops failing a dechirped channel that agrees**
+  (b22d957 → 656b15d).  Each arrival row carries the UTC second its echo arrived in.  A
+  dechirped interval opens part way into a second, so one interval's rows carry two seconds,
+  and `agree` read each interval as two.  It now groups arrivals by capture interval.  AC0G-B4
+  dechirped against AC0G-SIGMA raw, 2026-12-23: pass, with arrivals found again one interval
+  later 72 % of the time, a median offset of 0.05 and 0.43 µs, and no slips.
+- **hfdl-recorder can ask radiod for half-precision IQ** (01d3790 → 669f00a).
+  `HFDL_IQ_ENCODING=f16` in a station's environment halves the bytes and so the packets the
+  receive thread handles; unset, the channels stay F32 as today.  dumphfdl still reads 32-bit
+  complex samples.
+
 ### How it was proven
 
 Rob's tuning: its own tests, and the four test systems.  The station heartbeat: its tests, and
