@@ -449,7 +449,7 @@ fi
 # Absence degrades to a warning: without libfuse3 the clients log it and write
 # real WAVs as before.
 # ldconfig is in /sbin, off an ordinary user's PATH (install.sh may run unprivileged).
-if { ldconfig -p 2>/dev/null || /sbin/ldconfig -p 2>/dev/null; } | grep -q 'libfuse3\.so\.'; then
+if { ldconfig -p 2>/dev/null || /sbin/ldconfig -p 2>/dev/null; } | grep 'libfuse3\.so\.' >/dev/null; then
     ok "libfuse3: present"
 else
     _fuse_pkg=""
