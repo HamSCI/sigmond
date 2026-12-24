@@ -113,6 +113,27 @@ what has run on real hardware.  A release that no station has yet installed says
   receiver's radiod.  A plain `smd admin instance split` still refuses it, and a second radiod
   still stops it.
 
+- **chirp-recorder's golden tests skip while their captures are missing** (4ed6d1a).  The
+  night of K3LR and W2NAF captures those tests read was deleted on 2026-12-24, and no copy
+  survives.  With no `CHIRP_GOLDEN_DIR` set and the default folder gone, the eight tests now
+  skip and give that reason.  A `CHIRP_GOLDEN_DIR` that names a missing folder still fails them.
+  A new capture night brings them back.  Stations run no differently.
+- **Twelve components move only to add a SECURITY.md:** callhash, codar-sounder,
+  gpsdo-monitor, hf-tec, igmp-querier, ka9q-python, live-publisher, mag-recorder,
+  meteor-scatter, sigmond-rac, station-web and superdarn-sounder.  It says how to report a
+  vulnerability privately.  wspr-recorder 5d30ec1 changes only a test.  sigmond-proxmox
+  12da3a5 adds the same file, and its install docs name the v3.100 image.
+- **ka9q-web stays at da8a898.**  Wayne's main has moved 47 commits, through releases 2.93 and
+  2.94.  They bring a new Makefile install, a changed service unit and Debian packaging.
+  v3.101 leaves them out, so the release changes one thing less.  A later version takes them
+  after its own canary.
+- **install.sh installs fuse3** (Rob, c78159ad).  wspr-recorder and meteor-scatter can later
+  serve their decode WAVs from their rings through a read-only FUSE file system, opt-in per
+  unit; neither turns it on in v3.101.  When fuse3 cannot be installed, install.sh warns and
+  goes on.
+- **radiod stays at the HamSCI fork's 72920d2a.**  The next version rebases the fork onto
+  ka9q/main plus our open #268 and two of our branches.
+
 ### How it was proven
 
 Rob's tuning: its own tests, and the four test systems.  The station heartbeat: its tests, and
