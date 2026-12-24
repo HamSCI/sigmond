@@ -443,7 +443,7 @@ fi
 #
 # Absence degrades to a warning: without libfuse3 the clients log it and write
 # real WAVs as before.
-if [ -e /usr/bin/fusermount3 ] || ldconfig -p 2>/dev/null | grep -q 'libfuse3\.so'; then
+if [ -e /usr/bin/fusermount3 ] || ldconfig -p 2>/dev/null | grep 'libfuse3\.so' >/dev/null; then
     ok "fuse3: present"
 else
     info "Installing fuse3 (libfuse3 for ring_fs)…"
