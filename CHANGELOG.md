@@ -40,8 +40,29 @@ what has run on real hardware.  A release that no station has yet installed says
   - radiod reads `radiod@<x>.conf` alone whenever that file exists, and ignores
     `radiod@<x>.conf.d/` beside it.  On such a station a fragment still takes no effect, and
     `smd apply` says so once when it writes one.
+- **Every station gets the CPU and memory tuning the four test systems proved** (Rob,
+  77931d25).  On those systems the full set left zero garbled FFT blocks; single settings did
+  not.  Three pieces still lived in hand-made files there:
+  - Transparent huge pages go from `always` to `madvise`: only a program that asks for huge
+    pages gets them, so the recorders stop driving memory compaction.
+  - `vm.swappiness` drops to 10.
+  - `smd admin diag cpu-freq --apply` now pins each core's minimum frequency to its maximum,
+    where it used to cap the maximum alone.  It writes in an order that never leaves the
+    minimum above the maximum, and never goes below the core's own floor.
+
+  The huge-page and swappiness settings take effect at once and again at boot, on guests and
+  bare metal; Proxmox hosts stay untouched.  `smd doctor` names each one that is off.
+- **The station heartbeat splits into a five-minute tick and an hourly job** (station status,
+  PR #123).  The hourly job, `sigmond-status-slow.timer`, gathers the slow parts (versions, the
+  manifest, uploads, `smd doctor`) into `/run/sigmond/status-slow.json`.  The tick reads that
+  file and starts no subprocess.  Each block says how old it is.  Each tick also queues one
+  `sigmondb.station_status` row for upload, kept one day.  `smd align` enables both timers; the
+  tick first fires two minutes after boot.
 
 ### How it was proven
+
+Rob's tuning: its own tests, and the four test systems.  The station heartbeat: its tests, and
+the review before PR #123 merged.  The fragment work:
 
 Unit tests cover the fragment target, the discovery rule and align's retirement, with a fake
 systemctl.  One test drives `smd align --apply --no-restart` through its own code.  No station
