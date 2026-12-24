@@ -429,6 +429,31 @@ else
     fi
 fi
 
+# ─── fuse3 (libfuse3 for ring_fs) ─────────────────────────────────────────────
+# wspr-recorder and meteor-scatter can serve their decode WAVs straight out of
+# their ring buffers through a small read-only FUSE file system ("ring_fs",
+# opt-in per unit: WSPR_RING_FS=1 / METEOR_SCATTER_RING_FS=1), instead of
+# writing every period to /dev/shm or the disk spool and reading it back.  On
+# a 414 MB Pi Zero 2 W that is the difference between 35 and 80 MB free; on an
+# SSD spool it saves ~2 GB/day/channel of writes.  The Python binding
+# (mfusepy) is pure ctypes and comes with each client's venv; the library
+# libfuse3 comes from here.  Each client's systemd/60-ring-fs.conf.example is
+# the drop-in that turns it on (root mounts in ExecStartPre, the service keeps
+# NoNewPrivileges=yes and no CAP_SYS_ADMIN).
+#
+# Absence degrades to a warning: without libfuse3 the clients log it and write
+# real WAVs as before.
+if [ -e /usr/bin/fusermount3 ] || ldconfig -p 2>/dev/null | grep -q 'libfuse3\.so'; then
+    ok "fuse3: present"
+else
+    info "Installing fuse3 (libfuse3 for ring_fs)…"
+    if _pkg_install fuse3; then
+        ok "fuse3: installed"
+    else
+        warn "fuse3 could not be installed via $_PKG_MGR — ring_fs unavailable; wspr-recorder and meteor-scatter write real WAVs instead"
+    fi
+fi
+
 # ─── health-check prerequisites (sqlite3, lsof, bc) ──────────────────────────
 # These are shelled out to by watchdogs and maintenance scripts.  Each one is
 # absent from a minimal Debian image and was present on our older hosts only by
