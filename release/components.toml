@@ -1,10 +1,10 @@
 # sigmond release list -- written by `smd admin release-list --write`, reviewed, committed.
 # The tag vN on HamSCI/sigmond names sigmond's own commit; sigmond has no row here.
-version = "v3.100.1"
+version = "v3.100.2"
 
 [components]
 callhash = "5e0d2436163e2f10006f5abd2be982bf9cda3584"
-chirp-recorder = "3a358008915861256bc5b85e06cf7f22846b067b"
+chirp-recorder = "b22d9571d77e40d446ee59c6be2844fd6f049f45"
 codar-sounder = "3b336c493c95c7177cc9880b3af993927632414b"
 ft8_lib = "0dfd14fd8cdd85dab9a9c7b96ccdd61866bdddec"
 gmag-webui = "d11f2ce40714b04e567b73b6b8c8181e0d076725"
@@ -22,7 +22,7 @@ ka9q-web = "da8a8987eeb2c78b40f1de9e7319d4e67966f4dc"
 live-publisher = "d60c57215f2661ff22513617c62fcef8599c250a"
 mag-recorder = "b5700d4d52dfd393accb422d15f45a3962f8ecab"
 meteor-scatter = "b70efcf669e5fd33739c1af9c9d580969c6db0d5"
-psk-recorder = "61c043eb7be940523e9512de86d2aecc97aa4a8d"
+psk-recorder = "beb241d05bbe8a31f75b4bfd58b92ae37a4bf214"
 sigmond-proxmox = "f024f1ef7bb13985c70aaa825b07f900a8e26b6e"
 sigmond-rac = "93cfda91b0477834bf6a83bb4478b77b57aeabc2"
 station-web = "f2c26470f13a67640e03171afb5a98540b22aca8"
