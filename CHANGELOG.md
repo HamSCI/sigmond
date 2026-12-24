@@ -30,9 +30,14 @@ what has run on real hardware.  A release that no station has yet installed says
     carries one.
   - Align's CPU step brings an isolation file sigmond already wrote
     (`/etc/default/grub.d/sigmond-cpu-isolation.cfg`) up to date with the current CPU plan,
-    and runs update-grub.  It never creates one.  Align runs this step only in bring-up, which
-    it skips when no component besides sigmond moves.
+    and runs update-grub.  It never creates one.
   - Align's installs make the links that `smd install` makes (27ca3479).
+- **Align runs its CPU step on every `--apply`.**  In v3.100.2 the CPU step (service CPU
+  drop-ins, and the isolation file above) ran only in bring-up, and align skips bring-up when
+  it finds nothing else to do.  On AC0G-SIGMA, 2026-12-24, an align that moved sigmond alone
+  took that path, so the isolation fix it carried did not run until someone ran
+  `smd admin diag cpu-affinity --apply --services` by hand.  The `--apply` that finds nothing to
+  do now runs the step too.  It writes only what differs from the plan and restarts nothing.
 - **Every station gets the CPU and memory tuning the four test systems proved** (Rob,
   77931d25).  On those systems the full set left zero garbled FFT blocks; single settings did
   not.  Three pieces still lived in hand-made files there:
