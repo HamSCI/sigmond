@@ -91,10 +91,9 @@ provenance moves out of the (un-ownable) upstream repo and into sigmond:
 `_UBERSDR_COMMIT` its 668cfd2: madpsy main 1ff0079 plus `wsprd -I DIR` and
 `jt9 --carrier-dir DIR` (carrier IQ wavs).  madpsy merged that work as
 e8c2c52 (#8), so the pin moved back to madpsy's main, 3bfa5e8.
-Since 2026-12-23 the pin is 706fe92: 3bfa5e8 plus `jt9 --fst4w` sizing its
-sample buffer to the file's period instead of 30 minutes (about 41 MB less
-per jt9, identical decodes), proposed to madpsy as PR #9.  Like 668cfd2,
-706fe92 is fetched by sha from madpsy's URL until madpsy merges it.  3bfa5e8
+The pin moves only along madpsy main.  Rob's `jt9 --fst4w` buffer fix
+(706fe92, about 41 MB less per jt9), offered to madpsy as PR #9, waits until
+madpsy merges it and it has been tested.  3bfa5e8
 holds everything 668cfd2 held, plus `jt9 -s` honouring `--nn`, the rjtty
 JTTY receiver and the WebAssembly builds.  None of those changes what our
 clients run.
