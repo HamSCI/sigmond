@@ -118,6 +118,15 @@ what has run on real hardware.  A release that no station has yet installed says
   - No timing delay changes.  On wd30, wsprdaemon-server eae4d40 mirrors the CODE maps; it
     deploys by Rob's process, and until then the stations' CODE requests return 404 and skip.
 
+- **The chirp cutover moves a station that declares its one receiver under its own id.**
+  KPH2's site profile names one receiver, `KPH2`, and its codar-sounder still ran from the
+  shared config.  The cutover first renames such an instance to the receiver's id, and that
+  step refused: "one receiver … carries the station's own id: nothing to split".  So
+  codar-sounder kept running and chirp-recorder never started.  The cutover's rename now goes
+  ahead when the one receiver carries the station's id and the shared config names only that
+  receiver's radiod.  A plain `smd admin instance split` still refuses it, and a second radiod
+  still stops it.
+
 ### How it was proven
 
 Rob's tuning: its own tests, and the four test systems.  The station heartbeat: its tests, and

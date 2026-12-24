@@ -33960,20 +33960,23 @@ def cmd_instance_split(args, *, run=None, manifest=None, etc_root=None) -> int:
         coord, station = None, ''
     run = run or _sp_split.default_run
     etc = Path(etc_root) if etc_root else Path('/etc')
-    stand_in = []
+    stand_in, own = [], False
     if getattr(args, 'as_station', False):
         shared = _sp_split.shared_config(client, etc)
-        stand_in = _sp_split.station_receivers(
-            receivers, station,
-            _sp_split.config_radiods(shared) if shared.exists() else [])
+        radiods = _sp_split.config_radiods(shared) if shared.exists() else []
+        stand_in = _sp_split.station_receivers(receivers, station, radiods)
+        own = _sp_split.station_is_its_one_receiver(receivers, station, radiods)
     # A stand-in is the station's own id on its one radiod, so the "one
-    # receiver carrying the station's id" refusal must not stop it.  It adds
-    # no force otherwise: the one radiod is covered, so nothing is dropped.
+    # receiver carrying the station's id" refusal must not stop it.  The same
+    # holds for one declared receiver that carries the station's id on the
+    # shared config's only radiod (KPH2, 2026-12-24): for the cutover the
+    # split is the rename it needs.  Neither adds force otherwise: the one
+    # radiod is covered, so nothing is dropped.
     plan = _sp_split.build_plan(
         client, receivers or stand_in, station_id=station,
         etc_root=etc,
         known_instances=_sp_split.known_instances(client, run),
-        force=bool(getattr(args, 'force', False)) or bool(stand_in))
+        force=bool(getattr(args, 'force', False)) or bool(stand_in) or own)
     init_base = [f'/usr/local/bin/{client}', 'config', 'init']
     try:
         from sigmond.commands.client_config import (_find_deploy_toml,

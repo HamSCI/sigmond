@@ -168,6 +168,25 @@ def station_receivers(receivers: list, station_id: str, radiods: list) -> list:
     return [Receiver(display, radiod=radiods[0])]
 
 
+def station_is_its_one_receiver(receivers: list, station_id: str,
+                                radiods: list) -> bool:
+    """True when the site profile declares one receiver, it carries the
+    station's own id, and the shared config names one radiod, the receiver's.
+
+    Then a split only renames the radiod-keyed instance to the station's id,
+    which chirp convert needs (KPH2, 2026-12-24).  Writes nothing."""
+    names = {d.lower() for d in radiods}
+    if len(receivers) != 1 or len(names) != 1 or not (station_id or "").strip():
+        return False
+    r = receivers[0]
+    if r.kiwisdr or not r.radiod or r.radiod.lower() not in names:
+        return False
+    try:
+        return _key(r.reporter_id) == _key(station_id)
+    except (InvalidReporterId, ValueError):
+        return False
+
+
 def build_plan(client: str, receivers: list, *, station_id: str = "",
                etc_root: Path = Path("/etc"), known_instances=(),
                force: bool = False, today: Optional[str] = None) -> Plan:

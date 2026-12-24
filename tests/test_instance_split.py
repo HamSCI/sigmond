@@ -423,3 +423,58 @@ def test_as_station_leaves_declared_receivers_in_charge(tmp_path):
     assert smd.cmd_instance_split(args, run=sysm, etc_root=tmp_path,
                                   manifest=lambda: 0) == 1
     assert sysm.ops() == []
+
+
+# ---------- a station that declared its one receiver under its own id ----------
+# KPH2, v3.100.2 align 2026-12-24 (Rob): the site profile declares one
+# [[receiver]] carrying the station's own id, and codar-sounder still ran from
+# the shared config.  The cutover's split refused "nothing to split", so the
+# cutover could not start.  For the cutover the split is the rename it needs.
+
+def test_as_station_splits_one_declared_receiver_with_the_station_id(tmp_path):
+    smd = _load_smd()
+    _shared(tmp_path, 'codar-sounder', [A])
+    sysm = FakeSystem(tmp_path, units=_legacy('codar-sounder', [A]))
+    args = _as_station_args(tmp_path, apply=True, as_station=True,
+                            receivers=[Receiver('AC0G/ND', radiod=A)])
+    assert smd.cmd_instance_split(args, run=sysm, etc_root=tmp_path,
+                                  manifest=lambda: 0) == 0
+    assert sysm.units['codar-sounder@AC0G-ND.service'] == [True, True]
+    assert sysm.units[f'codar-sounder@{A}.service'] == [False, False]
+
+
+def test_without_as_station_one_declared_station_receiver_still_refuses(tmp_path):
+    smd = _load_smd()
+    _shared(tmp_path, 'codar-sounder', [A])
+    sysm = FakeSystem(tmp_path, units=_legacy('codar-sounder', [A]))
+    args = _as_station_args(tmp_path, apply=True, as_station=False,
+                            receivers=[Receiver('AC0G/ND', radiod=A)])
+    assert smd.cmd_instance_split(args, run=sysm, etc_root=tmp_path,
+                                  manifest=lambda: 0) == 1
+    assert sysm.ops() == []
+
+
+def test_as_station_one_declared_station_receiver_with_two_radiods_refuses(tmp_path):
+    """The shared config names a second radiod no receiver covers: forcing
+    would drop its channels, so the refusal stands."""
+    smd = _load_smd()
+    _shared(tmp_path, 'codar-sounder', [A, B])
+    sysm = FakeSystem(tmp_path, units=_legacy('codar-sounder', [A, B]))
+    args = _as_station_args(tmp_path, apply=True, as_station=True,
+                            receivers=[Receiver('AC0G/ND', radiod=A)])
+    assert smd.cmd_instance_split(args, run=sysm, etc_root=tmp_path,
+                                  manifest=lambda: 0) == 1
+    assert sysm.ops() == []
+
+
+def test_as_station_splits_kph2s_shape(tmp_path):
+    """KPH2's shared config holds two channel blocks on one radiod, and its
+    receiver spells the radiod in another case."""
+    smd = _load_smd()
+    _shared(tmp_path, 'codar-sounder', [A, A])
+    sysm = FakeSystem(tmp_path, units=_legacy('codar-sounder', [A]))
+    args = _as_station_args(tmp_path, apply=True, as_station=True,
+                            receivers=[Receiver('AC0G/ND', radiod=A.upper())])
+    assert smd.cmd_instance_split(args, run=sysm, etc_root=tmp_path,
+                                  manifest=lambda: 0) == 0
+    assert sysm.units['codar-sounder@AC0G-ND.service'] == [True, True]
