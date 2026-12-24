@@ -99,10 +99,32 @@ has installed it yet.
 - **The UberSDR decoders stay on madpsy main, 3bfa5e8, in v3.100.2.**  Rob's jt9 memory fix
   (706fe92, about 41 MB less per jt9) rides v3.101.
 
+- **A fragment-only radiod directory no longer counts as a radiod** (ledger
+  codar-status-name-radiod).  codar-sounder wrote its radiod fragment under the status name,
+  so SIGMA, AC0G-ND and KPH2 each held `/etc/radio/radiod@<NAME>-status.local.conf.d` with one
+  fragment and no `.conf`.  v3.100 counted that directory as a radiod instance.  `smd apply`
+  and `smd component update` then enabled and started `radiod@<NAME>-status.local`, which
+  exits 78 at once.  On SIGMA it restarted 983 times in 3 hours, and each try logged a false
+  "RX888 lost" event.  The CPU planner also kept a pair of cores for it.  Now a directory of
+  fragments alone counts as no radiod, unless a part cannot be read.  Fragments go where the
+  local radiod that serves the id reads them, matching `.local` on both sides.  `smd align
+  --apply` retires a phantom: it stops and disables the unit, resets its failed state and
+  renames the directory `.retired-<date>`, deleting nothing.
+- **chirp-recorder plans its own channels when it takes over from codar-sounder**
+  (chirp-recorder 3a358008 → b22d957, Rob's change).  `config init --from-codar` used to copy
+  codar-sounder's one channel per block at its single 64 kHz rate.  On AI6VN-1 the 16.15 MHz
+  block sweeps 51,468 Hz, wider than 0.8 × 64 kHz, so the cutover refused the whole block and
+  left codar-sounder running.  The converter now hands the transmitters to chirp-recorder's
+  own planner, which gives that block 96 kHz.
+
 ### How it was proven
 
 - sigmond: align's install links tested against a real `deploy.toml`; full suite 10763 passed,
   with the 2 failures main already shows.
+- The release branch (eight picks from main plus the list) passes the sigmond suite with the
+  same failures as v3.100.1 (TUI argv tests and the COMPONENTS.md check).  chirp-recorder
+  b22d957: 803 passed; one failure also fails at 3a358008, and `test_version_json` fails only
+  in a detached worktree.
 - No station has run this code yet.
 
 ## sigmond v3.100.1

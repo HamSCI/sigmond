@@ -15,7 +15,7 @@ test fails when the two disagree, so it lists exactly what sigmond installs.
 
 | Component | Group | What it does | Repository | Docs | In v3.100 |
 |---|---|---|---|---|---|
-| **chirp-recorder** | core client | CODAR chirp sounder: raw-IQ dechirp, sigmondb arrivals, ionospheric records | [HamSCI/chirp-recorder](https://github.com/HamSCI/chirp-recorder) | [INDEX](https://github.com/HamSCI/chirp-recorder/blob/main/docs/INDEX.md) | `3a358008` |
+| **chirp-recorder** | core client | CODAR chirp sounder: raw-IQ dechirp, sigmondb arrivals, ionospheric records | [HamSCI/chirp-recorder](https://github.com/HamSCI/chirp-recorder) | [INDEX](https://github.com/HamSCI/chirp-recorder/blob/main/docs/INDEX.md) | `b22d9571` |
 | **gmag-webui** | core client | HamSCI magnetometer real-time web dashboard (gmag_webui; browser reads mag-usb's WebSocket feed) | [HamSCI/gmag_webui](https://github.com/HamSCI/gmag_webui) | [README](https://github.com/HamSCI/gmag_webui#readme) | `d11f2ce4` |
 | **hamsci-physics** | core client | Ionospheric science products (TEC/dTEC, TID, GRAPE/PSWS) from hf-timestd observations | [mijahauan/hamsci-physics](https://github.com/mijahauan/hamsci-physics) | [INDEX](https://github.com/mijahauan/hamsci-physics/blob/main/docs/INDEX.md) | `0a7826bf` |
 | **hf-timestd** | core client | HF time-standard analyzer (WWV/WWVH/BPM/WWVB) | [HamSCI/hf-timestd](https://github.com/HamSCI/hf-timestd) | [INDEX](https://github.com/HamSCI/hf-timestd/blob/main/docs/INDEX.md) | `0ea3638a` |
