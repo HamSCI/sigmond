@@ -83,10 +83,11 @@ what has run on real hardware.  A release that no station has yet installed says
   and `agree` read each interval as two.  It now groups arrivals by capture interval.  AC0G-B4
   dechirped against AC0G-SIGMA raw, 2026-12-23: pass, with arrivals found again one interval
   later 72 % of the time, a median offset of 0.05 and 0.43 µs, and no slips.
-- **hfdl-recorder can ask radiod for half-precision IQ** (01d3790 → 669f00a).
-  `HFDL_IQ_ENCODING=f16` in a station's environment halves the bytes and so the packets the
-  receive thread handles; unset, the channels stay F32 as today.  dumphfdl still reads 32-bit
-  complex samples.
+- **hfdl-recorder asks radiod for half-precision IQ** (01d3790 → 3bef552).  F16 halves the
+  bytes, and so the packets, that the receive thread handles.  On AC0G-B4 it cut that thread
+  from 0.46 to 0.31 cores and cost no decodes against AC1SN on F32.  dumphfdl still reads
+  32-bit complex samples.  `HFDL_IQ_ENCODING=f32` in a station's environment brings F32 back.
+  Each band moves to a new SSRC once, at the first restart.
 
 ### How it was proven
 
