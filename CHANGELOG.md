@@ -60,6 +60,14 @@ has installed it yet.
   codar-sounder running.  Now every install that `smd align` runs (the cutover's, and
   `--install-missing`) makes those links too, and reloads systemd when it links a unit.  A
   failed `install.sh` links nothing.
+- **psk-recorder decodes with jt9's speed options** (psk-recorder 61c043e → beb241d).  The
+  `jt9_decode` wrapper now passes `--fast-subtract` and `-w 2` to UberSDR's jt9, at depth 3
+  as before; madpsy main has carried both since Rob's #3 and #7.  Rob measured 39 % less FT8
+  CPU at depth 3 on a Ryzen 5 5560U, for one decode in 7,412.  psk-recorder sends
+  `--fast-subtract` only when jt9's `--help` lists it, and sends none of the new options to a
+  `jt9_decode` too old to pass them on, so a station whose wrapper has not been rebuilt keeps
+  decoding as before.  The next align rebuilds the wrapper.  `decoder_fast_subtract` and
+  `decoder_patience` turn them off.
 - **The UberSDR decoders stay on madpsy main, 3bfa5e8.**  Rob's jt9 memory fix (706fe92,
   about 41 MB less per jt9) waits until madpsy merges it as PR #9 and it has been tested.
 
