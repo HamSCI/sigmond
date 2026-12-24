@@ -132,10 +132,11 @@ what has run on real hardware.  A release that no station has yet installed says
   2.94.  They bring a new Makefile install, a changed service unit and Debian packaging.
   v3.101 leaves them out, so the release changes one thing less.  A later version takes them
   after its own canary.
-- **install.sh installs fuse3** (Rob, c78159ad).  wspr-recorder and meteor-scatter can later
-  serve their decode WAVs from their rings through a read-only FUSE file system, opt-in per
-  unit; neither turns it on in v3.101.  When fuse3 cannot be installed, install.sh warns and
-  goes on.
+- **install.sh installs libfuse3** (Rob, c78159ad and 1ca91ad4).  wspr-recorder and
+  meteor-scatter can later serve their decode WAVs from their rings through a read-only FUSE
+  file system, opt-in per unit; neither turns it on in v3.101.  install.sh installs only the
+  library, not the fuse3 package, so no station gains the setuid fusermount3.  When no library
+  package can be found or installed, install.sh warns and goes on.
 - **radiod stays at the HamSCI fork's 72920d2a.**  The next version rebases the fork onto
   ka9q/main plus our open #268 and two of our branches.
 
