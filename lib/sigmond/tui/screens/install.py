@@ -101,24 +101,10 @@ def _smd_binary() -> str:
 class _CatalogView:
     entries: list = field(default_factory=list)   # list[CatalogEntry]
     error: Optional[str] = None
-    pulled: Optional[str] = None
 
 
-def _gather_catalog(pull: bool = False) -> _CatalogView:
+def _gather_catalog() -> _CatalogView:
     view = _CatalogView()
-    if pull:
-        # Pull the latest sigmond so new HamSCI clients added to catalog.toml
-        # appear as "Available".  Best-effort (public HTTPS remote needs no
-        # auth); a failure just falls back to the on-disk catalog.
-        try:
-            r = subprocess.run(
-                ["git", "-C", "/opt/git/sigmond/sigmond",
-                 "-c", "safe.directory=*", "pull", "--ff-only"],
-                capture_output=True, text=True, timeout=30, check=False)
-            view.pulled = "up to date" if "up to date" in (r.stdout + r.stderr) \
-                else ("updated" if r.returncode == 0 else "pull failed")
-        except Exception:
-            view.pulled = "pull failed"
     try:
         from ...catalog import load_catalog
         catalog = load_catalog()
@@ -205,7 +191,7 @@ class InstallScreen(Vertical):
     def on_button_pressed(self, event: Button.Pressed) -> None:
         bid = event.button.id
         if bid == "is-refresh":
-            self._refresh(pull=True)
+            self._refresh()
         elif bid == "is-one":
             self._install_selected()
         elif bid == "is-enabled":
@@ -213,10 +199,10 @@ class InstallScreen(Vertical):
         elif bid and bid.startswith("is-profile-"):
             self._install_profile(bid[len("is-profile-"):])
 
-    def _refresh(self, pull: bool = False) -> None:
+    def _refresh(self) -> None:
         self.query_one("#is-status", Static).update(
-            "[dim]git pull + reload\u2026[/]" if pull else "[dim]loading\u2026[/]")
-        self.run_worker(lambda: _gather_catalog(pull), thread=True, name="is-gather")
+            "[dim]loading\u2026[/]")
+        self.run_worker(_gather_catalog, thread=True, name="is-gather")
 
     def on_worker_state_changed(self, event: Worker.StateChanged) -> None:
         if event.state != WorkerState.SUCCESS:
@@ -237,11 +223,10 @@ class InstallScreen(Vertical):
             return stage in ("available", "downloaded")
         pending = sum(1 for e in view.entries if _needs_install(e))
         ready = len(view.entries) - pending
-        pulled = f"  [dim](catalog: {view.pulled})[/]" if view.pulled else ""
         status.update(
             f"{len(view.entries)} entries  "
             f"\u2022  [green]{ready} built+[/]  "
-            f"\u2022  [yellow]{pending} need install[/]{pulled}")
+            f"\u2022  [yellow]{pending} need install[/]")
 
         table = self.query_one("#is-table", DataTable)
         table.clear()

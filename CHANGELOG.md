@@ -24,6 +24,16 @@ what has run on real hardware.  A release that no station has yet installed says
   as before.  `smd remove frc-contesting` gives the port back to station-web.
 - **AC0G-ND and W2NAF** ran the dashboard from a hand-made install.  Align takes it over, keeps
   its spots and its settings, and keeps port 80 answering there.
+- **hf-timestd reads WWVB's time from every second of the minute, not one.**  Over six hours on
+  AC0G-B4 and SIGMA it named the right minute 271 and 285 times out of 286, where the old decoder
+  managed 164 and 197.  Its times scatter by 72 to 79 microseconds.  WWVB still feeds nothing into the
+  station's clock; `feed_fusion` stays off (hf-timestd PR #59).
+- **ka9q-python 3.33.0** adds `ka9q listen`, which plays a radiod channel from the command line, and
+  gives `ka9q tui` the same keys as ka9q-radio's `control`.
+- **The text interface no longer reaches out to git.**  `smd tui` offered to pull new sigmond code when
+  it started, and its Install screen fetched every component.  Stations take their code from a release:
+  `smd align` shows what it holds.  The text interface gets no other changes; a web console will
+  replace it (`tasks/plan-station-console.md`, PR #125).
 
 ### How it was proven
 

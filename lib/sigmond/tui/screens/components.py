@@ -216,15 +216,6 @@ def _git_log_ahead(repo_dir: Path, n: int = 20) -> list[str]:
         return []
 
 
-def _git_fetch(repo_dir: Path) -> bool:
-    """Run git fetch origin in the background, return True on success."""
-    try:
-        r = _git(repo_dir, 'fetch', 'origin', '--prune', timeout=30)
-        return r.returncode == 0
-    except Exception:
-        return False
-
-
 def _git_commit_idx(repo_dir: Path) -> str:
     """Return total commit count for HEAD as a string, e.g. '247'."""
     try:
@@ -298,7 +289,7 @@ def _git_is_dirty(repo_dir: Path) -> tuple[bool, str]:
         return False, ""
 
 
-def _gather(topology_components: dict, do_fetch: bool = False) -> _ComponentsView:
+def _gather(topology_components: dict) -> _ComponentsView:
     """Worker: load catalog + topology, scan /opt/git/sigmond, collect git refs."""
     view = _ComponentsView()
     try:
@@ -323,23 +314,6 @@ def _gather(topology_components: dict, do_fetch: bool = False) -> _ComponentsVie
     except Exception:
         _compute_state = None
         _full_topo = None
-
-    # Collect repo dirs first so we can batch-fetch before reading state.
-    repo_dirs: list[tuple[str, Path]] = []
-    for name in sorted(catalog):
-        entry = catalog[name]
-        if not entry.repo:
-            continue
-        repo_dir = _find_repo_dir(name, entry.repo)
-        if repo_dir:
-            repo_dirs.append((name, repo_dir))
-
-    if do_fetch:
-        seen: set[Path] = set()
-        for _, rd in repo_dirs:
-            if rd not in seen:
-                seen.add(rd)
-                _git_fetch(rd)
 
     for name in sorted(catalog):
         entry = catalog[name]
@@ -887,7 +861,7 @@ class ComponentsScreen(Vertical):
             yield Button("Behind",    id="cv-filter-behind",  variant="default")
             yield Button("Dirty",     id="cv-filter-dirty",   variant="default")
             yield Button("Ahead",     id="cv-filter-ahead",   variant="default")
-        yield Static("[dim]fetching from remote…[/]", id="cv-status")
+        yield Static("[dim]loading…[/]", id="cv-status")
         table = DataTable(id="cv-table", cursor_type="row", zebra_stripes=True)
         table.add_columns(
             "Sel", "Name", "En", "Status",
@@ -900,24 +874,23 @@ class ComponentsScreen(Vertical):
             yield Button("+ Install",        id="cv-install",  variant="success")
             yield Button("↑ Update",         id="cv-update",   variant="warning")
             yield Button("⇄ Toggle enable",  id="cv-toggle",   variant="primary")
-            yield Button("⟳ Refresh",        id="cv-fetch",    variant="default")
+            yield Button("⟳ Refresh",        id="cv-refresh",    variant="default")
             yield Button("Detail…",          id="cv-detail",   variant="default")
         yield Static("", id="cv-last")
 
     def on_mount(self) -> None:
-        # Auto-fetch on first load so the table shows remote-ahead state immediately.
-        self._refresh(do_fetch=True)
+        self._refresh()
 
     # ------------------------------------------------------------------
     # data loading
     # ------------------------------------------------------------------
 
-    def _refresh(self, do_fetch: bool = False) -> None:
-        msg = "[dim]fetching from remote, then loading…[/]" if do_fetch else "[dim]loading…[/]"
+    def _refresh(self) -> None:
+        msg = "[dim]loading…[/]"
         self.query_one("#cv-status", Static).update(msg)
         topo = dict(self._topo_components)
         self.run_worker(
-            lambda: _gather(topo, do_fetch=do_fetch),
+            lambda: _gather(topo),
             thread=True, name="cv-gather",
         )
 
@@ -1127,8 +1100,8 @@ class ComponentsScreen(Vertical):
             self._render_summary()
             return
 
-        if bid == "cv-fetch":
-            self._refresh(do_fetch=True)
+        if bid == "cv-refresh":
+            self._refresh()
         elif bid == "cv-install":
             self._bulk_install()
         elif bid == "cv-update":
