@@ -37,7 +37,7 @@ sudo mkdir -p /opt/git/sigmond
 sudo chown $USER /opt/git/sigmond
 git clone https://github.com/HamSCI/sigmond /opt/git/sigmond/sigmond
 cd /opt/git/sigmond/sigmond
-git checkout v3.101
+git checkout v3.102
 ./install.sh
 ```
 
