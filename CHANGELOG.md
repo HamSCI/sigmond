@@ -14,13 +14,15 @@ what has run on real hardware.  A release that no station has yet installed says
 
 ### What moves, and why
 
-- **radiod moves onto Phil's current main** (HamSCI ka9q-radio 72920d2a → 9dc69b18).  The fork
+- **radiod moves onto Phil's current main** (HamSCI ka9q-radio 72920d2a → fae43a0e).  The fork
   now carries one patch of ours: the TS-1 pilot detector, PR #268, which Phil has not merged.
   Everything else we sent him he has merged; the RX888 serial fallback arrived as his #367.  The
   move brings 98 upstream commits, among them a CTCSS notch for FM, finer tuning steps (WFM's
   frequency offset), a FOBOS stall watchdog and a new status field for client programs.  Rob's
-  six test radiod hosts have run 9dc69b18 since 2026-12-24 19:53Z.
-- **ka9q-python follows radiod** (d4b4917 → fe28599).  Upstream added a digital-voice encoding,
+  six test radiod hosts have run the same code, as 9dc69b18, since 2026-12-24 19:53Z.  fae43a0e adds
+  no code: it records v3.101's build as a parent, so that `smd align` sees a step forward.  The
+  first update test, on 2026-12-26, refused 9dc69b18 as diverged.
+- **ka9q-python follows radiod** (d4b4917 → 7dba4cb).  Upstream added a digital-voice encoding,
   VOCODER_FRAMES = 12, so the unused sentinel after it moved from 12 to 13.  No client of ours
   reads either value.  The sweep-epoch status tags (216, 217) now come from upstream, at the
   same numbers.
