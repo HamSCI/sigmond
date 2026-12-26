@@ -2696,6 +2696,107 @@ def _install_root_text(content: str, dest: Path, mode: str = '644') -> None:
     os.unlink(tmp)
 
 
+FRC_COMPONENT = 'frc-contesting'
+
+
+def _web_front_effects():
+    """web_front's effects on this host (root)."""
+    from sigmond import web_front as wf
+
+    def write(path, text):
+        if _install_if_changed(path, text) is None:
+            raise wf.WebFrontError(f'could not write {path}')
+
+    def link(path, target):
+        _run(['mkdir', '-p', str(path.parent)], sudo=True)
+        _run(['ln', '-sfn', str(target), str(path)], sudo=True)
+
+    def page_ok(port):
+        import time
+        import urllib.request
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        for attempt in range(15):       # station-web takes seconds to start
+            if attempt:
+                time.sleep(1)
+            try:
+                with opener.open(f'http://127.0.0.1:{port}/', timeout=5) as r:
+                    if r.status == 200:
+                        return True
+            except (OSError, ValueError):
+                pass
+        return False
+
+    def run(argv):
+        try:
+            r = _run(argv, sudo=True)
+        except OSError as exc:
+            _err(f'web-front: {" ".join(argv)}: {exc}')
+            return 127
+        if r.returncode != 0:
+            _err(f'web-front: {" ".join(argv)}: {(r.stderr or "").strip()[-300:]}')
+        return r.returncode
+
+    return wf.Effects(
+        run=run, write=write, link=link, page_ok=page_ok,
+        remove=lambda p: _run(['rm', '-f', str(p)], sudo=True),
+        ensure_nginx=_ensure_nginx)
+
+
+def _web_front(want: str) -> int:
+    """`smd admin web-front on|off`, and the hooks that call it."""
+    from sigmond import web_front as wf
+    try:
+        got = (wf.turn_on if want == 'on' else wf.turn_off)(_web_front_effects())
+    except wf.WebFrontError as exc:
+        _err(f'web-front {want}: {exc}')
+        return 1
+    if got == 'on':
+        _ok(f'web-front: nginx serves port {wf.FRONT_PORT}; station-web '
+            f'answers behind it on {wf.BACK_BIND}:{wf.BACK_PORT}')
+    elif got == 'off':
+        _ok(f'web-front: station-web serves port {wf.FRONT_PORT} itself again')
+    else:
+        _ok(f'web-front: already {want}')
+    return 0
+
+
+def _web_front_after_install(name: str) -> None:
+    """The dashboard's pages need nginx on station-web's port.  Runs once
+    both are on disk, whichever came second; a failure keeps the install."""
+    from sigmond import web_front as wf
+    if name not in (FRC_COMPONENT, 'station-web'):
+        return
+    if not (wf.FRC_SNIPPET.exists() and wf.STATION_WEB_CONFIG.exists()):
+        # nginx absent when the dashboard's installer ran: no snippet yet.
+        script = (_RELEASE_BASE / FRC_COMPONENT
+                  / 'sigmond/frc-dashboard/scripts/install-nginx.sh')
+        if not (script.exists() and wf.STATION_WEB_CONFIG.exists()):
+            return
+        if not _ensure_nginx():
+            _warn('web-front: nginx did not install; /frc/ has no address yet')
+            return
+        _run(['bash', str(script)], sudo=True)
+        if not wf.FRC_SNIPPET.exists():
+            _warn(f'web-front: {script} wrote no snippet; /frc/ has no address yet')
+            return
+    if _web_front('on') != 0:
+        _warn('web-front: retry with: smd admin web-front on')
+
+
+def cmd_admin_web_front(args) -> int:
+    from sigmond import web_front as wf
+    action = getattr(args, 'web_front_action', None) or 'status'
+    if action == 'status':
+        fx = _web_front_effects()
+        on = wf.is_on(fx)
+        _info(f'web-front: {"on" if on else "off"} (port {wf.FRONT_PORT} is '
+              f'{"nginx, with station-web behind it" if on else "station-web itself"})')
+        return 0
+    if _need_root('admin'):
+        return 1
+    return _web_front(action)
+
+
 def _build_wsjtx_decoders() -> bool:
     """Build the WSJT-X decoders (jt9, wsprd) from pinned upstream source,
     optimized for this host's CPU, into the `wsjtx` decoder slot.
@@ -13937,6 +14038,8 @@ def cmd_remove(args) -> int:
                 if not resp.startswith('y'):
                     _info(f'{name}: skipped')
                     continue
+            if name == FRC_COMPONENT:
+                _web_front('off')
             rc = execute_purge(plan)
             if rc == 0:
                 _ok(f'{name}: purged')
@@ -13946,6 +14049,8 @@ def cmd_remove(args) -> int:
             continue
 
         # Default (non-purge) path: original topology+stop behaviour.
+        if name == FRC_COMPONENT and _web_front('off') != 0:
+            exit_code = 1
         _stop_component_units(name)
         removed = remove_component(name, TOPOLOGY_PATH)
         if removed:
@@ -16201,6 +16306,7 @@ def _install_single_client_run(args) -> int:
         _ok(f'{entry.name} installed successfully')
         _post_install_fixups(entry.name)
         _enable_after_install(entry, args)
+        _web_front_after_install(entry.name)
         _info(f'next: smd config init {entry.name}')
         _info(f'      smd start {entry.name}')
         return 0
@@ -37423,6 +37529,13 @@ def _build_parser() -> argparse.ArgumentParser:
     p_sec_bundle.add_argument('-p', '--passphrase', action='store_true',
         help='encrypt with a passphrase instead of recipient keys')
 
+    p_webfront = admin_sub.add_parser(
+        'web-front',
+        help='nginx on port 8000 in front of station-web, so the FRC '
+             'dashboard answers at /frc/')
+    p_webfront.add_argument('web_front_action', nargs='?', default='status',
+                            choices=('on', 'off', 'status'))
+
     p_uploader = admin_sub.add_parser(
         'uploader',
         help='single-host uploader manifest (generate /etc/hs-uploader/pipelines.toml '
@@ -38859,6 +38972,8 @@ def main() -> int:
             return psws.cmd_site_motd()
         return psws.cmd_site_status()
 
+    if args.command == 'web-front':
+        return cmd_admin_web_front(args)
     if args.command == 'uploader':
         up_cmd = getattr(args, 'uploader_command', None)
         if up_cmd in (None, 'help'):

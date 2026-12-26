@@ -117,6 +117,18 @@ start_priority  = 220
 # "client" because in this catalog "server" has meant not-contract-conformant
 # (see test_server_entry_has_no_contract_or_install_script).
 
+[client.frc-contesting]
+kind            = "client"
+description     = "FRC contesting and DXing dashboard: band openings from this station's spots, at /frc/"
+repo            = "https://github.com/HamSCI/frc_contesting"
+uses            = ["ka9q-python"]
+# Reads the shared sink psk-recorder and wspr-recorder write, and answers on
+# station-web's port through nginx (smd admin web-front).
+requires        = ["station-web"]
+contract        = "0.8"
+install_script  = "/opt/git/sigmond/frc-contesting/scripts/install.sh"
+start_priority  = 230
+
 [client.mag-recorder]
 kind            = "client"
 description     = "RM3100 magnetometer recorder + PSWS uploader (non-radiod, §16 'other')"
@@ -402,7 +414,9 @@ local_radiod_infra = ["igmp-querier", "gpsdo-monitor", "ka9q-web"]
 # Discretionary HF-science clients: NOT installed by default.  `smd bringup
 # dasi2 --with-optional` adds them; `smd install <name>` installs+enables one
 # on demand (install implies enable — see bin/smd _enable_after_install).
-optional           = ["hf-tec", "superdarn-sounder"]
+# frc-contesting: standard on every station by Michael's decision (2026-12-26);
+# it moves to `clients` once bring-up turns the web front on.
+optional           = ["hf-tec", "superdarn-sounder", "frc-contesting"]
 
 [profile.wd]
 description        = "WsprDaemon replacement — local radiod, WSPR + FT8/FT4 spots, ka9q-web; hf-timestd only where WD recorded WWV"
@@ -433,7 +447,7 @@ optional           = ["gpsdo-monitor"]
 description        = "Decode-only station — clients against a REMOTE radiod (no local ka9q-radio/web)"
 clients            = ["hf-timestd", "wspr-recorder", "psk-recorder", "hfdl-recorder", "chirp-recorder", "station-web"]
 local_radiod_infra = []
-optional           = ["mag-recorder", "hf-tec", "superdarn-sounder"]
+optional           = ["mag-recorder", "hf-tec", "superdarn-sounder", "frc-contesting"]
 
 [profile.radiod-only]
 description        = "Radiod-only host — radiod for local SDRs, consumed by a decoder host on the LAN (no clients; uploads only its own station report)"

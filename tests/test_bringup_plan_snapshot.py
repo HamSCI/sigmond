@@ -19,6 +19,7 @@ sort_keys=True), stdin from /dev/null (so `configure radiod` takes
 --non-interactive, as under pytest).  `snapshot_of()` below is that script's
 loop; regenerate only with the base's code, never with this tree's.
 """
+import dataclasses
 import itertools
 import json
 import sys
@@ -107,12 +108,35 @@ def _codar_swapped(base_steps):
 def test_every_profile_with_clients_plans_exactly_as_at_the_base():
     want = {k: _codar_swapped(v) for k, v in
             json.loads(SNAPSHOT.read_text()).items()}
-    got = json.loads(json.dumps(snapshot_of(
-        profiles_with_clients(REPO / "etc" / "catalog.toml"))))
+    got = json.loads(json.dumps(snapshot_of(without_frc(
+        profiles_with_clients(REPO / "etc" / "catalog.toml")))))
     got = {k: _as_base(v) for k, v in got.items()}
     assert sorted(got) == sorted(want)
     for key in sorted(want):
         assert got[key] == want[key], key
+
+
+# The third deliberate change (v3.103, Michael 2026-12-26): frc-contesting is
+# an optional client of dasi2 and client.  The base comparison leaves it out;
+# the test below holds it to steps of its own.
+FRC = "frc-contesting"
+
+
+def without_frc(profiles):
+    return [dataclasses.replace(p, optional=tuple(c for c in p.optional if c != FRC))
+            for p in profiles]
+
+
+def test_the_frc_dashboard_only_adds_steps_that_name_it():
+    profiles = profiles_with_clients(REPO / "etc" / "catalog.toml")
+    without, got = snapshot_of(without_frc(profiles)), snapshot_of(profiles)
+    added = 0
+    for key, steps in got.items():
+        rest = [s for s in steps if FRC not in s[0]]
+        added += len(steps) - len(rest)
+        # A shared step may list it among its names; its label stays.
+        assert [s[0] for s in rest] == [s[0] for s in without[key]], key
+    assert added
 
 
 def test_the_snapshot_covers_every_profile_with_clients():
