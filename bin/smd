@@ -12189,6 +12189,45 @@ def _align_identity_lines() -> list:
     return out
 
 
+def _align_yield_to_radiod(*, service_cpu_set=None, setaffinity=None,
+                           setpriority=None, run=subprocess.run,
+                           euid=None, pid=None) -> None:
+    """Lower `smd align --apply`'s own priority before any step, so every
+    build it starts (install.sh, venvs, ka9q-radio make, the native decoders)
+    inherits it: nice 19, best-effort I/O at its lowest level, and only the
+    services' CPUs, never radiod's.  The old radiod keeps recording while
+    align builds; on KPH2 (2026-12-24 14:17:50Z) the builds cost it 15 FFT
+    blocks (Rob, bus 20261225T005135Z).  Best-effort rather than idle I/O:
+    the recorders write all the time, and idle I/O could stall a build for
+    as long as they do.  Never fails the align; acts only as root, as align
+    --apply runs on a station."""
+    euid = os.geteuid() if euid is None else euid
+    if euid != 0:
+        return
+    pid = os.getpid() if pid is None else pid
+    from sigmond.cpu import _cpus_to_range_str
+    try:
+        (setpriority or os.setpriority)(os.PRIO_PROCESS, 0, 19)
+    except OSError as exc:
+        print(f'  builds: could not lower CPU priority ({exc})')
+    status, detail = (service_cpu_set or _service_cpu_set)()
+    if status == 'ok':
+        cpus = set(detail.other_cpus)
+        try:
+            (setaffinity or os.sched_setaffinity)(0, cpus)
+            print(f'  builds: on the services\' CPUs {_cpus_to_range_str(sorted(cpus))}, '
+                  f'nice 19, low I/O priority (radiod\'s cores stay free)')
+        except OSError as exc:
+            print(f'  builds: could not keep them off radiod\'s cores ({exc}); nice 19 only')
+    else:
+        print(f'  builds: nice 19, low I/O priority; CPUs not pinned ({detail})')
+    try:
+        run(['ionice', '-c2', '-n7', '-p', str(pid)],
+            capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+
+
 def cmd_align(args) -> int:
     """`smd align` — how far this station sits from the latest blessed release.
 
@@ -12237,6 +12276,7 @@ def cmd_align(args) -> int:
     if getattr(args, 'verify', False):
         return _align_verify(args)
     if getattr(args, 'apply', False):
+        _align_yield_to_radiod()
         _align_station_sink()
         rc = _align_apply(args)
         _align_station_uploader()
