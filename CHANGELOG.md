@@ -10,7 +10,7 @@ what has run on real hardware.  A release that no station has yet installed says
 
 ---
 
-## sigmond v3.101 (draft)
+## sigmond v3.101 — blessed 2026-12-26
 
 ### What moves, and why
 
@@ -94,7 +94,7 @@ what has run on real hardware.  A release that no station has yet installed says
   at a chunk's start.  On AC0G-B4, in the 24 h before the fix, 446 of 864 chunks had dropped
   samples.  Now seams follow radiod's sample counter, each chunk records `seam_label_offset_ns`,
   and the archive warns when the label drifts past 50 ms and moves the seam to match.  AC0G-B4
-  runs it since 2026-12-23 15:53Z; that bench decides the bless.
+  has run it since 2026-12-23 15:53Z, and no chunk has dropped a sample since.
 - **Stations keep the global ionosphere maps, and physics uses them as a TEC anchor**
   (hamsci-dsp 22639a2 → 40b677d, 0.21.1; hamsci-physics 0a7826b → e993d39; the same
   hf-timestd move).
@@ -142,9 +142,32 @@ what has run on real hardware.  A release that no station has yet installed says
 
 ### How it was proven
 
-Rob's tuning: its own tests, and the four test systems.  The station heartbeat: its tests, and
-the review before PR #123 merged.  The work carried from v3.100.2 was proven there: its
-tests, the AC0G-SIGMA canary, and the roll to 12 stations on 2026-12-24.
+- The image builder passed candidate 2 (sigmond ba3e7d97, sigmond-proxmox 12da3a5) on
+  2026-12-24.  Its nested test installed v3.101 from scratch, its update test carried a v3.100
+  station forward and back, and a fresh Debian machine installed it from the bare-metal guide.
+  sigmond's full test suite passed: 10,826 tests, no failures.
+- Two stations ran the release before the bless, AC0G-SIGMA on bare metal and AC0G-B4 under
+  Proxmox.  Both aligned between 23:03Z and 23:34Z on 2026-12-24.  Over the next 20 hours no
+  service failed, the kernel killed nothing for want of memory, radiod logged no late FFT, and
+  T6 kept timing authority.
+- **The archive seams hold.**  In the 24 h before the fix, SIGMA dropped samples in 402 of 864
+  chunks and left holes in 448.  In 20 h of v3.101, SIGMA and B4 did neither in 720 chunks each.
+- A power cut ended the watch at 19:54Z on 2026-12-25.  B4 came back at 01:26Z with nobody
+  touching it, and ran clean for the next six hours.  SIGMA's receiver stayed off the USB bus
+  until Michael unplugged it and moved it to another hub at 07:30Z.
+- The image builder went down in the same cut, in the middle of another test, so the nested test
+  ran once more on the same image on 2026-12-26.
+- Rob's tuning rests on its own tests and the four test systems.  The work carried from v3.100.2
+  was proven there.
+
+**Known faults, none new in v3.101:**
+
+- After radiod restarts, psk-recorder can misread some channels until someone restarts it.  On
+  SIGMA, 5 FT8 and FT4 channels broke on every packet for about three minutes.
+- hf-timestd records the first radiod it finds on the network when its own does not answer.
+  SIGMA archived a neighbouring receiver's signal under its own name for 11 hours.  Only a site
+  with more than one radiod can meet this.
+- A station that still holds a retired codar-sounder checkout reports itself INVALID.
 
 ## sigmond v3.100.2
 
