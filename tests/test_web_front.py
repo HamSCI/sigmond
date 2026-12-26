@@ -222,3 +222,40 @@ def test_nginx_accepts_the_site(tmp_path):
     r = subprocess.run(["/usr/sbin/nginx", "-t", "-c", str(tmp_path / "n"),
                         "-e", "stderr"], capture_output=True, text=True)
     assert r.returncode == 0, r.stderr
+
+
+def test_no_page_through_nginx_puts_everything_back(host):
+    real = host.page_ok
+    host.fx.page_ok = lambda p: real(p) and host.ports.get(p) != "nginx"
+    with pytest.raises(wf.WebFrontError, match="no page on port 8000.*put back as it was$"):
+        wf.turn_on(host.fx)
+    assert host.ports == {8000: "station-web"} and host.cfg.read_text() == CFG
+
+
+def test_a_later_change_to_the_site_keeps_the_saved_bind(tmp_path):
+    h = Host(tmp_path, cfg='[web]\nbind = "192.168.1.5"\nport = 8000\n', frc=False)
+    wf.turn_on(h.fx)
+    h.fx.at(wf.FRC_SNIPPET).write_text("location /frc/ {}\n")
+    assert wf.turn_on(h.fx) == "on"
+    wf.turn_off(h.fx)
+    assert wf.read_web(h.cfg.read_text()) == ("192.168.1.5", 8000)
+
+
+@pytest.mark.parametrize("lost", ["nginx", "station-web"])
+def test_on_repairs_a_page_that_stopped_answering(host, lost):
+    wf.turn_on(host.fx)
+    host._take(lost, None)
+    assert wf.turn_on(host.fx) == "on"
+    assert host.ports == {8000: "nginx", 8001: "station-web"}
+
+
+def test_a_config_write_that_dies_halfway_is_put_back(host):
+    def write(p, text):
+        p.write_text(text)
+        if p == host.cfg and "8001" in text:
+            host._take("station-web", None)     # it reread the file and left
+            raise KeyboardInterrupt
+    host.fx.write = write
+    with pytest.raises(KeyboardInterrupt):
+        wf.turn_on(host.fx)
+    assert host.cfg.read_text() == CFG and host.ports == {8000: "station-web"}
