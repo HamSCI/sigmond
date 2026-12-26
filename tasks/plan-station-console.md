@@ -131,7 +131,7 @@ values themselves.
 | | Operator | Project |
 |---|---|---|
 | Who | the person who looks after this station | Michael, Rob, and those they name |
-| May do | restart, start, stop, add, remove and configure clients; ask for a fresh check | all of that, and updates, CPU placement, radiod, backup and restore, remote access |
+| May do | restart, start, stop, add, remove and configure clients; ask for a fresh check; update the station to the newest blessed release | all of that, and test versions, going back to an older one, CPU placement, radiod, backup and restore, remote access |
 | Session lasts | 30 days | 1 hour |
 
 `smd console sessions` lists who has signed in, and `smd console revoke` ends one session or all.
@@ -176,7 +176,8 @@ nginx enforces this, and sigmond-jobs doesn't rely on it: a session still has to
 | Remove a client | `smd component remove` | operator | needs a plan view without `--purge`; the console never purges |
 | Change a setting | `smd config set` | operator | new, see below |
 | Uploads on or off | `smd config upload`, `smd sink` | operator | yes |
-| Update the station | `smd align`, then `--apply` | project | yes |
+| Update to the newest blessed release | `smd align`, then `--apply` | operator | yes |
+| Install a test version, or go back to an older one | `smd align --manifest`, `--release`, `--allow-rollback` | project | yes |
 | CPU placement | `smd admin diag cpu-affinity` | project | yes |
 | Backup, restore | `smd config backup`, `restore` | project | yes |
 | Remote access | `smd remote on`, `off` | project | yes; the page warns before `off` cuts its own branch |
@@ -187,6 +188,20 @@ labels and RX888 settings, version policy, its general settings form, activating
 and a git pull when it starts.  Tuning, SDR settings and the settings form become `smd` commands
 before the console offers them.  `smd align` has replaced version policy, and `smd remote` covers
 remote access.  The git pull goes away, because stations take their code from a release.
+
+### An operator may update the station
+
+When a new release appears, the Station page says so and offers it.  The operator sees the dry run
+first: what moves, which recorders restart, and whether radiod restarts, which stops all recording for
+about a minute.  Then they confirm.
+
+The console gives an operator one version to choose, the newest release the project has blessed.
+They can't name another version or go back to an older one.  So a stolen operator session
+could, at worst, install a tested release at a bad moment.
+
+An update takes 10 to 30 minutes on a busy station.  If it stops partway, the page says what moved,
+what didn't, and which programs still run the old code, and it tells the operator to call us.  `smd align`
+prints all of that today.
 
 ### Settings need the client's help
 
@@ -232,7 +247,7 @@ Each step ships alone and leaves the station better than it found it.
 3. **Sign-in and the job service,** with four actions: restart, start, stop, and the align dry run.
    Read-only pages for logs, the verifier and resources.
 4. **Clients.**  Add, remove, upload switches, and settings for psk-recorder first.
-5. **System and Radio.**  Align with `--apply`, CPU placement, backup, then the new radiod commands.
+5. **System and Radio.**  Updates with `--apply`, for operators too, CPU placement, backup, then the new radiod commands.
 6. **Pages that clients declare.**
 7. **First install in the browser,** on our image only.  Bare metal keeps the command line.
 8. **Retire the text interface.**  `smd tui` prints the console's address.  Two commands borrow
@@ -264,7 +279,9 @@ align dry run, all from the browser.  Each shows its command and its output.  Th
 break it:
 
 - An expired, reused or altered link signs nobody in.
-- An operator's session can't start an align, even with a hand-made request to station-web.
+- An operator's session can update to the newest blessed release, and can't install a test version,
+  name a version or go back, even with a hand-made request to station-web.
+- An update that stops partway leaves a page that says what happened and what to do.
 - A recorder's account can't open the job socket.
 - A client name such as `x; reboot` gets refused before any command runs.
 - Another web site can't start an action in a signed-in browser.
@@ -288,22 +305,21 @@ This list comes from us, not from operators.  We would like him to strike, add a
 8. See that the station's data arrived, and when.
 9. Turn uploads off and on.
 10. Know how much disk remains, in days.
-11. Take the update when a new release appears.  As designed, only the project role may do this.
-    Should an operator?
+11. Take the update when a new release appears.
 
 ## What Michael decided, 2026-12-26
 
 1. Two roles, operator and project.  Someone with an ssh key makes a one-time link; the browser
    then stays signed in.  Public sites show viewing pages on their own network and take changes
    only through remote access.
-2. First install runs in the browser on our image, later.  Bare metal keeps the command line.
-3. The text interface gets no more fixes, apart from removing its git pull.
-4. ka9q-web, the magnetometer page and the FRC dashboard appear as they stand.
-5. We draft the operator's list, and Nathaniel corrects it.
+2. An operator may update the station to the newest blessed release.
+3. First install runs in the browser on our image, later.  Bare metal keeps the command line.
+4. The text interface gets no more fixes, apart from removing its git pull.
+5. ka9q-web, the magnetometer page and the FRC dashboard appear as they stand.
+6. We draft the operator's list, and Nathaniel corrects it.
 
 ## Still open
 
 - HTTPS on a home network.
 - Whether ka9q-web should need a sign-in to retune (Michael and Rob).
 - Rob's view of the nginx layout and of the job service.
-- Whether an operator may update the station (item 11 above).
