@@ -121,6 +121,11 @@ start_priority  = 220
 kind            = "client"
 description     = "FRC contesting and DXing dashboard: band openings from this station's spots, at /frc/"
 repo            = "https://github.com/HamSCI/frc_contesting"
+# AC0G-ND and W2NAF were set up by hand from the fork (2026-12-24).
+replaces        = ["https://github.com/mijahauan/frc_contesting"]
+# Standard on every station that shows pages and records spots (Michael,
+# 2026-12-26); topology `enabled = false` keeps it off.
+standard_with   = ["station-web", "psk-recorder"]
 uses            = ["ka9q-python"]
 # Reads the shared sink psk-recorder and wspr-recorder write, and answers on
 # station-web's port through nginx (smd admin web-front).
@@ -409,14 +414,12 @@ description        = "DASI2 grant core station (GRAPE + WSPR + PSK + magnetomete
 # 2026-12-21; [deprecated.codar-sounder] above).
 # They ran on stations whose topology never listed them, which held their
 # uploads at `fill` with nothing saying why (K3LR, UACNJ, W2NAF, WB6CXC).
-clients            = ["hf-timestd", "wspr-recorder", "psk-recorder", "mag-recorder", "gmag-webui", "meteor-scatter", "hamsci-physics", "hfdl-recorder", "chirp-recorder", "station-web"]
+clients            = ["hf-timestd", "wspr-recorder", "psk-recorder", "mag-recorder", "gmag-webui", "meteor-scatter", "hamsci-physics", "hfdl-recorder", "chirp-recorder", "station-web", "frc-contesting"]
 local_radiod_infra = ["igmp-querier", "gpsdo-monitor", "ka9q-web"]
 # Discretionary HF-science clients: NOT installed by default.  `smd bringup
 # dasi2 --with-optional` adds them; `smd install <name>` installs+enables one
 # on demand (install implies enable — see bin/smd _enable_after_install).
-# frc-contesting: standard on every station by Michael's decision (2026-12-26);
-# it moves to `clients` once bring-up turns the web front on.
-optional           = ["hf-tec", "superdarn-sounder", "frc-contesting"]
+optional           = ["hf-tec", "superdarn-sounder"]
 
 [profile.wd]
 description        = "WsprDaemon replacement — local radiod, WSPR + FT8/FT4 spots, ka9q-web; hf-timestd only where WD recorded WWV"
@@ -445,9 +448,9 @@ optional           = ["gpsdo-monitor"]
 
 [profile.client]
 description        = "Decode-only station — clients against a REMOTE radiod (no local ka9q-radio/web)"
-clients            = ["hf-timestd", "wspr-recorder", "psk-recorder", "hfdl-recorder", "chirp-recorder", "station-web"]
+clients            = ["hf-timestd", "wspr-recorder", "psk-recorder", "hfdl-recorder", "chirp-recorder", "station-web", "frc-contesting"]
 local_radiod_infra = []
-optional           = ["mag-recorder", "hf-tec", "superdarn-sounder", "frc-contesting"]
+optional           = ["mag-recorder", "hf-tec", "superdarn-sounder"]
 
 [profile.radiod-only]
 description        = "Radiod-only host — radiod for local SDRs, consumed by a decoder host on the LAN (no clients; uploads only its own station report)"

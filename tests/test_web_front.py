@@ -63,7 +63,8 @@ class Host:
         if argv[:2] == ["systemctl", "restart"]:
             return self._take("station-web", wf.read_web(self.cfg.read_text())[1])
         if argv[1:] == ["reload-or-restart", "nginx"]:
-            return self._take("nginx", 8000 if self.fx.at(wf.LINK).exists() else None)
+            return self._take("nginx", 8000 if self.fx.at(wf.LINK).exists()
+                              or self.fx.at(wf.HAND_LINK).exists() else None)
         if argv[1:] == ["stop", "nginx"]:
             return self._take("nginx", None)
         return 0
@@ -222,6 +223,85 @@ def test_nginx_accepts_the_site(tmp_path):
     r = subprocess.run(["/usr/sbin/nginx", "-t", "-c", str(tmp_path / "n"),
                         "-e", "stderr"], capture_output=True, text=True)
     assert r.returncode == 0, r.stderr
+
+
+# The directives of the site on AC0G-ND and W2NAF, 2026-12-24.
+HAND = open(__file__.rsplit("/", 1)[0] + "/fixtures/hand-made-station-web.conf").read()
+
+
+@pytest.fixture
+def hand(tmp_path):
+    h = Host(tmp_path, cfg='[web]\nbind = "127.0.0.1"\nport = 8001\n')
+    for p in (wf.HAND_SITE, wf.HAND_LINK):
+        h.fx.at(p).parent.mkdir(parents=True, exist_ok=True)
+    h.fx.at(wf.HAND_SITE).write_text(HAND)
+    h.link(h.fx.at(wf.HAND_LINK), wf.HAND_SITE)
+    h.ports = {8000: "nginx", 8001: "station-web"}
+    return h
+
+
+def test_the_hand_made_site_is_taken_over(hand):
+    assert wf.turn_on(hand.fx) == "on"
+    assert not hand.fx.at(wf.HAND_LINK).is_symlink() and wf.is_on(hand.fx)
+    assert hand.fx.at(wf.HAND_SITE).read_text() == HAND
+    assert not [c for c in hand.calls if "station-web" in c]      # never restarted
+    assert "listen 80 default_server;" in hand.fx.at(wf.SITE).read_text()
+    # Port 80 stays on every later run, and nothing changes again.
+    assert wf.turn_on(hand.fx) == "unchanged"
+    wf.turn_off(hand.fx)
+    assert hand.ports == {8000: "station-web"}
+
+
+def test_a_takeover_that_fails_leaves_the_hand_made_site(hand):
+    real, first = hand.run, []
+
+    def once(argv):
+        if argv[:2] == ["nginx", "-t"] and not first:
+            first.append(1)
+            return 1
+        return real(argv)
+    hand.fx.run = once
+    with pytest.raises(wf.WebFrontError, match="put back as it was"):
+        wf.turn_on(hand.fx)
+    assert hand.fx.at(wf.HAND_LINK).read_text() == HAND
+    assert not wf.is_on(hand.fx)
+
+
+def test_an_edited_hand_made_site_is_the_operators(hand):
+    hand.fx.at(wf.HAND_SITE).write_text(HAND.replace("1h", "2h"))
+    with pytest.raises(wf.WebFrontError, match="already listens"):
+        wf.turn_on(hand.fx)
+    assert hand.fx.at(wf.HAND_LINK).is_symlink()
+
+
+def test_a_takeover_cut_short_is_finished_later(hand):
+    wf.turn_on(hand.fx)
+    hand.link(hand.fx.at(wf.HAND_LINK), wf.HAND_SITE)     # both linked: it died between
+    assert wf.turn_on(hand.fx) == "on"
+    assert not hand.fx.at(wf.HAND_LINK).is_symlink()
+
+
+def test_a_link_to_some_other_file_is_the_operators(hand, tmp_path):
+    (tmp_path / "mine.conf").write_text(HAND)
+    hand.fx.at(wf.HAND_SITE).unlink()
+    hand.fx.at(wf.HAND_LINK).unlink()
+    hand.fx.at(wf.HAND_LINK).symlink_to(tmp_path / "mine.conf")
+    with pytest.raises(wf.WebFrontError, match="already listens"):
+        wf.turn_on(hand.fx)
+
+
+def test_a_plain_station_gets_no_port_80(host):
+    wf.turn_on(host.fx)
+    assert "listen 80 " not in host.fx.at(wf.SITE).read_text()
+
+
+def test_viewers_keep_their_websockets():
+    text = wf.site_text(frc=False)
+    root, viewer = text.split("location /viewer/ {")
+    for block in (root, viewer):
+        assert "proxy_set_header Upgrade $http_upgrade;" in block
+        assert "proxy_set_header Connection $sigmond_front_connection;" in block
+    assert "proxy_buffering off;" in viewer
 
 
 def test_no_page_through_nginx_puts_everything_back(host):

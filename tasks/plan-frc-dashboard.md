@@ -1,7 +1,20 @@
 # Plan: sigmond installs and updates the FRC contesting dashboard
 
-**Status:** proposed 2026-12-26; nothing built. Waits on three decisions (below) and on
-HamSCI/frc_contesting PR #79.
+**Status:** built 2026-12-26 on branch `frc-contesting`, for v3.103; no station has run it.
+HamSCI/frc_contesting PR #79 merged into `dashboard-integration` on 2026-12-26; PR #80 carries the
+component's root `deploy.toml` and `scripts/install.sh`. Before release: #80 merged, the release row
+moved to a HamSCI commit, the station-web menu link, and the rig ladder.
+
+Michael decided (2026-12-26): standard on every station, nginx on port 8000, the menu link always
+shown. Built as:
+
+- `standard_with = ["station-web", "psk-recorder"]` in the catalog. Where topology enables both and
+  does not name `frc-contesting`, `smd align --apply` installs, enables and starts it. Topology
+  `enabled = false` keeps it off.
+- `clients` of the `dasi2` and `client` profiles, so bring-up installs it. `wd` and `base` leave it out;
+  align adds it there only if the station runs both parents.
+- `lib/sigmond/web_front.py` writes the nginx site, and takes over the hand-made one on AC0G-ND and
+  W2NAF, which it knows by its hash. An edited copy counts as the operator's own and stays.
 
 ## Why
 

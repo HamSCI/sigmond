@@ -117,7 +117,8 @@ class TestLoadCatalog:
         with open(REPO_CATALOG, 'rb') as fh:
             cat = tomllib.load(fh)
         clients = cat['profile']['dasi2']['clients']
-        assert clients[-1] == 'station-web'
+        # The FRC dashboard answers through station-web's port, so it follows.
+        assert clients[-2:] == ['station-web', 'frc-contesting']
         assert clients.index('station-web') > clients.index('hamsci-physics')
 
     def test_station_web_last_in_every_station_profile(self):
@@ -125,7 +126,9 @@ class TestLoadCatalog:
         with open(REPO_CATALOG, 'rb') as fh:
             cat = tomllib.load(fh)
         for name in ('dasi2', 'base', 'client'):
-            assert cat['profile'][name]['clients'][-1] == 'station-web', name
+            clients = [c for c in cat['profile'][name]['clients']
+                       if c != 'frc-contesting']
+            assert clients[-1] == 'station-web', name
 
     def test_every_late_client_belongs_to_a_profile(self):
         """Spec §17: a client no profile names is INSTALLABLE BUT NEVER

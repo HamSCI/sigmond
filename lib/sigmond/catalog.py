@@ -99,6 +99,15 @@ def replacements_due(enabled, deprecated: dict) -> dict:
     return out
 
 
+def standard_due(components, catalog: dict) -> dict:
+    """{name: its ``standard_with``} for every catalog entry that belongs on
+    this station and that topology's ``components`` says nothing about."""
+    on = {n for n, c in components.items() if c.enabled}
+    return {name: e.standard_with for name, e in sorted(catalog.items())
+            if e.standard_with and name not in components
+            and on.issuperset(e.standard_with)}
+
+
 @dataclass(frozen=True)
 class CatalogEntry:
     """A known client or server in the HamSCI suite."""
@@ -126,6 +135,10 @@ class CatalogEntry:
     """Repo URLs this entry's ``repo`` takes over from.  `smd align --apply`
     repoints a checkout whose origin is one of these (align_apply.
     repoint_origins); any other origin mismatch is still refused."""
+    standard_with: tuple[str, ...] = ()
+    """Standard wherever topology enables all of these: `smd align --apply`
+    installs, enables and starts it there (``standard_due``).  A topology that
+    names the component itself, on or off, decides instead."""
     services: tuple[str, ...] = ()
     """systemd units the entry owns even when its kind is "library"
     (hs-uploader).  A NAMED `smd start|stop|restart` acts on them directly
@@ -249,6 +262,7 @@ def _entry_from_toml_block(name: str, cfg: dict) -> CatalogEntry:
         pin=cfg.get('pin') or None,
         services=tuple(cfg.get('services', ())),
         replaces=tuple(cfg.get('replaces', ())),
+        standard_with=tuple(cfg.get('standard_with', ())),
     )
 
 
@@ -280,6 +294,8 @@ def _entry_to_block(entry: CatalogEntry) -> dict:
         block['services'] = list(entry.services)
     if entry.replaces:
         block['replaces'] = list(entry.replaces)
+    if entry.standard_with:
+        block['standard_with'] = list(entry.standard_with)
     return block
 
 

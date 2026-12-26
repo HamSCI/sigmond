@@ -2760,27 +2760,30 @@ def _web_front(want: str) -> int:
     return 0
 
 
-def _web_front_after_install(name: str) -> None:
+def _web_front_after_install(name: str) -> bool:
     """The dashboard's pages need nginx on station-web's port.  Runs once
-    both are on disk, whichever came second; a failure keeps the install."""
+    both are on disk, whichever came second; a failure keeps the install.
+    False when it failed."""
     from sigmond import web_front as wf
     if name not in (FRC_COMPONENT, 'station-web'):
-        return
+        return True
     if not (wf.FRC_SNIPPET.exists() and wf.STATION_WEB_CONFIG.exists()):
         # nginx absent when the dashboard's installer ran: no snippet yet.
         script = (_RELEASE_BASE / FRC_COMPONENT
                   / 'sigmond/frc-dashboard/scripts/install-nginx.sh')
         if not (script.exists() and wf.STATION_WEB_CONFIG.exists()):
-            return
+            return True
         if not _ensure_nginx():
             _warn('web-front: nginx did not install; /frc/ has no address yet')
-            return
+            return False
         _run(['bash', str(script)], sudo=True)
         if not wf.FRC_SNIPPET.exists():
             _warn(f'web-front: {script} wrote no snippet; /frc/ has no address yet')
-            return
+            return False
     if _web_front('on') != 0:
         _warn('web-front: retry with: smd admin web-front on')
+        return False
+    return True
 
 
 def cmd_admin_web_front(args) -> int:
@@ -11431,6 +11434,11 @@ def _align_apply(args) -> int:
             native_rebuilt={b for b in native_ran
                             if b in align_apply.NATIVE_COMPONENTS})
         failures = [f'{s.component} rebuild failed' for s in web_failed]
+        # After make_live: station-web already runs the release's code.
+        if live_rc == 0 and not old_code and _align_standard_clients(
+                no_restart=no_restart, base=base):
+            failures.append('a newly standard client did not start, or its page '
+                            'has no address')
         if web_migration_failed:
             failures.append('ka9q-web migration to 2.91 failed')
         if native_failed:
@@ -12008,6 +12016,79 @@ def _align_make_live(args, rel, move_steps, *, base, catalog, now,
     return 1 if (bad or loud or not checks_ok) else 0
 
 
+def _align_standard_due() -> dict:
+    """`catalog.standard_due` for this station; {} when either file cannot be
+    read, or for a component the site manages by hand."""
+    from sigmond.catalog import load_catalog, standard_due
+    from sigmond.topology import load_topology
+    if not TOPOLOGY_PATH.exists():
+        return {}
+    try:
+        due = standard_due(load_topology(TOPOLOGY_PATH).components, load_catalog())
+    except (OSError, ValueError):
+        return {}
+    local = _locally_managed() if due else ()
+    return {n: w for n, w in due.items() if n not in local}
+
+
+def _align_standard_clients(*, no_restart: bool, base='/opt/git/sigmond',
+                            run=None) -> bool:
+    """Enable and start each client that became standard here
+    (`catalog.standard_due`) and now has its checkout, then put the FRC
+    dashboard behind nginx.  True when something failed; the station keeps
+    the pages it had.
+
+    A restart, never a mere start: a station that ran the hand-made install
+    still holds the old code (AC0G-ND, W2NAF).  Under --no-restart nothing
+    changes, and the next align does it."""
+    due = [n for n in _align_standard_due() if (Path(base) / n / '.git').exists()]
+    if no_restart:
+        if due:
+            print(f'  {", ".join(due)}: installed, not enabled (--no-restart)')
+        return False
+    run = run or subprocess.run
+    failed = False
+    for name in due:
+        try:
+            _topology_enable(name)
+        except Exception as exc:
+            print(f'  {name}: could not enable in topology: {exc}')
+            failed = True
+            continue
+        units = _align_service_units(_align_services().get(name) or [])
+        for verb in ('enable', 'restart'):
+            r = _align_run(['systemctl', verb, *units], run=run, timeout=120,
+                           action=f'systemctl {verb} {name}')
+            if r.returncode != 0:
+                print(f'  {name}: systemctl {verb} failed: {(r.stderr or "").strip()}')
+                failed = True
+                break
+        else:
+            print(f'  {name}: enabled and started')
+    if FRC_COMPONENT in _enabled_components(_load_topology(TOPOLOGY_PATH)):
+        failed = not _web_front_after_install(FRC_COMPONENT) or failed
+    return failed
+
+
+def _keep_standard_off(name: str) -> bool:
+    """After `smd remove`: a standard client that topology no longer names
+    would come back with the next align, so say off instead."""
+    from sigmond.catalog import load_catalog
+    from sigmond.topology import set_component_enabled
+    entry = load_catalog().get(name)
+    if entry is None or not entry.standard_with:
+        return False
+    set_component_enabled(name, False, TOPOLOGY_PATH)
+    return True
+
+
+def _topology_enable(name: str) -> None:
+    from sigmond.catalog import load_catalog
+    from sigmond.topology import set_component_enabled
+    set_component_enabled(name, True, TOPOLOGY_PATH,
+                          description=load_catalog()[name].description)
+
+
 def _align_missing_notes(plan, args) -> tuple:
     """(plan, skip): each `missing` item's note says whether --apply installs
     it or skips it (align.missing_decision), and ``skip`` names the skipped
@@ -12020,6 +12101,7 @@ def _align_missing_notes(plan, args) -> tuple:
         enabled = set()
     flag = bool(getattr(args, 'install_missing', False))
     participate = _station_participates()
+    standard = _align_standard_due()
     try:
         from sigmond.catalog import load_deprecated, replacements_due
         replacing = replacements_due(enabled, load_deprecated())
@@ -12031,10 +12113,15 @@ def _align_missing_notes(plan, args) -> tuple:
             install, why = align.missing_decision(it.component, enabled=enabled,
                                                   install_missing=flag,
                                                   participate=participate,
-                                                  replacing=replacing)
+                                                  replacing=replacing,
+                                                  standard=standard)
             if not install:
                 skip.add(it.component)
             it = dataclasses.replace(it, note=why)
+        elif it.component in standard and it.status in ('current', 'move', 'forward'):
+            # Installed by hand before sigmond knew it (AC0G-ND, W2NAF).
+            it = dataclasses.replace(it, note='; '.join(
+                n for n in (it.note, 'would enable in topology') if n))
         out.append(it)
     return out, skip
 
@@ -14043,6 +14130,7 @@ def cmd_remove(args) -> int:
             rc = execute_purge(plan)
             if rc == 0:
                 _ok(f'{name}: purged')
+                _keep_standard_off(name)
             else:
                 _err(f'{name}: purge encountered errors')
                 exit_code = rc
@@ -14053,7 +14141,9 @@ def cmd_remove(args) -> int:
             exit_code = 1
         _stop_component_units(name)
         removed = remove_component(name, TOPOLOGY_PATH)
-        if removed:
+        if _keep_standard_off(name):
+            _ok(f'{name}: units stopped; off in topology, so align leaves it off')
+        elif removed:
             _ok(f'{name}: removed from topology + units stopped')
         else:
             _info(f'{name}: not in topology (units stopped if any were running)')

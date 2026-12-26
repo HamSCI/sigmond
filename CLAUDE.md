@@ -567,7 +567,7 @@ Clients split into a **core set** that installs by default and a
 **discretionary set** installed at the operator's choice.  This is encoded in
 the catalog profiles (`etc/catalog.toml`): `[profile.dasi2].clients` is the core
 (hf-timestd, wspr-recorder, psk-recorder, mag-recorder, gmag-webui, meteor-scatter,
-hamsci-physics, hfdl-recorder, chirp-recorder, station-web) and
+hamsci-physics, hfdl-recorder, chirp-recorder, station-web, frc-contesting) and
 `[profile.dasi2].optional` is the discretionary set (hf-tec,
 superdarn-sounder).  chirp-recorder took codar-sounder's place in v3.100.  Its
 `config init` writes one receiver's file, so bring-up runs it once per

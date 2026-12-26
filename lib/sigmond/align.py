@@ -392,7 +392,8 @@ ALWAYS_INSTALL = ("hs-uploader",)
 
 def missing_decision(name: str, *, enabled, install_missing: bool,
                      participate: bool = True,
-                     replacing: Optional[dict] = None) -> tuple:
+                     replacing: Optional[dict] = None,
+                     standard: Optional[dict] = None) -> tuple:
     """(install, reason) for a release component with no checkout here.
 
     `smd align --apply` used to install every such component: on KJ6MKI
@@ -404,12 +405,19 @@ def missing_decision(name: str, *, enabled, install_missing: bool,
 
     ``replacing`` ({replacement: deprecated name}, `catalog.replacements_due`):
     a component that replaces a deprecated one topology still enables
-    installs too (v3.100: chirp-recorder where codar-sounder runs)."""
+    installs too (v3.100: chirp-recorder where codar-sounder runs).
+
+    ``standard`` ({name: the components it goes with}, `catalog.standard_due`):
+    a component that became standard installs too, and is enabled after
+    (v3.103: the FRC dashboard beside station-web and psk-recorder)."""
     if name in set(enabled or ()):
         return True, "would install (enabled in topology, not on this station)"
     if replacing and name in replacing:
         return True, (f"would install (replaces {replacing[name]}, which "
                       f"topology enables)")
+    if standard and name in standard:
+        return True, (f"would install and enable (standard beside "
+                      f"{' and '.join(standard[name])})")
     # Only for a station in the fleet: one that opted out ([fleet]
     # participate = false) ships no report, so needs no hs-uploader for it.
     if name in ALWAYS_INSTALL and participate:

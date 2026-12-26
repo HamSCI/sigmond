@@ -117,13 +117,14 @@ def test_every_profile_with_clients_plans_exactly_as_at_the_base():
 
 
 # The third deliberate change (v3.103, Michael 2026-12-26): frc-contesting is
-# an optional client of dasi2 and client.  The base comparison leaves it out;
+# a client of dasi2 and client.  The base comparison leaves it out;
 # the test below holds it to steps of its own.
 FRC = "frc-contesting"
 
 
 def without_frc(profiles):
-    return [dataclasses.replace(p, optional=tuple(c for c in p.optional if c != FRC))
+    return [dataclasses.replace(p, clients=tuple(c for c in p.clients if c != FRC),
+                                optional=tuple(c for c in p.optional if c != FRC))
             for p in profiles]
 
 

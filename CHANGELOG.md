@@ -10,6 +10,27 @@ what has run on real hardware.  A release that no station has yet installed says
 
 ---
 
+## sigmond v3.103 (draft)
+
+### What moves, and why
+
+- **The FRC contesting dashboard comes with every station that shows pages and records FT8
+  spots.**  It draws band openings from the station's own spots.  Open it at `/frc/` on the address you
+  already use for the station's pages, port 8000.  A new install includes it.  On an existing
+  station `smd align --apply` installs it, enables it and starts it.  To keep it off, run
+  `smd disable frc-contesting` or `smd remove frc-contesting`; align then leaves it off.
+- **nginx now answers on port 8000** where the dashboard runs, and passes the station's pages
+  through from station-web on 127.0.0.1:8001.  Addresses don't change, and the live viewers work
+  as before.  `smd remove frc-contesting` gives the port back to station-web.
+- **AC0G-ND and W2NAF** ran the dashboard from a hand-made install.  Align takes it over, keeps
+  its spots and its settings, and keeps port 80 answering there.
+
+### How it was proven
+
+Draft: no image has been built and no station has run it yet.
+
+---
+
 ## sigmond v3.102 (draft)
 
 ### What moves, and why
