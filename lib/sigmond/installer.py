@@ -262,7 +262,8 @@ def clone_repo(
                 # compat pin) isn't in the --depth 1 history (sigmond#13).
                 _checkout_ref(repo_dir, ref)
             else:
-                # Fetch first, then reset to origin's default branch.
+                # Fetch first, then reset to the catalog's `branch`, else to
+                # origin's default branch.
                 # git pull --ff-only fails when HEAD is detached (e.g. after
                 # a previous pinned-ref checkout), so we use fetch + checkout -B.
                 r = _git(repo_dir, 'fetch', 'origin')
@@ -289,15 +290,19 @@ def clone_repo(
                     # broken one, and `smd component update` fixes it later.
                     _warn_offline(repo_dir, r, 'keeping the on-disk checkout')
                     return repo_dir
-                # Discover the remote's default branch (usually main).
-                sym = _git(repo_dir, 'symbolic-ref',
-                           '--short', 'refs/remotes/origin/HEAD')
-                if sym.returncode == 0 and sym.stdout.strip():
-                    remote_branch = sym.stdout.strip()           # e.g. origin/main
-                    local_branch  = remote_branch.split('/', 1)[-1]   # e.g. main
+                if entry.branch:
+                    local_branch  = entry.branch
+                    remote_branch = f'origin/{entry.branch}'
                 else:
-                    remote_branch = 'origin/main'
-                    local_branch  = 'main'
+                    # Discover the remote's default branch (usually main).
+                    sym = _git(repo_dir, 'symbolic-ref',
+                               '--short', 'refs/remotes/origin/HEAD')
+                    if sym.returncode == 0 and sym.stdout.strip():
+                        remote_branch = sym.stdout.strip()       # e.g. origin/main
+                        local_branch  = remote_branch.split('/', 1)[-1]
+                    else:
+                        remote_branch = 'origin/main'
+                        local_branch  = 'main'
                 # checkout -B resets the local branch to match origin whether
                 # we're currently on a branch or in detached HEAD.
                 r = _git(repo_dir, 'checkout', '-B',
@@ -316,7 +321,8 @@ def clone_repo(
     # `git clone` itself doesn't trip dubious-ownership (it creates the
     # repo so it owns the just-made .git/), so no safe.directory needed.
     r = subprocess.run(
-        ['git', 'clone', entry.repo, str(repo_dir)],
+        ['git', 'clone', *(['--branch', entry.branch] if entry.branch else []),
+         entry.repo, str(repo_dir)],
         capture_output=True, text=True,
     )
     if r.returncode != 0:

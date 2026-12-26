@@ -121,6 +121,9 @@ start_priority  = 220
 kind            = "client"
 description     = "FRC contesting and DXing dashboard: band openings from this station's spots, at /frc/"
 repo            = "https://github.com/HamSCI/frc_contesting"
+# `main` stays Nathaniel's standalone dashboard, without deploy.toml or
+# scripts/install.sh (Michael, 2026-12-26).
+branch          = "dashboard-integration"
 # AC0G-ND and W2NAF were set up by hand from the fork (2026-12-24).
 replaces        = ["https://github.com/mijahauan/frc_contesting"]
 # Standard on every station that shows pages and records spots (Michael,

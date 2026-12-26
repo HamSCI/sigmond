@@ -405,7 +405,10 @@ def _git_checkout_branch_as_owner(repo_dir: Path, owner: str,
     network operation, so it gets no network timeout.
     """
     return subprocess.run(_runuser(owner or 'root',
-                                   ['git', '-C', str(repo_dir), 'checkout', branch]),
+                                   # A second remote with the same branch
+                                   # makes a bare checkout ambiguous (W2NAF).
+                                   ['git', '-c', 'checkout.defaultRemote=origin',
+                                    '-C', str(repo_dir), 'checkout', branch]),
                           capture_output=True, text=True)
 
 
@@ -23597,14 +23600,25 @@ def _git_current_branch(repo_dir: Path) -> str:
 
 
 def _git_default_ref(repo_dir: Path) -> str:
-    """Remote default-branch ref ('origin/main' etc.), '' if undeterminable.
+    """The ref to follow: the catalog's `branch` for this checkout, else the
+    remote's default branch ('origin/main' etc.); '' if undeterminable.
+
+    A named branch the checkout has not fetched gives '', never the default:
+    frc_contesting's `main` lacks everything sigmond installs from it.
 
     BEHIND should be measured against the canonical line of development, not
     the checked-out branch's own tracking ref — otherwise a repo parked on a
     stale feature branch (level with its own remote) falsely reads 'BEHIND 0'
     while being many commits behind main.
     """
+    from sigmond.catalog import tracked_branch
     sd = f'safe.directory={repo_dir}'
+    named = tracked_branch(Path(repo_dir).name)
+    if named:
+        have = subprocess.run(['git', '-c', sd, '-C', str(repo_dir), 'rev-parse',
+                               '--verify', '-q', f'refs/remotes/origin/{named}'],
+                              capture_output=True, text=True).returncode == 0
+        return f'origin/{named}' if have else ''
     ref = subprocess.run(['git', '-c', sd, '-C', str(repo_dir), 'symbolic-ref',
                           '-q', 'refs/remotes/origin/HEAD'],
                          capture_output=True, text=True).stdout.strip()

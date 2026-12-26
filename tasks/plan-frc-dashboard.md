@@ -4,8 +4,12 @@
 HamSCI/frc_contesting PR #79 merged into `dashboard-integration` on 2026-12-26; PR #80 the same day, with the
 component's root `deploy.toml` and `scripts/install.sh`. The list pins the merged commit and the
 station-web commit that adds the menu link. Left: the v3.103 rig ladder, then AC0G-ND and W2NAF as
-the takeover test. Merge `dashboard-integration` into frc_contesting's `main` too: a clone without a
-pin still gets `main`, which lacks all this.
+the takeover test.
+
+frc_contesting's `main` stays the standalone dashboard, without the sigmond files. The catalog names
+`branch = "dashboard-integration"`, so `smd install` without a release list and `smd update --latest`
+follow that branch. It must not be deleted or force-pushed: align accepts a pin only while an origin
+branch contains it.
 
 Michael decided (2026-12-26): standard on every station, nginx on port 8000, the menu link always
 shown. Built as:

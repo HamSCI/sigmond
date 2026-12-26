@@ -143,6 +143,12 @@ class CatalogEntry:
     """systemd units the entry owns even when its kind is "library"
     (hs-uploader).  A NAMED `smd start|stop|restart` acts on them directly
     when topology does not enable the component."""
+    branch: Optional[str] = None
+    """Branch to follow when no commit is named; None = the remote's default.
+
+    A release list and ``pin`` name exact commits and ignore this.  It decides
+    what `smd install` without a list builds, what `smd update --latest` moves
+    to, and what BEHIND counts against (``tracked_branch``)."""
     pin: Optional[str] = None
     """Exact commit/tag to build, or None to track the default branch.
 
@@ -259,6 +265,7 @@ def _entry_from_toml_block(name: str, cfg: dict) -> CatalogEntry:
         topology_alias=cfg.get('topology_alias') or None,
         start_priority=int(raw_priority) if raw_priority is not None else None,
         hardware_gated=cfg.get('hardware_gated') or None,
+        branch=cfg.get('branch') or None,
         pin=cfg.get('pin') or None,
         services=tuple(cfg.get('services', ())),
         replaces=tuple(cfg.get('replaces', ())),
@@ -288,6 +295,8 @@ def _entry_to_block(entry: CatalogEntry) -> dict:
         block['start_priority'] = entry.start_priority
     if entry.hardware_gated is not None:
         block['hardware_gated'] = entry.hardware_gated
+    if entry.branch is not None:
+        block['branch'] = entry.branch
     if entry.pin is not None:
         block['pin'] = entry.pin
     if entry.services:
@@ -440,6 +449,15 @@ def _drop_replaced_repo(block: dict, below: dict) -> dict:
     if _repo_key(block["repo"]) not in replaced:
         return block
     return {k: v for k, v in block.items() if k != "repo"}
+
+
+def tracked_branch(name: str) -> Optional[str]:
+    """The branch the catalog names for ``name``; None = the remote's default."""
+    try:
+        entry = load_catalog().get(name)
+    except FileNotFoundError:
+        return None
+    return entry.branch if entry else None
 
 
 def load_catalog(path: Optional[Path] = None) -> dict[str, CatalogEntry]:
