@@ -7332,7 +7332,7 @@ _PRELOAD_MODULES = {
               'sigmond.build_preflight',
               # a ka9q-web rebuild migrates it (_ka9q_web_migrate)
               'sigmond.ka9q_web_units',
-              'sigmond.provenance', 'sigmond.catalog', 'sigmond.component_state', 'sigmond.discover',
+              'sigmond.provenance', 'sigmond.web_front', 'sigmond.catalog', 'sigmond.component_state', 'sigmond.discover',
               'sigmond.commands.uploader', 'sigmond.inprocess_senders',
               'sigmond.coordination', 'sigmond.installer_args',
               # coordination's binding writers validate names with it

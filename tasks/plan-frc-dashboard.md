@@ -1,9 +1,11 @@
 # Plan: sigmond installs and updates the FRC contesting dashboard
 
 **Status:** built 2026-12-26 on branch `frc-contesting`, for v3.103; no station has run it.
-HamSCI/frc_contesting PR #79 merged into `dashboard-integration` on 2026-12-26; PR #80 carries the
-component's root `deploy.toml` and `scripts/install.sh`. Before release: #80 merged, the release row
-moved to a HamSCI commit, the station-web menu link, and the rig ladder.
+HamSCI/frc_contesting PR #79 merged into `dashboard-integration` on 2026-12-26; PR #80 the same day, with the
+component's root `deploy.toml` and `scripts/install.sh`. The list pins the merged commit and the
+station-web commit that adds the menu link. Left: the v3.103 rig ladder, then AC0G-ND and W2NAF as
+the takeover test. Merge `dashboard-integration` into frc_contesting's `main` too: a clone without a
+pin still gets `main`, which lacks all this.
 
 Michael decided (2026-12-26): standard on every station, nginx on port 8000, the menu link always
 shown. Built as:
