@@ -10,6 +10,37 @@ what has run on real hardware.  A release that no station has yet installed says
 
 ---
 
+## sigmond v3.102 (draft)
+
+### What moves, and why
+
+- **radiod moves onto Phil's current main** (HamSCI ka9q-radio 72920d2a → 9dc69b18).  The fork
+  now carries one patch of ours: the TS-1 pilot detector, PR #268, which Phil has not merged.
+  Everything else we sent him he has merged; the RX888 serial fallback arrived as his #367.  The
+  move brings 98 upstream commits, among them a CTCSS notch for FM, finer tuning steps (WFM's
+  frequency offset), a FOBOS stall watchdog and a new status field for client programs.  Rob's
+  six test radiod hosts have run 9dc69b18 since 2026-12-24 19:53Z.
+- **ka9q-python follows radiod** (d4b4917 → fe28599).  Upstream added a digital-voice encoding,
+  VOCODER_FRAMES = 12, so the unused sentinel after it moved from 12 to 13.  No client of ours
+  reads either value.  The sweep-epoch status tags (216, 217) now come from upstream, at the
+  same numbers.
+- **align's builds give way to radiod.**  While align builds, the old radiod keeps recording.
+  On KPH2 on 2026-12-24 the builds cost it 15 FFT blocks.  `smd align --apply` now runs its
+  builds at nice 19, at low I/O priority, and on the services' CPUs alone, never radiod's.
+  The new line `builds: …` in align's output says which CPUs they use.
+- **sigmond-mdns makes sure before it restarts radiod.**  On KPH2 on 2026-12-25, one failed
+  lookup of `KPH2-status.local` restarted a healthy radiod, and 28 s later sigmond-mdns called
+  its repair failed while the name resolved again.  Now a name that does not resolve, while
+  avahi runs, gets a second look 60 s later, and only a second miss leads to a repair.  After
+  restarting avahi it checks the names again before it restarts radiod.  A restarted radiod
+  gets 120 s to publish its names before the repair counts as failed.
+
+### How it was proven
+
+Not yet installed on any station by a release.  radiod 9dc69b18 has run on Rob's six test
+radiod hosts since 2026-12-24.  The align and sigmond-mdns changes: their unit tests, each seen
+failing first.
+
 ## sigmond v3.101 — blessed 2026-12-26
 
 ### What moves, and why

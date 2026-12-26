@@ -202,7 +202,7 @@ from. Both are in [`orchestration.md`](orchestration.md) §Updates and
 A release climbs four rungs — **built → tested → blessed → rolled** — and each
 has a concrete evidence requirement, precisely so "verified" can mean one thing
 again (source:
-[`sigmond-proxmox/docs/RELEASE.md`](https://github.com/HamSCI/sigmond-proxmox/blob/main/docs/RELEASE.md#the-four-rungs)).
+[`release/RELEASE.md`](../../release/RELEASE.md#the-ladder)).
 Read that page for the full statement; the summary a contributor needs is
 [`../../CONTRIBUTING.md`](../../CONTRIBUTING.md) §6.
 

@@ -16,10 +16,15 @@ So, on a timer:
 A registered-but-stopped instance publishes nothing, so its name must not be
 expected: on AI6VN-PM (2026-10-31) a second RX888 pinned to a stopped instance
 made this watchdog restart the running radiod every 20 minutes.
-Repair, when allowed: restart avahi-daemon, wait for RUNNING, then bring the
+A name that does not resolve while avahi runs gets a second look
+CONFIRM_WAIT_S later before anything restarts: one getent miss once restarted
+a healthy radiod on KPH2 (2026-12-25).
+Repair, when allowed: restart avahi-daemon, wait for RUNNING, check the names
+again (radiod stays up if they came back), then bring the
 station back in the only order that works — radiod first, then the declared
 consumers (sigmond-sdr-recover's restart_station, so the two helpers cannot
-disagree about that order).  Repairs are rate-limited so a broken avahi cannot
+disagree about that order).  A restarted radiod gets REPUBLISH_WAIT_S to
+re-publish before the repair counts as failed.  Repairs are rate-limited so a broken avahi cannot
 turn into a restart loop, and every decision is logged with its reason.
 
 Each active radiod@<id>.service is expected to publish the ``status =`` name
@@ -52,9 +57,19 @@ TOPOLOGY = Path("/etc/sigmond/topology.toml")
 RADIOD_CONF_GLOB = "/etc/radio/radiod@*.conf"
 STATE_PATH = Path("/var/lib/sigmond/mdns.json")
 REPAIR_COOLDOWN_S = 900
+# KPH2, 2026-12-25 07:44Z: one getent miss restarted a healthy radiod, and the
+# repair was called failed 28 s later while the names resolved again.  So a
+# name miss (avahi up and RUNNING) is checked again this long after before
+# anything restarts, and a restarted radiod gets this long to re-publish.
+CONFIRM_WAIT_S = 60
+REPUBLISH_WAIT_S = 120
+REPUBLISH_STEP_S = 10
 AVAHI_RUNNING = 2
 AVAHI_STATE_NAMES = {0: "INVALID", 1: "REGISTERING", 2: "RUNNING",
                      3: "COLLISION", 4: "FAILURE"}
+
+
+_sleep = time.sleep
 
 
 def _log(msg: str) -> None:
@@ -221,7 +236,20 @@ def _sdr_recover():
     return mod
 
 
-def repair(units: Sequence[str], dry_run: bool) -> bool:
+def wait_resolved(names: Sequence[str]) -> List[str]:
+    """Poll until every name resolves or REPUBLISH_WAIT_S has passed; return
+    the names still missing.  radiod re-publishes through avahi-publish only
+    once it is up, which can take longer than one look."""
+    waited = 0
+    still = unresolved(names)
+    while still and waited < REPUBLISH_WAIT_S:
+        _sleep(REPUBLISH_STEP_S)
+        waited += REPUBLISH_STEP_S
+        still = unresolved(names)
+    return still
+
+
+def repair(units: Sequence[str], dry_run: bool, names: Sequence[str] = ()) -> bool:
     _log("repair: restarting avahi-daemon" + (" (dry run)" if dry_run else ""))
     if dry_run:
         _log(f"repair: would then restart {', '.join(units) or 'no radiod'} and the declared consumers")
@@ -229,7 +257,7 @@ def repair(units: Sequence[str], dry_run: bool) -> bool:
     _run(["systemctl", "restart", "avahi-daemon"], timeout=60)
     state = None
     for _ in range(10):
-        time.sleep(1)
+        _sleep(1)
         state = avahi_state()
         if state == AVAHI_RUNNING:
             break
@@ -238,6 +266,9 @@ def repair(units: Sequence[str], dry_run: bool) -> bool:
              f"see: journalctl -u avahi-daemon")
         return False
     if not units:
+        return True
+    if names and not unresolved(names):
+        _log("repair: the avahi restart alone brought every name back — radiod left running")
         return True
     sdr = _sdr_recover()
     cfg = sdr.read_config()
@@ -298,19 +329,30 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         _log(f"ERROR: {d.reason}" + (f" [{why}]" if why else ""))
         save_state(st)
         return 1
+    if (missing and active and state == AVAHI_RUNNING and not args.dry_run):
+        _log(f"{' '.join(missing)} do not resolve; checking again in {CONFIRM_WAIT_S} s "
+             f"before restarting anything")
+        _sleep(CONFIRM_WAIT_S)
+        missing = unresolved(names)
+        if not missing:
+            _log(f"transient: every name resolved on the re-check {CONFIRM_WAIT_S} s later — "
+                 f"nothing restarted")
+            st["unhealthy_since"] = None
+            save_state(st)
+            return 0
     _log(f"WARNING: {d.reason}")
     if not args.dry_run:
         st["last_repair_at"] = now
         save_state(st)
-    ok = repair(units, args.dry_run)
-    still = unresolved(names) if not args.dry_run else []
+    ok = repair(units, args.dry_run, names)
+    still = wait_resolved(names) if not args.dry_run else []
     if ok and not still:
         _log("repaired: avahi RUNNING and every radiod status name resolves")
         st["unhealthy_since"] = None
         save_state(st)
         return 0
     if still:
-        _log(f"ERROR: {' '.join(still)} still do not resolve after the repair — check "
+        _log(f"ERROR: {' '.join(still)} still do not resolve {REPUBLISH_WAIT_S} s after the repair — check "
              f"'avahi-browse -art' and 'journalctl -u avahi-daemon'")
     save_state(st)
     return 1
