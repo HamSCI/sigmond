@@ -1,7 +1,9 @@
 # Plan: one web console for the station
 
-**Status:** design, 2026-12-26, for review.  No code yet.  Michael settled the five questions
-behind it the same day (last section).  The clickable mock-up of 2026-12-23 shows the look.
+**Status:** design, 2026-12-26, revised 2026-12-27.  No code yet.  Michael settled the questions behind
+it (last section).  The revision puts the buttons on station-web's own pages, reduces the operator's
+area to one page, and adds a sign-in code at the station's keyboard.  The page layout itself lives in
+station-web's `docs/superpowers/specs/2026-12-27-station-web-redesign.md`.
 
 ## What we want, and why
 
@@ -25,27 +27,40 @@ Three things stay as they are:
 
 ## What the operator sees
 
-Every page carries the same header: the station's name, its release, the timing tier (which
-clock the station trusts now), and the number of open problems.  Below it sit eight areas.
+Everyone sees the same pages.  Signing in makes buttons appear on them.  We build no second
+interface for operators.
 
-| Area | What it answers or does |
-|---|---|
-| Station | Does it work?  Each problem stands beside the action that clears it |
-| Clients | Each recorder's state, last data, CPU and memory; restart, stop, add, remove, configure |
-| Science | Today's timing, propagation, ionosphere, GRAPE and test-signal pages |
-| Radio | Each radiod, its channels and USB health; opens ka9q-web |
-| Diagnose | Logs, the verifier's report, network tests, resources |
-| System | Release and updates, backup, CPU placement, remote access |
-| Lab | Later: try a new client for a set time, then remove it |
-| Docs | Today's documentation and command reference |
+For instance, psk-recorder's page shows a visitor its latest spots and whether it works.  An
+operator who signs in sees the same page, with Restart, Stop, Settings, Uploads, Logs and Remove beside
+the line that says whether it works.
 
-ka9q-web, the magnetometer page and the FRC dashboard appear inside this frame as they stand.
-Their authors keep their code and their look.  We can offer them our stylesheet later.
+So most functions have an obvious home, the page of the client they act on.  What belongs to no single
+client goes on one page, **This machine**:
 
-ka9q-web opens only when someone asks for it, because each viewer makes radiod create a
-spectrum channel and an audio channel.  One caution about it: ka9q-web can retune radiod, and
-it asks for no login today.  Framing it changes neither fact.  Whether it should need a sign-in
-remains open, for Michael and Rob.
+- updates to the station's software;
+- adding a client;
+- each radiod and its receiver;
+- network, disk and memory;
+- CPU placement;
+- backup and restore;
+- remote access;
+- who has signed in, and the record of past changes.
+
+The Station page keeps its one sentence and its list of problems.  Beside each problem stands the
+button that clears it.
+
+A visitor who hasn't signed in finds a small "Sign in" link and no grayed-out buttons.  The five
+other places (Station, Listen, Contesting, Science, Docs) stay as the redesign describes them.
+
+ka9q-web can retune radiod, and it asks for no login today.  It opens on its own, outside the shared
+frame.  Whether it should need a sign-in remains open, for Michael and Rob.
+
+### What stays outside the console
+
+- The Proxmox host under the station.  Its own console and `pm-align` look after it.
+- A station whose web page doesn't answer.  For that the operator needs ssh or the keyboard.
+- Adding or removing ssh keys, and passwords.  A stolen browser session must not be able to make
+  itself permanent.
 
 ## How a change happens
 
@@ -60,6 +75,30 @@ Take the restart again.
 Every change follows these five steps.  Where `smd` offers a dry run, step 2 shows the dry run's
 own words.  `smd restart`, `start`, `stop` and `disable` have none today, so they gain a
 `--dry-run` first.
+
+## One table of actions
+
+A file in sigmond, `etc/console-actions.toml`, lists every change the console can make:
+
+```toml
+[action.restart-client]
+label = "Restart"
+page = "client"                       # or "machine"
+command = ["smd", "restart", "{client}"]
+preview = ["smd", "restart", "{client}", "--dry-run"]
+role = "operator"
+
+[action.restart-client.values]
+client = "installed-client"           # a named check, never free text
+```
+
+station-web reads the table to draw buttons.  The job service reads it to decide what it may run.  So
+the page can't offer what the service refuses, and a new function usually means one new row.  The
+file belongs to root and arrives with a release.  A station can't add rows to it.
+
+A test compares the table with the text interface's screens and with `smd`'s own list of commands.
+Each command must have a row, or a line that says why the console leaves it out.  That tells us
+when "all the local functions" has come true.
 
 ## The parts
 
@@ -82,7 +121,7 @@ keeps that sandbox.  It gains one permission, to talk to the job service.
 
 ### sigmond-jobs carries out the changes
 
-A new small service runs as root and listens on `/run/sigmond/jobs.sock`.  It holds a fixed list
+A new small service runs as root and listens on `/run/sigmond/jobs.sock`.  It reads the table
 of actions.  Each action names one `smd` command and says what its arguments may look like: a
 client name must name an installed client, an instance must exist, a number must fall in a range.
 The service refuses anything else, and it never passes text to a shell.
@@ -128,6 +167,31 @@ read.  The code works once.  It sits after the `#`, which browsers don't send, s
 server log.  The station stores only a fingerprint of the code and of the session, never the
 values themselves.
 
+### At the station's keyboard
+
+Not every operator has an ssh key.  Someone who stands at the station and logs in on its own screen has
+shown as much as a key shows, so the station's menu gains one entry:
+
+```text
+Sign in a browser
+  On your computer, open  http://<station>:8000/signin
+  and type:               K7QF-2M9X
+  It works once, within 10 minutes.
+```
+
+The same code can go in the link or into the box on the sign-in page.  It has eight characters from
+a set of 32, about a million million possibilities.  The job service accepts at most ten wrong tries a
+minute from everyone together, so nobody can guess it in ten minutes.  Wrong tries slow the
+page down and never cancel a waiting code, or anyone on the network could keep the operator out.
+
+The menu gives an operator's session.  A project session needs `smd console login --role project`,
+typed by someone with root.  A station marked public leaves the entry out, because visitors can
+reach its keyboard.
+
+On a Proxmox station the screen belongs to the host.  Its menu asks the station's VM for the code
+through the guest agent, as the menu's other entries do.  On a bare-metal station the operator logs in
+and types `smd console login`.
+
 | | Operator | Project |
 |---|---|---|
 | Who | the person who looks after this station | Michael, Rob, and those they name |
@@ -136,8 +200,8 @@ values themselves.
 
 `smd console sessions` lists who has signed in, and `smd console revoke` ends one session or all.
 
-The cost: an operator without an ssh key needs someone who has one to send the first link, and a
-new one each month.  Someone who owns the station and holds root already may make a project link
+The cost: an operator with neither an ssh key nor a way to reach the station needs someone to send a
+link, and a new one each month.  Someone who owns the station and holds root already may make a project link
 for themselves.  The two roles guard against mistakes and stolen sessions.  They don't limit a
 person who has root.
 
@@ -164,6 +228,34 @@ reaches it.  The gateway's port numbers don't change; on a public station the "s
 channel points at the second door.
 
 nginx enforces this, and sigmond-jobs doesn't rely on it: a session still has to hold.
+
+## Stations already in the field
+
+A sign-in code vouches for whoever can log in to the station.  So the web sign-in can be no stronger
+than the logins behind it.  A station whose password many people know would hand its buttons to all of
+them.  We therefore put the logins in order first, one station at a time:
+
+1. **The software arrives with an ordinary update, switched off.**  `smd align` brings the VM its
+   part, and `pm-align` brings the Proxmox host its menu.  Everyone can look as before.  The page
+   offers no sign-in yet.
+2. **The operator gets a way in that needs no shared password:** an ssh key, added from the station's
+   menu or by us, or the keyboard.
+3. **The station gets a password of its own.**
+4. **ssh stops accepting passwords.**  Keys still work, and so does the station's own screen.
+5. **`smd console enable` turns the sign-in on.**  It checks steps 3 and 4 itself, and refuses with
+   the reason when either has not happened.  `--check` only reports.
+
+Each step leaves the station usable, so a station can wait between any two.  Step 4 keeps one ssh
+session open until a fresh key login has worked, so that a mistake locks nobody out.
+
+A station that never gets past step 1 loses nothing.  It keeps its viewing pages, and its owner keeps
+`smd` on the command line.
+
+The refusal appears in the terminal alone.  The web page says only "sign-in is off," because a
+page that explained why would tell a stranger where to push.
+
+New stations need none of this: the image will give each station its own password and turn the
+sign-in on at the end of a good install.
 
 ## Actions, and what each one needs
 
@@ -238,35 +330,41 @@ itself to the station's menu.
 
 ## Order of work
 
-Each step ships alone and leaves the station better than it found it.
+Each step ships alone and leaves the station better than it found it.  station-web's own redesign
+runs beside these; its step 1 brings the shared menu.
 
-1. **Freeze the text interface.**  Remove its git pull and fetch.  Fix nothing else in it.
-2. **The frame.**  The shared header and eight areas, with today's pages inside.  station-web moves
-   to a unix socket behind nginx on every station, as decided on 2026-12-18.  v3.103 already
-   puts nginx in front wherever the FRC dashboard runs.
-3. **Sign-in and the job service,** with four actions: restart, start, stop, and the align dry run.
-   Read-only pages for logs, the verifier and resources.
-4. **Clients.**  Add, remove, upload switches, and settings for psk-recorder first.
-5. **System and Radio.**  Updates with `--apply`, for operators too, CPU placement, backup, then the new radiod commands.
-6. **Pages that clients declare.**
-7. **First install in the browser,** on our image only.  Bare metal keeps the command line.
-8. **Retire the text interface.**  `smd tui` prints the console's address.  Two commands borrow
-   its formatting code (`bin/smd` and `commands/timing_show.py`), so that moves out first.
+1. **Freeze the text interface.**  Done, in v3.103.
+2. **The logins,** steps 2 to 4 above, tried first on one station of ours.
+3. **One thin slice, on that same station:** sign in, press Restart on psk-recorder's page, watch the
+   output, read the record.  It has one row in the table and every risky part of the design.
+   station-web moves to a unix socket behind nginx first, as decided on 2026-12-18.  The code at the
+   keyboard comes with it.
+4. **The rows that need no new command:** start, stop, disable, add and remove, uploads, and the
+   align dry run.  Read-only pages for logs, the verifier and resources.
+5. **Turn it on across the fleet,** station by station.
+6. **Updates with `--apply`,** for operators too, then CPU placement, backup and remote access.
+7. **Settings,** psk-recorder first, then the new radiod commands.
+8. **Pages that clients declare.**
+9. **First install in the browser,** on our image only.  Bare metal keeps the command line.
+10. **Retire the text interface.**  `smd tui` prints the console's address.  Two commands borrow
+    its formatting code (`bin/smd` and `commands/timing_show.py`), so that moves out first.
 
-Step 1 can join v3.103.  Step 3 waits for the security work's trial on AC0G-B4, because it opens
-the first path from a web page to root.  The Lab needs its own design.
+Step 3 opens the first path from a web page to root, so it waits for step 2.  The Lab, a way to try a
+new client for a set time, needs its own design.
 
 ## Where each text screen goes
 
-| Text screens | Console area |
+| Text screens | Page |
 |---|---|
 | Overview, Activity | Station |
-| Lifecycle, Components, Install, Configuration, PSWS | Clients |
-| Timing, Timing authority, Authority, Annotation quality, GPSDO | Science |
-| Radiod, Receiver channels, SDR inventory, ka9q-watch | Radio |
-| Logs, Verifier, Validate, Network, Environment, Resources | Diagnose |
-| Apply, Backup, Restore, CPU affinity, CPU frequency, Remote access | System |
-| Guided bring-up, Setup wizard | the browser install, step 7 |
+| Lifecycle, Components, Install, Configuration, PSWS | each client's own page; adding one, This machine |
+| Timing, Timing authority, Authority, Annotation quality, GPSDO | Science, Timing |
+| Radiod, Receiver channels, SDR inventory, ka9q-watch | This machine |
+| Logs, Validate | each client's own page |
+| Verifier | Station |
+| Network, Environment, Resources | This machine |
+| Apply, Backup, Restore, CPU affinity, CPU frequency, Remote access | This machine |
+| Guided bring-up, Setup wizard | the browser install, step 9 |
 
 `tests/test_tui_parity.py` already fails when a text screen loses its `smd` command.  A matching
 test will list these screens and fail while any lacks its page.  The text interface retires when
@@ -278,7 +376,10 @@ On a canary, an operator signs in with a link, restarts a client, adds an instan
 align dry run, all from the browser.  Each shows its command and its output.  Then we try to
 break it:
 
-- An expired, reused or altered link signs nobody in.
+- An expired, reused or altered link or code signs nobody in, and a thousand wrong codes neither let
+  anyone in nor cancel the right one.
+- `smd console enable` refuses on a station that still accepts a password over ssh.
+- With the sign-in off, a hand-made request to station-web changes nothing.
 - An operator's session can update to the newest blessed release, and can't install a test version,
   name a version or go back, even with a hand-made request to station-web.
 - An update that stops partway leaves a page that says what happened and what to do.
@@ -317,6 +418,12 @@ This list comes from us, not from operators.  We would like him to strike, add a
 4. The text interface gets no more fixes, apart from removing its git pull.
 5. ka9q-web, the magnetometer page and the FRC dashboard appear as they stand.
 6. We draft the operator's list, and Nathaniel corrects it.
+
+## What Michael decided, 2026-12-27
+
+1. One set of pages.  Signing in makes the buttons appear.
+2. The operator's area shrinks to one page, This machine.
+3. The station's keyboard can give a sign-in code, as ssh can.
 
 ## Still open
 
