@@ -46,6 +46,11 @@ what has run on real hardware.  A release that no station has yet installed says
   F16 channels it leaves expire in radiod about 2 minutes later.  **v3.101 and v3.102 ship
   without this**: a gcc 11 station on either needs `HFDL_IQ_ENCODING=f32` in a drop-in for its
   hfdl-recorder unit until it takes v3.103.
+- **meteor-scatter keeps recordings only during a Meteor Scatter QSO Party** (64053de → 43e55bb).
+  It kept the recording of every decoded slot all year.  Spots still go out all year.  The release
+  knows the next party, the Quadrantids, January 3 to 5, 2027 UTC, and none after it: add a later one
+  with `parties` in the `[msqp]` settings.  Recordings already kept stay until the 90-day and size
+  limits remove them.
 - **The text interface no longer reaches out to git.**  `smd tui` offered to pull new sigmond code when
   it started, and its Install screen fetched every component.  Stations take their code from a release:
   `smd align` shows what it holds.  The text interface gets no other changes; a web console will
