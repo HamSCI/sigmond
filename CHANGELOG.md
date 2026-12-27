@@ -50,7 +50,9 @@ what has run on real hardware.  A release that no station has yet installed says
 - After the step back to v3.101, one new file stayed behind in the ka9q-radio folder:
   `src/ka9q-radio.pc`, which the build writes.  v3.101 doesn't know it, so `smd doctor` reports it as
   untracked.  It does no harm.
-- [[SUITE RESULT]]
+- sigmond's full test suite ran on this commit on 2026-12-27: 10,836 passed and 3 failed.  The three
+  test the text interface's screens and need a real terminal, which that run lacked.  A second run
+  failed on different ones.
 - Two stations ran the release before the bless, AC0G-SIGMA on bare metal and AC0G-B4 under
   Proxmox.  Both aligned at 21:21Z on 2026-12-26.  [[CANARY RESULT]]
 - SIGMA lost its receiver from 09:08Z to 12:34Z on 2026-12-27.  The USB hub it hangs from dropped off
