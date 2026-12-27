@@ -31304,8 +31304,11 @@ def cmd_codar_watch(args) -> int:
     The same view serves chirp-recorder, which replaces codar-sounder and
     keeps codar-sounder's record schema.  chirp-recorder writes
     ``/var/lib/chirp-recorder/<KEY>/physics/<transmitter>/YYYY/MM/DD.jsonl``
-    (KEY = the reporter id).  ``smd watch chirp`` always reads that tree;
-    ``smd watch codar`` reads it too once codar-sounder's data root is gone.
+    (KEY = the reporter id) only for a transmitter with a measured sweep
+    offset.  Its echoes land in ``<KEY>/rows/``, so ``smd watch chirp`` shows
+    those (sigmond.chirp_watch) and uses the physics tree only where no
+    ``rows/`` exists.  ``smd watch codar`` follows it once codar-sounder's
+    data root is gone.
     """
     client = ('chirp-recorder' if _codar_view_is_chirp(args)
               else 'codar-sounder')
@@ -31384,6 +31387,21 @@ def cmd_codar_watch(args) -> int:
                 data_dir = Path(_out) / 'physics'
         except (OSError, tomllib.TOMLDecodeError):
             pass
+        # Every current chirp-recorder writes rows/; physics/ needs a measured
+        # sweep offset and most stations have none (sigmond.chirp_watch).
+        rows_dir = data_dir.parent / 'rows'
+        if rows_dir.is_dir():
+            from sigmond import chirp_watch
+            n = int(getattr(args, 'recent', 0) or 0)
+            cap = None if getattr(args, 'verbose', False) else max(0, n)
+            _heading(f'Chirp echoes ({_display_rid(instance)})')
+            _info(f'   source: chirp-recorder -> {rows_dir}')
+            _info(f'   one line every {int(chirp_watch.WINDOW_S)} s; each sweep '
+                  'is its frequency in MHz and its rate in kHz/s')
+            _info('   (add N to see the first N echoes of each sweep, -v for all)')
+            _info('   Ctrl-C to exit.')
+            print(flush=True)
+            return chirp_watch.run(rows_dir, cap)
     else:
         radiod_status = _radiod_status_from_per_instance_config(
             'codar-sounder', instance)
@@ -35277,6 +35295,20 @@ def _add_codar_watch_args(p) -> None:
                         'most-recently-modified data dir if no service)')
 
 
+def _add_chirp_watch_args(p) -> None:
+    """Argument spec for `smd watch chirp`."""
+    p.add_argument('recent', nargs='?', type=int, default=0, metavar='N',
+                   help='also list the first N echoes of each sweep every '
+                        '30 s (default 0 = counts only; -v = all)')
+    p.add_argument('-v', '--verbose', action='store_true',
+                   help='list every echo')
+    p.add_argument('--instance', dest='instance', default=None,
+                   help=argparse.SUPPRESS)   # old name, kept for scripts and the TUI
+    p.add_argument('--receiver', dest='instance', metavar='RECEIVER', default=None,
+                   help='one receiver, e.g. AC0G/B4 (default: the first '
+                        'active chirp-recorder@*)')
+
+
 def _add_superdarn_watch_args(p) -> None:
     """Argument spec for `smd watch superdarn`."""
     p.add_argument('recent', nargs='?', type=int, default=0, metavar='N',
@@ -38230,13 +38262,13 @@ def _build_parser() -> argparse.ArgumentParser:
     _add_codar_watch_args(p_w_codar)
 
     # chirp-recorder's `[client_features.watch] verb = "chirp"` (pre-flight
-    # C13): the same view as `codar`, reading chirp-recorder's physics JSONL.
+    # C13): chirp-recorder's echoes, from its rows/ files.
     p_w_chirp = watch_sub.add_parser(
         'chirp',
-        help='live tail of chirp-recorder ionospheric soundings '
-             '(same view as `watch codar`)',
+        help='live tail of chirp-recorder echoes '
+             '(per-30s counts for each sweep; N or -v lists the echoes)',
     )
-    _add_codar_watch_args(p_w_chirp)
+    _add_chirp_watch_args(p_w_chirp)
 
     p_w_superdarn = watch_sub.add_parser(
         'superdarn',

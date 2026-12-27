@@ -34,6 +34,10 @@ what has run on real hardware.  A release that no station has yet installed says
   AC0G-B4 and SIGMA it named the right minute 271 and 285 times out of 286, where the old decoder
   managed 164 and 197.  Its times scatter by 72 to 79 microseconds.  WWVB still feeds nothing into the
   station's clock; `feed_fusion` stays off (hf-timestd PR #59).
+- **`smd watch chirp` works again.**  It looked for a folder that chirp-recorder doesn't write on most
+  stations, and stopped with "no data directory".  It now shows the echoes themselves: every 30
+  seconds, how many it heard on each sweep and how strong.  Add a number to list that many echoes
+  of each sweep, or `-v` for all of them.
 - **ka9q-python 3.33.0** adds `ka9q listen`, which plays a radiod channel from the command line, and
   gives `ka9q tui` the same keys as ka9q-radio's `control`.
 - **hfdl-recorder falls back to F32 when radiod sends no F16** (3bef552 → 7df0a63).  v3.101
