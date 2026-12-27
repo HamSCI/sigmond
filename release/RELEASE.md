@@ -79,12 +79,22 @@ Run the steps in this order.  Each step on B4 or the rig goes on the claude-bus 
    pm-align --manifest <candidate>.manifest.txt --release-tag vN --apply   # B4's host only
    ```
 
+   Then hold the parts list still, commit and push, and post a LOCK on the bus:
+
+   ```bash
+   release/freeze.py set vN <the manifest's sigmond commit> "canary on B4 and SIGMA"
+   ```
+
+   While the freeze stands, GitHub's `release-freeze` check turns red on any push or pull request
+   that changes `release/components.toml`.  It warns and blocks nothing.  The bless ends it, by
+   creating the tag vN; the next release's freeze overwrites the file.
+
    Every line those tools print names the target `CANDIDATE vN (not blessed)`.  Watch what a
    release can break: services stable, no OOM kills, uploads arriving at wd30, timing healthy, an
    align free of surprises.  A third canary joins only when B4 or SIGMA shows a problem.
 
-8. **A sigmond bug found on the way means a new candidate.**  Fix it on main, write the list again
-   (step 1), and build again from the fixed commit.  No tag exists yet, so none moves, and the
+8. **A sigmond bug found on the way means a new candidate.**  Delete `release/frozen.toml`, fix the bug
+   on main, write the list again (step 1), and build again from the fixed commit.  No tag exists yet, so none moves, and the
    version number stays unspent.
 
 9. **Write the release lines,** commit them, post the file list on the bus, push:

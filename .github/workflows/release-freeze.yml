@@ -1,0 +1,18 @@
+# release-freeze: flag a change to the parts list of a release that is in canary.
+#
+# It warns.  It turns red on the commit or the pull request, and GitHub tells whoever pushed; nothing
+# is blocked, because main takes direct pushes.  What it checks, and why: release/freeze.py.
+# It runs on every push, not only when the list changes, so the red mark stays until the list is right.
+name: release-freeze
+on:
+  push: { branches: [main] }
+  pull_request: { branches: [main] }
+permissions:
+  contents: read
+jobs:
+  parts-list:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - run: python3 release/freeze.py check
