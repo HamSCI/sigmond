@@ -38,6 +38,11 @@ what has run on real hardware.  A release that no station has yet installed says
   stations, and stopped with "no data directory".  It now shows the echoes themselves: every 30
   seconds, how many it heard on each sweep and how strong.  Add a number to list that many echoes
   of each sweep, or `-v` for all of them.
+- **`smd watch uploads` and `smd watch verifier` show something again.**  Both listened to the
+  recorders, which stopped uploading for themselves when hs-uploader took over.  `watch uploads` now
+  prints each send as hs-uploader makes it: what, how much, to which server, and any failure.
+  `watch verifier` shows what the servers answered when hs-uploader asked, once a day, which files
+  they hold.
 - **ka9q-python 3.33.0** adds `ka9q listen`, which plays a radiod channel from the command line, and
   gives `ka9q tui` the same keys as ka9q-radio's `control`.
 - **hfdl-recorder falls back to F32 when radiod sends no F16** (3bef552 → 7df0a63).  v3.101

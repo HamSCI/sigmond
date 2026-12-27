@@ -29440,7 +29440,23 @@ def cmd_verifier_watch(args) -> int:
     Startup and error lines from the verifier threads are also
     surfaced via a catch-all so a broken pass doesn't silently
     disappear.
+
+    Those threads retired on 2026-11-14.  Where hs-uploader runs, the view
+    shows its daily check that each file arrived (sigmond.uploads_watch);
+    the journal view stays for a station that has no hs-uploader.
     """
+    from sigmond import uploads_watch
+    if uploads_watch.DB.exists():
+        _heading('Did the uploads arrive?')
+        _info('   source: hs-uploader asks each server once a day which files '
+              'it holds')
+        _info('   counts cover the files hs-uploader still remembers; a new '
+              'line appears after each check')
+        if getattr(args, 'instance', None):
+            _warn('--receiver has no effect: the check covers the whole station')
+        _info('   Ctrl-C to exit.')
+        print(flush=True)
+        return uploads_watch.run_verifier(uploads_watch.DB)
     try:
         instance, unit = _watch_instance(getattr(args, 'instance', None),
                                          'wspr-recorder')
@@ -29652,7 +29668,20 @@ def cmd_uploads_watch(args) -> int:
     shipped event, tagged with the target, plus running totals straight
     from the log payload so the operator can answer "is my call
     actually being reported?" without checking three web UIs.
+
+    Both describe the recorders that uploaded for themselves.  Where
+    hs-uploader runs, it alone uploads, and the view follows its record of
+    each send (sigmond.uploads_watch).
     """
+    from sigmond import uploads_watch
+    if uploads_watch.DB.exists():
+        minutes = max(0, int(getattr(args, 'backlog', 10) or 0))
+        _heading('Uploads')
+        _info('   source: hs-uploader, one line for each send, times in UTC')
+        _info(f'   first the last {minutes} minutes, then each send as it happens')
+        _info('   Ctrl-C to exit.')
+        print(flush=True)
+        return uploads_watch.run_uploads(uploads_watch.DB, minutes)
     # Both wspr-recorder and psk-recorder run their hs-uploader
     # in-process; ``wd-upload-hs@*`` is wsprdaemon-client legacy.
     # If none of the three has an active service, fail fast.
@@ -35156,10 +35185,8 @@ def _reexec_into_tui_venv() -> int:
 def _add_uploads_watch_args(p) -> None:
     """Argument spec shared by `smd uploads-watch` and `smd watch uploads`."""
     p.add_argument('--backlog', metavar='MIN', type=int, default=10,
-                   help='start by replaying this many minutes of journal '
-                        'history for WSPR uploads (default 10).  PSK '
-                        'uploads are live-only because the psk-recorder '
-                        'file log lacks embedded timestamps.')
+                   help='start with this many minutes of past sends '
+                        '(default 10)')
 
 
 def _add_verifier_watch_args(p) -> None:
@@ -35167,12 +35194,11 @@ def _add_verifier_watch_args(p) -> None:
     p.add_argument('--instance', dest='instance', default=None,
                    help=argparse.SUPPRESS)   # old name, kept for scripts and the TUI
     p.add_argument('--receiver', dest='instance', metavar='RECEIVER', default=None,
-                   help='specific wspr-recorder@<id> instance '
-                        '(default: all wspr-recorder@* journal events)')
+                   help='only for a station without hs-uploader: one '
+                        'wspr-recorder@<id> instance')
     p.add_argument('--backlog', metavar='MIN', type=int, default=60,
-                   help='start by replaying this many minutes of journal '
-                        'history (default 60; verifier passes fire every '
-                        '~5 min so 60 catches the recent ~12 passes)')
+                   help='only for a station without hs-uploader: minutes of '
+                        'journal history to start with (default 60)')
 
 
 def _add_wspr_watch_args(p) -> None:
@@ -38307,16 +38333,15 @@ def _build_parser() -> argparse.ArgumentParser:
 
     p_w_uploads = watch_sub.add_parser(
         'uploads',
-        help='live tail of WSPRnet / wsprdaemon.org / PSK Reporter '
-             'upload activity (per-batch shipped counts + totals)',
+        help='each upload as hs-uploader sends it: what, how much, where, '
+             'and any failure',
     )
     _add_uploads_watch_args(p_w_uploads)
 
     p_w_verifier = watch_sub.add_parser(
         'verifier',
-        help='live tail of upload-verifier passes — confirm our spots '
-             'round-tripped through wsprnet.org (wsprdaemon.org coming '
-             'next).  One line per ~5 min pass.',
+        help='did the uploads arrive?  hs-uploader asks each server once '
+             'a day; counts for each kind of data',
     )
     _add_verifier_watch_args(p_w_verifier)
 
