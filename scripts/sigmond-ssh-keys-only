@@ -1,0 +1,296 @@
+#!/usr/bin/env python3
+"""sigmond-ssh-keys-only -- stop this machine's ssh from taking passwords.
+
+Run ON the machine, as root.  With no option it only looks.
+
+    sigmond-ssh-keys-only            say what would change, change nothing
+    sigmond-ssh-keys-only --apply    turn password logins off, for ten minutes
+    sigmond-ssh-keys-only --confirm  keep it; run this from a NEW key login
+    sigmond-ssh-keys-only --undo     put it back as it was
+
+--apply undoes itself after ten minutes unless --confirm runs first, and a reboot starts those ten
+minutes again.  So a mistake locks nobody out for long.
+
+It writes one file, /etc/ssh/sshd_config.d/05-hamsci-keys-only.conf, and changes no password, no key
+and no other setting.  The station's own screen and the Proxmox page keep taking passwords.  On a
+Proxmox host, so does the way in from its own VM (10.99.0.2), which the station's screen uses.
+"""
+from __future__ import annotations
+
+import argparse
+import os
+import pwd
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+ROOT = Path(os.environ.get("SSH_KEYS_ONLY_ROOT", "/"))       # tests point this at a scratch tree
+DROPIN = ROOT / "etc/ssh/sshd_config.d/05-hamsci-keys-only.conf"
+CONFIG = ROOT / "etc/ssh/sshd_config"
+UNITS = ROOT / "etc/systemd/system"
+UNDO = "hamsci-ssh-keys-only-undo"
+MINUTES = 10
+BRIDGE_HOST, BRIDGE_VM = "10.99.0.1", "10.99.0.2"
+ELSEWHERE = "192.0.2.1"          # an address reserved for examples: "anyone on the network"
+NO_LOGIN = ("nologin", "false", "sync")
+
+
+class Refused(Exception):
+    """A reason not to go on.  Nothing has changed, or it has been put back."""
+
+
+def run(*cmd: str) -> subprocess.CompletedProcess:
+    try:
+        return subprocess.run(cmd, capture_output=True, text=True)
+    except OSError as exc:
+        return subprocess.CompletedProcess(cmd, 127, "", str(exc))
+
+
+def sshd() -> str:
+    return "/usr/sbin/sshd"
+
+
+def effective(user: str, addr: str, laddr: str = "192.0.2.2") -> dict[str, str]:
+    """What sshd would really do for this user from this address, with every file and Match applied."""
+    r = run(sshd(), "-T", "-f", str(CONFIG), "-C",
+            f"user={user},host=x,addr={addr},laddr={laddr},lport=22")
+    if r.returncode:
+        raise Refused(f"sshd can't read its settings: {r.stderr.strip()}")
+    out: dict[str, str] = {}
+    for line in r.stdout.splitlines():
+        key, _, value = line.partition(" ")
+        out.setdefault(key, value)
+    return out
+
+
+def accounts() -> list[pwd.struct_passwd]:
+    """root, and every account a person or sigmond could log in to."""
+    return [p for p in pwd.getpwall()
+            if (p.pw_uid == 0 or p.pw_uid >= 1000 or p.pw_name == "sigmond")
+            and p.pw_name != "nobody" and Path(p.pw_shell).name not in NO_LOGIN]
+
+
+def key_count(p: pwd.struct_passwd, settings: dict[str, str]) -> int:
+    n = 0
+    for pattern in settings.get("authorizedkeysfile", "").split():
+        if pattern == "none":
+            continue
+        name = pattern.replace("%u", p.pw_name).replace("%h", p.pw_dir).replace("%%", "%")
+        path = Path(name) if name.startswith("/") else Path(p.pw_dir) / name
+        try:
+            lines = (ROOT / str(path).lstrip("/")).read_text(errors="replace").splitlines()
+        except OSError:
+            continue
+        n += sum(1 for ln in lines if ln.strip() and not ln.lstrip().startswith("#"))
+    return n
+
+
+def is_proxmox_host() -> bool:
+    return f"inet {BRIDGE_HOST}/" in run("ip", "-4", "addr").stdout
+
+
+def dropin_text(root_login: str, bridge: bool) -> str:
+    """The file.  root_login: today's setting.  Only "yes" changes; "no" must never loosen."""
+    lines = ["# Written by sigmond-ssh-keys-only.  Undo: sigmond-ssh-keys-only --undo",
+             "PasswordAuthentication no", "KbdInteractiveAuthentication no"]
+    if root_login == "yes":
+        lines.append("PermitRootLogin prohibit-password")
+    if bridge:
+        lines += ["", "# The station's own screen reaches this host from its VM, by password.",
+                  f"Match Address {BRIDGE_VM} LocalAddress {BRIDGE_HOST}",
+                  "    PasswordAuthentication yes"]
+        if root_login == "yes":
+            lines.append("    PermitRootLogin yes")
+    return "\n".join(lines) + "\n"
+
+
+def password_logins(days: int = 30) -> dict[str, int]:
+    """Who logged in by password lately, as "user from address": count.  They would need a key."""
+    r = run("journalctl", "--no-pager", "-o", "cat", "--since", f"-{days}d",
+            "-t", "sshd", "-t", "sshd-session")
+    if r.returncode:
+        raise Refused("can't read the ssh log, so can't say who logs in by password: "
+                      + (r.stderr.strip() or f"journalctl exit {r.returncode}"))
+    found: dict[str, int] = {}
+    for user, addr in re.findall(
+            r"^Accepted (?:password|keyboard-interactive/pam) for (\S+) from (\S+)", r.stdout, re.M):
+        if addr != BRIDGE_VM:
+            found[f"{user} from {addr}"] = found.get(f"{user} from {addr}", 0) + 1
+    return found
+
+
+def key_login_since(when: float) -> bool:
+    r = run("journalctl", "--no-pager", "-o", "cat", "--since", f"@{int(when) + 1}",
+            "-t", "sshd", "-t", "sshd-session")
+    return re.search(r"^Accepted publickey for ", r.stdout, re.M) is not None
+
+
+def look() -> dict:
+    people = accounts()
+    before = {p.pw_name: effective(p.pw_name, ELSEWHERE) for p in people}
+    keys = {}
+    for p in people:
+        s = before[p.pw_name]
+        usable = s.get("pubkeyauthentication") == "yes" and not (
+            p.pw_uid == 0 and s.get("permitrootlogin") in ("no", "forced-commands-only"))
+        keys[p.pw_name] = key_count(p, s) if usable else 0
+    return {"before": before, "keys": keys, "bridge": is_proxmox_host(),
+            "root_login": effective("root", ELSEWHERE).get("permitrootlogin", "")}
+
+
+def takes_password(s: dict[str, str]) -> bool:
+    return "yes" in (s.get("passwordauthentication"), s.get("kbdinteractiveauthentication"))
+
+
+def report(state: dict, by_password: dict[str, int]) -> None:
+    for name, s in state["before"].items():
+        print(f"  {name}: {'takes' if takes_password(s) else 'refuses'} a password over ssh, "
+              f"{state['keys'][name]} usable key(s)")
+    if state["bridge"]:
+        print("  This is a Proxmox host.  Its own VM keeps the password way in.")
+    for who, n in by_password.items():
+        print(f"  ! {who}: {n} password login(s) in the last 30 days.  They would need a key.")
+
+
+def reload_ssh() -> None:
+    if run("systemctl", "reload", "ssh").returncode and run("systemctl", "reload", "sshd").returncode:
+        raise Refused("could not reload ssh")
+
+
+def arm_undo() -> None:
+    """A timer on disk, so that it also survives a reboot.  It needs nothing but rm and systemctl."""
+    (UNITS / f"{UNDO}.service").write_text(
+        "[Unit]\nDescription=Put password ssh back: nobody confirmed the change\n\n"
+        "[Service]\nType=oneshot\n"
+        f"ExecStart=/bin/rm -f {DROPIN}\n"
+        "ExecStart=/bin/sh -c 'systemctl reload ssh || systemctl reload sshd'\n"
+        f"ExecStart=/bin/systemctl disable {UNDO}.timer\n")
+    (UNITS / f"{UNDO}.timer").write_text(
+        f"[Unit]\nDescription=Put password ssh back in {MINUTES} minutes unless confirmed\n\n"
+        f"[Timer]\nOnActiveSec={MINUTES}min\nAccuracySec=1s\n\n[Install]\nWantedBy=timers.target\n")
+    for cmd in (("systemctl", "daemon-reload"),
+                ("systemctl", "enable", f"{UNDO}.timer"),
+                # restart, not start: a timer that has already fired once still counts as active,
+                # and starting it again would do nothing.
+                ("systemctl", "restart", f"{UNDO}.timer")):
+        r = run(*cmd)
+        if r.returncode:
+            raise Refused(f"could not set the ten-minute undo: {r.stderr.strip()}")
+
+
+def disarm_undo() -> None:
+    timer, service = UNITS / f"{UNDO}.timer", UNITS / f"{UNDO}.service"
+    if timer.exists():
+        r = run("systemctl", "disable", "--now", timer.name)
+        if r.returncode:
+            raise Refused(f"the ten-minute undo is still set: {r.stderr.strip()}")
+    timer.unlink(missing_ok=True)
+    service.unlink(missing_ok=True)
+    run("systemctl", "daemon-reload")
+
+
+def verify(state: dict) -> None:
+    for name in state["before"]:
+        if takes_password(effective(name, ELSEWHERE)):
+            raise Refused(f"another ssh setting still lets {name} log in by password")
+    if state["bridge"]:
+        s = effective("root", BRIDGE_VM, BRIDGE_HOST)
+        if state["root_login"] == "yes" and not (
+                s.get("passwordauthentication") == "yes" and s.get("permitrootlogin") == "yes"):
+            raise Refused("the station's own screen would lose its way into this host")
+
+
+def undo() -> None:
+    DROPIN.unlink(missing_ok=True)
+    reload_ssh()
+    disarm_undo()
+
+
+def apply(accept_password_users: bool) -> int:
+    if DROPIN.exists():
+        waiting = (UNITS / f"{UNDO}.timer").exists()
+        print("Already applied" + (", and waiting for --confirm." if waiting else " and confirmed."))
+        return 0
+    state = look()
+    by_password = password_logins()
+    report(state, by_password)
+    if not any(takes_password(s) for s in state["before"].values()):
+        print("ssh already refuses passwords here.  Nothing to do.")
+        return 0
+    if not any(state["keys"].values()):
+        raise Refused("no account here has a key that could log in.  Add one first: sigmond-add-key")
+    if by_password and not accept_password_users:
+        raise Refused("someone logs in by password (above).  Give them a key first, or say "
+                      "--accept-password-users")
+    if not DROPIN.parent.is_dir():
+        raise Refused(f"no {DROPIN.parent} on this machine")
+    try:
+        # The undo goes first: from here on, a crash or a lost connection still ends in the old state.
+        arm_undo()
+        part = DROPIN.with_suffix(".part")          # sshd reads *.conf only
+        part.write_text(dropin_text(state["root_login"], state["bridge"]))
+        part.chmod(0o644)
+        os.replace(part, DROPIN)
+        verify(state)
+        reload_ssh()
+    except (Refused, OSError) as exc:
+        try:
+            undo()
+        except (Refused, OSError) as again:
+            raise Refused(f"{exc}.  Putting it back failed too ({again}).  Keep this session open.")
+        raise Refused(f"{exc}.  Put back as it was.") from exc
+    print(f"\nPassword logins are off for {MINUTES} minutes.\n"
+          "Keep this session open.  From your own computer open a NEW login, with your key, and run\n"
+          "    sigmond-ssh-keys-only --confirm\n"
+          "If you can't log in, do nothing: it undoes itself.")
+    return 0
+
+
+def confirm() -> int:
+    if not DROPIN.exists():
+        raise Refused("nothing to confirm: the change is not in place (perhaps it undid itself)")
+    if not (UNITS / f"{UNDO}.timer").exists():
+        print("Already confirmed.")
+        return 0
+    if not key_login_since(DROPIN.stat().st_mtime):
+        raise Refused("nobody has logged in with a key since the change.  Open a new login with your "
+                      "key, and run --confirm there")
+    disarm_undo()
+    if not DROPIN.exists():                          # the timer fired while we stopped it
+        raise Refused("the ten minutes ended first, and the change undid itself.  Run --apply again")
+    print("Kept.  ssh on this machine takes keys only.")
+    return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(prog="sigmond-ssh-keys-only", description=__doc__,
+                                 formatter_class=argparse.RawDescriptionHelpFormatter)
+    what = ap.add_mutually_exclusive_group()
+    for name in ("apply", "confirm", "undo"):
+        what.add_argument(f"--{name}", action="store_true")
+    ap.add_argument("--accept-password-users", action="store_true",
+                    help="go on although someone logged in by password in the last 30 days")
+    a = ap.parse_args(argv)
+    if os.geteuid() != 0 and ROOT == Path("/"):
+        print("Run this as root.", file=sys.stderr)
+        return 2
+    try:
+        if a.apply:
+            return apply(a.accept_password_users)
+        if a.confirm:
+            return confirm()
+        if a.undo:
+            undo()
+            print("Password logins are as they were before.")
+            return 0
+        report(look(), password_logins())
+        print("Looked only.  Nothing changed.")
+        return 0
+    except Refused as exc:
+        print(f"Refused: {exc}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
