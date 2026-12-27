@@ -24,6 +24,9 @@ what has run on real hardware.  A release that no station has yet installed says
   as before.  `smd remove frc-contesting` gives the port back to station-web.
 - **AC0G-ND and W2NAF** ran the dashboard from a hand-made install.  Align takes it over, keeps
   its spots and its settings, and keeps port 80 answering there.
+- **The magnetometer page has a menu entry.**  Where a station runs one, **Magnetometer** stands
+  beside Contesting in the top bar.  Until now only a card on the Station page led there
+  (station-web PR #2).
 - **hf-timestd reads WWVB's time from every second of the minute, not one.**  Over six hours on
   AC0G-B4 and SIGMA it named the right minute 271 and 285 times out of 286, where the old decoder
   managed 164 and 197.  Its times scatter by 72 to 79 microseconds.  WWVB still feeds nothing into the
