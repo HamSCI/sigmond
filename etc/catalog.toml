@@ -82,7 +82,8 @@ start_priority  = 50                                  # timing authority: start 
 [client.hamsci-physics]
 kind            = "client"
 description     = "Ionospheric science products (TEC/dTEC, TID, GRAPE/PSWS) from hf-timestd observations"
-repo            = "https://github.com/mijahauan/hamsci-physics"  # staging: transfers to HamSCI/
+repo            = "https://github.com/HamSCI/hamsci-physics"
+replaces        = ["https://github.com/mijahauan/hamsci-physics"]  # moved earlier; smd align repoints old clones
                                                       # (GitHub redirects this URL after the move)
 uses            = []
 requires        = ["hf-timestd", "hamsci-dsp", "hs-uploader"]  # reads hf-timestd's products; sibling pkgs for uv editable install
@@ -99,7 +100,8 @@ start_priority  = 60                                  # after the timing core (5
 [client.station-web]
 kind            = "client"
 description     = "Station status, documentation and data reports; timing and science pages where hf-timestd runs"
-repo            = "https://github.com/mijahauan/station-web"   # staging: transfers to HamSCI/
+repo            = "https://github.com/HamSCI/station-web"
+replaces        = ["https://github.com/mijahauan/station-web"]  # moved 2026-12-27; smd align repoints old clones
 uses            = []
 # The core needs nothing scientific, so `requires` is empty and station-web
 # installs on every kind of station.  Where hf-timestd runs, hamsci-physics's

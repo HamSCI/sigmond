@@ -27,6 +27,9 @@ what has run on real hardware.  A release that no station has yet installed says
 - **The magnetometer page has a menu entry.**  Where a station runs one, **Magnetometer** stands
   beside Contesting in the top bar.  Until now only a card on the Station page led there
   (station-web PR #2).
+- **station-web now lives at github.com/HamSCI/station-web,** beside hamsci-physics, which moved
+  earlier.  `smd align --apply` points each station's copies at the new addresses.  The old ones
+  still work.
 - **hf-timestd reads WWVB's time from every second of the minute, not one.**  Over six hours on
   AC0G-B4 and SIGMA it named the right minute 271 and 285 times out of 286, where the old decoder
   managed 164 and 197.  Its times scatter by 72 to 79 microseconds.  WWVB still feeds nothing into the
