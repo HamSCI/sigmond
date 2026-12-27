@@ -1,0 +1,211 @@
+"""Run a watch while somebody looks at its page, and keep its latest rows.
+
+station-web runs no subprocess, so this small service does it.  A reader's
+page touches ``<request dir>/<name>``.  While that file is fresh, the service
+runs ``smd watch <name> -v --json`` once, however many readers there are, and
+keeps the last blocks in ``<out dir>/<name>.json``.  A minute after the last
+touch it stops the watch and removes both files.  With nothing asked for,
+the service ends, or waits when told to ``stay``.
+
+The request's name only picks from WATCHES.  Nothing a request holds or is
+called ever reaches a command line.
+"""
+from __future__ import annotations
+
+import json
+import os
+import re
+import selectors
+import signal
+import subprocess
+import time
+from collections import deque
+from pathlib import Path
+from typing import Callable, Dict, List
+
+#: The watches with --json, by the name `smd watch` takes.
+WATCHES = ("wspr", "psk", "meteor", "chirp", "hfdl", "mag")
+IDLE_S = 60.0           # stop this long after the last reader's touch
+BLOCKS = 20             # blocks kept: 5 min of FT8, 40 min of WSPR
+ROWS = 1500             # rows kept over all blocks; the oldest lose theirs
+ALIVE_S = 5.0           # the file's time moves this often, rows or none
+RETRY_S = 20.0          # a watch that ended waits this long
+MAX_LINE = 4 * 1024 * 1024
+_ANSI = re.compile(r"\x1b\[[0-9;]*m")
+
+
+def trim(blocks: List[dict], rows: int = ROWS) -> List[dict]:
+    """Newest first.  Past ``rows`` rows in all, older blocks keep their
+    counts and say how many rows they lost."""
+    out, left = [], rows
+    for b in reversed(blocks):
+        got = b.get("rows") or []
+        keep = got[:max(0, left)]
+        left -= len(got)
+        out.append(b if len(keep) == len(got) else
+                   {**b, "rows": keep, "more": b.get("more", 0) + len(got) - len(keep)})
+    return out
+
+
+class Feed:
+    """One running watch."""
+
+    def __init__(self, name: str, smd: List[str], out: Path, sel, now: float,
+                 popen: Callable = subprocess.Popen):
+        self.name, self.out, self.sel = name, out / f"{name}.json", sel
+        self.argv = [*smd, "watch", name, "-v", "--json"]
+        self.popen = popen
+        self.blocks: deque = deque(maxlen=BLOCKS)
+        self.proc, self.buf, self.error, self.retry_at = None, b"", None, 0.0
+        self.said: deque = deque(maxlen=5)      # what it printed that was no JSON
+        self.started = self.alive_at = now
+        self.start()
+
+    def start(self) -> None:
+        self.buf, self.error = b"", None
+        self.said.clear()
+        # Errors share the pipe: a second one, unread, could fill and block
+        # the watch.  Its own session, so stop() also ends its journalctl.
+        self.proc = self.popen(self.argv, stdin=subprocess.DEVNULL,
+                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                               start_new_session=True)
+        os.set_blocking(self.proc.stdout.fileno(), False)
+        self.sel.register(self.proc.stdout, selectors.EVENT_READ, self)
+        self.write()
+
+    def read(self, now: float) -> None:
+        data = os.read(self.proc.stdout.fileno(), 262144)
+        if not data:
+            self.ended(now)
+            return
+        self.buf += data
+        *lines, self.buf = self.buf.split(b"\n")
+        if len(self.buf) > MAX_LINE:
+            self.buf = b""
+        fresh = False
+        for ln in lines:
+            try:
+                doc = json.loads(ln)
+            except ValueError:
+                text = _ANSI.sub("", ln.decode("utf-8", "replace")).strip()
+                if text:
+                    self.said.append(text[:300])
+                continue
+            if isinstance(doc, dict):
+                self.blocks.append(doc)
+                fresh = True
+        if fresh:
+            self.write()
+
+    def ended(self, now: float) -> None:
+        self.sel.unregister(self.proc.stdout)
+        self.proc.stdout.close()
+        code = self.proc.wait()
+        self.error = self.said[0] if self.said else f"the watch ended with code {code}"
+        self.proc, self.retry_at = None, now + RETRY_S
+        self.write()
+
+    def write(self) -> None:
+        doc = {"v": 1, "watch": self.name, "started_at": self.started,
+               "written_at": time.time(), "error": self.error,
+               "blocks": trim(list(self.blocks))}
+        tmp = self.out.with_suffix(".tmp")
+        tmp.write_text(json.dumps(doc, ensure_ascii=False, separators=(",", ":")),
+                       encoding="utf-8")
+        os.chmod(tmp, 0o640)
+        os.replace(tmp, self.out)
+
+    def alive(self, now: float) -> None:
+        """Touch the file, so a reader can tell a quiet watch from a dead feed."""
+        if now - self.alive_at >= ALIVE_S:
+            self.alive_at = now
+            os.utime(self.out)
+
+    def stop(self) -> None:
+        if self.proc is not None:
+            self.sel.unregister(self.proc.stdout)
+            for sig, wait in ((signal.SIGTERM, 5), (signal.SIGKILL, 5)):
+                try:
+                    os.killpg(self.proc.pid, sig)
+                except ProcessLookupError:
+                    pass
+                try:
+                    self.proc.wait(timeout=wait)
+                    break
+                except subprocess.TimeoutExpired:
+                    continue
+            self.proc.stdout.close()
+            self.proc = None
+        self.out.unlink(missing_ok=True)
+
+
+def wanted(requests: Path, now: float) -> List[str]:
+    """The watches some reader asked for within IDLE_S; old requests go."""
+    names = []
+    for name in WATCHES:
+        p = requests / name
+        try:
+            age = now - p.lstat().st_mtime
+        except OSError:
+            continue
+        if age <= IDLE_S:
+            names.append(name)
+        else:
+            try:
+                p.unlink()
+            except OSError:
+                pass
+    return names
+
+
+def serve(requests: Path, out: Path, smd: List[str], *, stay: bool = False,
+          clock: Callable = time.time, tick: float = 1.0,
+          popen: Callable = subprocess.Popen, rounds: int = -1) -> int:
+    sel = selectors.DefaultSelector()
+    feeds: Dict[str, Feed] = {}
+    try:
+        while rounds != 0:
+            rounds -= 1
+            now = clock()
+            names = wanted(requests, now)
+            for gone in [n for n in feeds if n not in names]:
+                feeds.pop(gone).stop()
+            for name in names:
+                feed = feeds.get(name)
+                if feed is None:
+                    feeds[name] = Feed(name, smd, out, sel, now, popen)
+                elif feed.proc is None and now >= feed.retry_at:
+                    feed.start()
+            for feed in feeds.values():
+                feed.alive(now)
+            if not feeds and not stay:
+                return 0
+            for key, _ in sel.select(tick) if sel.get_map() else []:
+                key.data.read(clock())
+            if not sel.get_map():
+                time.sleep(tick)
+        return 0
+    finally:
+        for feed in feeds.values():
+            feed.stop()
+        sel.close()
+
+
+def _leave(signum, frame):
+    raise SystemExit(0)
+
+
+def main(argv=None) -> int:
+    import argparse
+    ap = argparse.ArgumentParser(prog="sigmond.watch_feed", description=__doc__.split("\n")[0])
+    ap.add_argument("--requests", type=Path, required=True)
+    ap.add_argument("--out", type=Path, required=True)
+    ap.add_argument("--smd", nargs="+", default=["/usr/local/bin/smd"])
+    ap.add_argument("--stay", action="store_true")
+    a = ap.parse_args(argv)
+    signal.signal(signal.SIGTERM, _leave)       # so serve() stops its watches
+    return serve(a.requests, a.out, a.smd, stay=a.stay)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

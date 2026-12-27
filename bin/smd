@@ -134,6 +134,7 @@ try:
     from sigmond.installer         import install_client as _do_install_client, clone_repo as _clone_repo, git_head_ref as _git_head_ref
     from sigmond.paths             import SIGMOND_VENV
     from sigmond import station_role
+    from sigmond import watch_json
     from sigmond.radiod_ready       import READY_SETTLE_S
     from sigmond.log_cmd           import (
         follow_journal, follow_files, flatten_log_paths,
@@ -28451,6 +28452,18 @@ def _pick_instance_with_data(client: str, instances: list, pattern: str,
     return (non_default or instances)[0], []
 
 
+def _watch_sudo(*paths) -> list:
+    """The prefix a watch needs to read ``paths``: nothing when this account
+    can already read those that exist, else ``sudo -n``.  station-web's feed
+    runs these watches from an account that has no sudo."""
+    if os.geteuid() == 0:
+        return []
+    there = [p for p in paths if os.path.exists(p)]
+    if there and all(os.access(p, os.R_OK) for p in there):
+        return []
+    return ['sudo', '-n']
+
+
 def _watch_pick_note(chosen: str, others: list) -> None:
     if others:
         _info(f'   ▸ several instances hold data; watching '
@@ -28627,6 +28640,30 @@ def _psk_format_spot(line: str, cal: float, band_label: str) -> str:
             f'DT {dt:+.2f}s  {" ".join(msg_parts)}')
 
 
+def _psk_spot_row(line: str, mode: str, cal: float) -> dict:
+    """The fields of _psk_format_spot's row, for ``--json``.  MSK144 lines
+    share decode_ft8's layout, with ``&`` in place of ``~``."""
+    f = _psk_spot_fields(line)
+    if f is None:
+        return {'mode': mode, 'text': line}
+    t, hz, dt, is_jt9 = f
+    parts = line.split()
+    if is_jt9:
+        snr, msg = parts[4], parts[8:]
+        if msg and msg[-1] in _PSK_MODE_TAGS:
+            msg = msg[:-1]
+    else:
+        snr, dt = parts[2], dt - cal
+        msg = line.partition('&' if mode == 'MSK144' else '~')[2].split()
+    try:
+        snr = int(snr)
+    except ValueError:
+        snr = None
+    return {'time': t, 'mode': mode, 'band': _psk_line_band(line),
+            'mhz': round(hz / 1e6, 6), 'snr_db': snr, 'dt_s': round(dt, 2),
+            'text': ' '.join(msg)}
+
+
 _WSPRNET_POST_DIAG_RE = re.compile(r'\s*\[async status=[^\]]*\]\s*$')
 
 
@@ -28678,6 +28715,23 @@ def _wspr_filter_counts(counts: dict, bands: set) -> dict:
     if not bands:
         return counts
     return {b: c for b, c in counts.items() if b in bands}
+
+
+def _wspr_spot_row(row) -> dict:
+    """One sink row of the WSPR watch, for ``--json``."""
+    band, call, grid, snr_db, dt, _drift, freq_hz, pwr = row
+
+    def num(v, digits):
+        try:
+            return round(float(v), digits)
+        except (TypeError, ValueError):
+            return None
+    mhz = num(freq_hz, 0)
+    return {'band': _wspr_band_label(band or '?'),
+            'mhz': None if mhz is None else round(mhz / 1e6, 6),
+            'call': call or '?', 'grid': (grid or '')[:6],
+            'snr_db': num(snr_db, 0), 'dt_s': num(dt, 2),
+            'power_dbm': num(pwr, 0)}
 
 
 def _wspr_band_label(band: str) -> str:
@@ -28831,7 +28885,8 @@ def _psk_watch_cycle_loop(
     _info('   Ctrl-C to exit.')
     print(flush=True)
 
-    sudo_prefix = [] if os.geteuid() == 0 else ['sudo', '-n']
+    sudo_prefix = _watch_sudo(*[p for _l, _f8, _f4 in receivers
+                                for p in (_f8, _f4, _msk_log_for(_f8))])
 
     def _file_size(p: Path) -> int:
         # `stat` via sudo when the daemon's logs are root-readable
@@ -29029,10 +29084,13 @@ def _psk_watch_cycle_loop(
                     ft8_log.name.replace('-ft8.log', '-timing.log'))
                 pos[(label, 'timing')], _fault_lines = _read_since(
                     _timing_log, pos.get((label, 'timing'), 0))
+                _alerts: list = []
                 for _fl in _fault_lines:
                     if _fl.startswith('#TIMINGFAULT'):
                         print('  ⚠⚠ TIMING FAULT  '
                               + _fl[len('#TIMINGFAULT'):].strip(), flush=True)
+                        _alerts.append('Timing fault: '
+                                       + _fl[len('#TIMINGFAULT'):].strip())
 
                 # Sort each mode by (time, freq).  Within one 15 s FT8
                 # window all FT8 timestamps are equal, so the sort is
@@ -29072,6 +29130,28 @@ def _psk_watch_cycle_loop(
                     _msk_bands = _bands_summary(msk_lines)
                     msk_part = (f'  msk={len(msk_lines):>2}'
                                 + (f' ({_msk_bands})' if _msk_bands else ''))
+
+                if watch_json.active():
+                    _summary = {'FT8': len(ft8_lines), 'FT4': len(ft4_lines)}
+                    if _msk_present:
+                        _summary['MSK144'] = len(msk_lines)
+                    _counts: dict = {}
+                    for _l in ft8_lines + ft4_lines + msk_lines:
+                        _counts[_band(_l)] = _counts.get(_band(_l), 0) + 1
+                    watch_json.emit(
+                        'psk', _psk_slot_label(ft8_lines, ft4_lines, wall),
+                        _summary, receiver=label,
+                        bands={b: _counts[b] for b in sorted(
+                            _counts, key=lambda b: _BAND_ORDER.get(b, 99))},
+                        rows=[_psk_spot_row(_l, _m, _c) for _m, _c, _ls in (
+                                  ('FT8', _ft8_dt_cal, ft8_show),
+                                  ('FT4', _ft4_dt_cal, ft4_show),
+                                  ('MSK144', 0.0, msk_lines if show_spots else []))
+                              for _l in _ls],
+                        more=(len(ft8_lines) - len(ft8_show)
+                              + len(ft4_lines) - len(ft4_show)
+                              + (0 if show_spots else len(msk_lines))),
+                        alert='; '.join(_alerts) or None)
 
                 # Same reporter=/rx= lead-in as watch wspr's cycle lines so
                 # side-by-side monitoring windows column-align and the
@@ -29178,7 +29258,7 @@ def _meteor_watch_cycle_loop(
     _info('   Ctrl-C to exit.')
     print(flush=True)
 
-    sudo_prefix = [] if os.geteuid() == 0 else ['sudo', '-n']
+    sudo_prefix = _watch_sudo(*[_log for _lbl, _log in receivers])
 
     def _file_size(p: Path) -> int:
         try:
@@ -29296,6 +29376,10 @@ def _meteor_watch_cycle_loop(
                 _dt = _avg_dt(lines)
                 dt_part = f' dt={_dt:+.2f}' if _dt is not None else ' dt= ----'
                 _rep = f'reporter={reporter_label} ' if reporter_label else ''
+                watch_json.emit(
+                    'meteor', wall, {'MSK144': len(lines)}, receiver=label,
+                    rows=[_psk_spot_row(_l, 'MSK144', 0.0) for _l in show],
+                    more=len(lines) - len(show))
                 if show_spots:
                     print(f'─── slot UTC {wall}  {_rep}rx={label} ─────────────',
                           flush=True)
@@ -30094,7 +30178,10 @@ def cmd_wspr_watch(args) -> int:
     _info('   Ctrl-C to exit.')
     print(flush=True)
 
-    sudo_prefix = [] if os.geteuid() == 0 else ['sudo', '-n']
+    import glob as _glob
+    sudo_prefix = _watch_sudo(
+        *_glob.glob('/var/log/journal/*/system.journal'),
+        *_glob.glob('/run/log/journal/*/system.journal'))
     since_arg = ['--since', f'{backlog_min} min ago'] if backlog_min > 0 \
         else ['--since', 'now']
 
@@ -30590,6 +30677,8 @@ def cmd_wspr_watch(args) -> int:
             if 'TIMING FAULT' in line and 'mode=wspr' in line:
                 _i = line.find('TIMING FAULT')
                 print('  ⚠⚠ ' + line[_i:].strip(), flush=True)
+                watch_json.emit('wspr', time.strftime('%H:%M', time.gmtime()),
+                                {}, alert=line[_i:].strip())
                 continue
 
             # Match the new transport-side wsprnet POST events FIRST
@@ -30764,6 +30853,7 @@ def cmd_wspr_watch(args) -> int:
             # they don't dominate the display.
 
             counts_part = ''
+            json_counts: dict = {}
             rows: list = []     # per-spot detail; populated either by
                                 # the legacy-format branch (sqlite
                                 # query is authoritative) or for
@@ -30790,6 +30880,7 @@ def cmd_wspr_watch(args) -> int:
                     counts = _wspr_filter_counts(counts, bands)
                     spots_n = sum(counts.values())
                     bands_n = len(counts)
+                json_counts = counts
                 if counts:
                     counts_part = '  [' + _format_band_counts(counts) + ']'
                 # For -v / N verbose mode the operator wants per-spot
@@ -30812,6 +30903,7 @@ def cmd_wspr_watch(args) -> int:
                     rows = [r for r in rows if (r[0] or '') in bands]
                     spots_n = len(rows)
                     bands_n = len({r[0] for r in rows})
+                json_counts = _per_band_counts(rows)
                 if rows:
                     # Show whatever we have.  We used to require an
                     # exact ``len(rows) == spots_n`` match but that
@@ -30840,7 +30932,7 @@ def cmd_wspr_watch(args) -> int:
             # output unreadable in dual-source mode.  Empty / missing
             # rx (pre-rx-tag log lines or unconfigured single-source)
             # renders without a tag at all.
-            rx_part = ''
+            rx_part = rx_short = ''
             if rx:
                 short = rx
                 for prefix in ('radiod:', 'kiwisdr:', 'usb:'):
@@ -30856,6 +30948,7 @@ def cmd_wspr_watch(args) -> int:
                 # without compressing them.  Shorter names get
                 # trailing spaces so the next column lines up.
                 rx_part = f' rx={short:<16}'
+                rx_short = short
             reporter_part = (f' reporter={_display_rid(resolved_reporter)}'
                              if resolved_reporter else '')
             # Average decoder dt for the cycle (recorder-supplied, inline).
@@ -30891,6 +30984,7 @@ def cmd_wspr_watch(args) -> int:
             # cycle+ship are merged.  Build it now into `extras` so it
             # follows the merged line in order.
             extras: List[str] = []
+            json_rows: list = []
             if show_spots and rows:
                 # Group rows by band so the per-band cap (N) applies
                 # to each band independently — otherwise a 40m flood
@@ -30905,6 +30999,7 @@ def cmd_wspr_watch(args) -> int:
                     group_list = list(group)
                     to_show = (group_list if cap is None
                                else group_list[:cap])
+                    json_rows += to_show
                     for r in to_show:
                         extras.append(_format_spot(r))
                     if cap is not None and len(group_list) > len(to_show):
@@ -30930,6 +31025,13 @@ def cmd_wspr_watch(args) -> int:
             # last rx has committed — matching the visual grouping
             # above.
             print(cycle_text, flush=True)
+            watch_json.emit(
+                'wspr', f'{hh}:{mm}', {'Spots': spots_n, 'Bands': bands_n},
+                receiver=rx_short,
+                bands={_wspr_band_label(b): json_counts[b]
+                       for b in sorted(json_counts, key=_band_sort_key)},
+                rows=[_wspr_spot_row(r) for r in json_rows],
+                more=spots_n - len(json_rows))
             for extra in extras:
                 print(extra, flush=True)
             # Upload activity now displays purely from the transport's
@@ -30966,6 +31068,28 @@ def _hfdl_band_key(name: str):
     instead of lexical (which puts HFDL10 before HFDL5)."""
     n = _hfdl_band_num(name)
     return (n if n is not None else 999, name)
+
+
+def _hfdl_frame_row(frame: dict, kind: str) -> dict:
+    """One frame of the HFDL watch, for ``--json``: who sent it, to whom."""
+    t = (frame.get('t') or {}).get('sec') or 0
+    out = {'time': time.strftime('%H:%M:%S', time.gmtime(t)) if t else '',
+           'mhz': round((frame.get('freq') or 0) / 1e6, 3)}
+    if kind == 'spdu':
+        src = ((frame.get('spdu') or {}).get('src') or {}).get('name', '?')
+        return {**out, 'from': src, 'to': 'all aircraft', 'type': 'Squitter'}
+    ldp = frame.get('lpdu') or {}
+    src, dst = ldp.get('src') or {}, ldp.get('dst') or {}
+    icao = (ldp.get('ac_info') or {}).get('icao')
+    flight = ((ldp.get('hfnpdu') or {}).get('flight_id') or '').strip()
+
+    def who(end):
+        if end.get('type') == 'Ground station':
+            return end.get('name') or '?'
+        return ('aircraft ' + ' '.join(x for x in (icao, flight) if x)
+                if icao or flight else f"aircraft no. {end.get('id', '?')}")
+    return {**out, 'from': who(src), 'to': who(dst),
+            'type': (ldp.get('type') or {}).get('name', '?')}
 
 
 def _format_hfdl_frame(band_label: str, frame: dict, *, kind: str) -> str:
@@ -31098,7 +31222,7 @@ def cmd_hfdl_watch(args) -> int:
     _info('   Ctrl-C to exit.')
     print(flush=True)
 
-    sudo_prefix = [] if os.geteuid() == 0 else ['sudo', '-n']
+    sudo_prefix = _watch_sudo(*band_files)
 
     def _file_size(p: Path) -> int:
         try:
@@ -31168,6 +31292,7 @@ def cmd_hfdl_watch(args) -> int:
                 lpdu = 0
                 spdu = 0
                 frames_list: list = []
+                json_rows: list = []
                 for raw in lines:
                     try:
                         frame = _json.loads(raw).get('hfdl') or {}
@@ -31182,6 +31307,7 @@ def cmd_hfdl_watch(args) -> int:
                             frames_list.append(_format_hfdl_frame(
                                 band_label, frame, kind='spdu',
                             ))
+                            json_rows.append({'band': band_label, **_hfdl_frame_row(frame, 'spdu')})
                     elif 'lpdu' in frame:
                         lpdu += 1
                         ldp = frame['lpdu']
@@ -31200,6 +31326,7 @@ def cmd_hfdl_watch(args) -> int:
                             frames_list.append(_format_hfdl_frame(
                                 band_label, frame, kind='lpdu',
                             ))
+                            json_rows.append({'band': band_label, **_hfdl_frame_row(frame, 'lpdu')})
                     # other shapes (none observed in dumphfdl 1.7.0)
                     # silently ignored — counts won't reflect them.
 
@@ -31208,6 +31335,7 @@ def cmd_hfdl_watch(args) -> int:
                     'band': band_label, 'frames': fc,
                     'lpdu': lpdu, 'spdu': spdu,
                     'gs': gs_set, 'ac': ac_set, 'list': frames_list,
+                    'rows': json_rows,
                 })
                 total_frames += fc
                 if fc > 0:
@@ -31217,6 +31345,14 @@ def cmd_hfdl_watch(args) -> int:
 
             wall = time.strftime('%H:%M:%S', time.gmtime(next_fire))
             now_str = time.strftime('%H:%M:%S')
+            _shown = [r for b in per_band
+                      for r in watch_json.cap_rows(b['rows'], cap)]
+            watch_json.emit(
+                'hfdl', wall,
+                {'Frames': total_frames, 'Channels': bands_active,
+                 'Ground stations': len(total_gs), 'Aircraft': len(total_ac)},
+                receiver=_display_rid(instance), rows=_shown,
+                more=total_frames - len(_shown))
 
             if show_frames:
                 print(f'─── win UTC {wall} ({int(WIN_SEC)}s) '
@@ -31430,7 +31566,8 @@ def cmd_codar_watch(args) -> int:
             _info('   (add N to see the first N echoes of each sweep, -v for all)')
             _info('   Ctrl-C to exit.')
             print(flush=True)
-            return chirp_watch.run(rows_dir, cap)
+            return chirp_watch.run(rows_dir, cap,
+                                   receiver=_display_rid(instance))
     else:
         radiod_status = _radiod_status_from_per_instance_config(
             'codar-sounder', instance)
@@ -32613,7 +32750,7 @@ def cmd_mag_watch(args) -> int:
     _info('   Ctrl-C to exit.')
     print(flush=True)
 
-    sudo_prefix = [] if os.geteuid() == 0 else ['sudo', '-n']
+    sudo_prefix = _watch_sudo(*list(spool_dir.glob('samples-*.jsonl'))[-1:])
 
     def _file_size(p: Path) -> int:
         try:
@@ -32688,6 +32825,8 @@ def cmd_mag_watch(args) -> int:
 
     def _emit_window() -> None:
         if not win_samples:
+            watch_json.emit('mag', time.strftime('%H:%M:%S', time.gmtime()),
+                            {'Samples': 0}, alert='No samples arrived.')
             now_str = _dt.datetime.now().strftime('%H:%M:%S')
             print(f'[{now_str}] win {int(WIN_SEC)}s  samples=  0 (0.0/s)  '
                   f'[red]— no samples; is /dev/ttyMAG0 present?[/]'
@@ -32714,6 +32853,10 @@ def cmd_mag_watch(args) -> int:
                 return '±?'
             r = max(vals) - min(vals)
             return f'±{r/2:>6.0f}'
+        def _mean(key: str):
+            vals = [float(s[key]) for s in win_samples
+                    if isinstance(s.get(key), (int, float))]
+            return round(sum(vals) / len(vals), 1) if vals else None
         rid = last.get('reporter_id')
         rid_part = f'  reporter={_display_rid(rid)}' if rid else ''
         now_str = _dt.datetime.now().strftime('%H:%M:%S')
@@ -32725,6 +32868,17 @@ def cmd_mag_watch(args) -> int:
             f'{rid_part}',
             flush=True,
         )
+        _shown = watch_json.cap_rows(win_samples, cap)
+        watch_json.emit(
+            'mag', str(last.get('ts', '')).split('T')[-1].rstrip('Z')[:8],
+            {'Samples': n, 'X (nT)': _mean('x'), 'Y (nT)': _mean('y'),
+             'Z (nT)': _mean('z'),
+             'Sensor (C)': rt if isinstance(rt, (int, float)) else None},
+            receiver=_display_rid(rid) if rid else '',
+            rows=[{'time': str(s.get('ts', '')).split('T')[-1].rstrip('Z')[:8],
+                   'x_nt': s.get('x'), 'y_nt': s.get('y'), 'z_nt': s.get('z'),
+                   'sensor_c': s.get('rt')} for s in _shown],
+            more=n - len(_shown))
         if show_samples:
             to_show = win_samples if cap is None else win_samples[:cap]
             for s in to_show:
@@ -32808,6 +32962,13 @@ def cmd_mag_watch(args) -> int:
                 _time.sleep(min(0.5, next_fire - now))
     except KeyboardInterrupt:
         return 130
+
+
+def _add_watch_json_arg(p) -> None:
+    """``--json`` on the watches that station-web's pages draw."""
+    p.add_argument('--json', action='store_true', dest='watch_json',
+                   help='one line of JSON for each block, and nothing else '
+                        'on stdout (format: sigmond.watch_json)')
 
 
 def _add_mag_watch_args(p) -> None:
@@ -38265,6 +38426,7 @@ def _build_parser() -> argparse.ArgumentParser:
              '(two lines per batch: "start" + "done")',
     )
     _add_wspr_watch_args(p_w_wspr)
+    _add_watch_json_arg(p_w_wspr)
 
     p_w_psk = watch_sub.add_parser(
         'psk',
@@ -38272,6 +38434,7 @@ def _build_parser() -> argparse.ArgumentParser:
              '(per-poll ft8/ft4 counts + batch flushes)',
     )
     _add_psk_watch_args(p_w_psk)
+    _add_watch_json_arg(p_w_psk)
 
     p_w_hfdl = watch_sub.add_parser(
         'hfdl',
@@ -38279,6 +38442,7 @@ def _build_parser() -> argparse.ArgumentParser:
              '(per-band frame counts + GS/aircraft tallies)',
     )
     _add_hfdl_watch_args(p_w_hfdl)
+    _add_watch_json_arg(p_w_hfdl)
 
     p_w_codar = watch_sub.add_parser(
         'codar',
@@ -38295,6 +38459,7 @@ def _build_parser() -> argparse.ArgumentParser:
              '(per-30s counts for each sweep; N or -v lists the echoes)',
     )
     _add_chirp_watch_args(p_w_chirp)
+    _add_watch_json_arg(p_w_chirp)
 
     p_w_superdarn = watch_sub.add_parser(
         'superdarn',
@@ -38309,6 +38474,7 @@ def _build_parser() -> argparse.ArgumentParser:
              '(per-15s-cycle rollup by band: 10 m / 6 m ping counts)',
     )
     _add_meteor_watch_args(p_w_meteor)
+    _add_watch_json_arg(p_w_meteor)
 
     p_w_hftec = watch_sub.add_parser(
         'hf-tec',
@@ -38323,6 +38489,7 @@ def _build_parser() -> argparse.ArgumentParser:
              '(per-10s rollup + daily packager/PSWS upload events)',
     )
     _add_mag_watch_args(p_w_mag)
+    _add_watch_json_arg(p_w_mag)
 
     p_w_ka9q = watch_sub.add_parser(
         'ka9q',
@@ -39368,6 +39535,8 @@ def main() -> int:
 
     if args.command == 'watch':
         target = getattr(args, 'watch_target', None)
+        if getattr(args, 'watch_json', False):
+            watch_json.begin()
         if target == 'wspr':
             return cmd_wspr_watch(args)
         if target == 'psk':
