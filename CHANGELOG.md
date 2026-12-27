@@ -30,16 +30,11 @@ what has run on real hardware.  A release that no station has yet installed says
   On KPH2 on 2026-12-24 the builds cost it 15 FFT blocks.  `smd align --apply` now runs its
   builds at nice 19, at low I/O priority, and on the services' CPUs alone, never radiod's.
   The new line `builds: …` in align's output says which CPUs they use.
-- **hfdl-recorder falls back to F32 when radiod sends no F16** (3bef552 → 7df0a63).  v3.101
-  made hfdl-recorder ask radiod for F16 IQ.  radiod has F16 only if its compiler has
-  `_Float16`, which x86 gcc gained in version 12, so a radiod built on Ubuntu 22.04 (gcc 11)
-  has none.  It accepts the F16 request anyway, never sends the channel, and queues its output
-  for ever.  On KJ6MKI on 2026-12-26, radiod grew 8.7 MB/s and the kernel's OOM killer took it
-  every 17 minutes, 65 times, and HFDL got no samples.  Now hfdl-recorder notices when no band
-  has had a sample 90 s after it asked for F16, says why, and runs itself again with F32.  The
-  F16 channels it leaves expire in radiod about 2 minutes later.  **v3.101 ships without this**:
-  a gcc 11 station on v3.101 needs `HFDL_IQ_ENCODING=f32` in a drop-in for its hfdl-recorder
-  unit until it takes v3.102.
+- **A station whose radiod was built with gcc older than 12 needs one setting for HFDL.**  Ubuntu
+  22.04 has gcc 11, for example.  Since v3.101 hfdl-recorder asks radiod for F16 IQ.  Such a radiod
+  accepts the request, never sends the channel, and grows until the kernel's OOM killer stops it.
+  Set `HFDL_IQ_ENCODING=f32` in a drop-in for the hfdl-recorder unit.  v3.103 makes hfdl-recorder
+  switch to F32 by itself.  The appliance image builds radiod with gcc 14 and needs nothing.
 - **sigmond-mdns makes sure before it restarts radiod.**  On KPH2 on 2026-12-25, one failed
   lookup of `KPH2-status.local` restarted a healthy radiod, and 28 s later sigmond-mdns called
   its repair failed while the name resolved again.  Now a name that does not resolve, while
@@ -51,9 +46,7 @@ what has run on real hardware.  A release that no station has yet installed says
 
 Not yet installed on any station by a release.  radiod 9dc69b18 has run on Rob's six test
 radiod hosts since 2026-12-24.  The align and sigmond-mdns changes: their unit tests, each seen
-failing first.  hfdl-recorder 7df0a63: on KJ6MKI (gcc 11 radiod), 2026-12-26 22:18-22:23Z, F16
-settled, no samples, fallback at 90 s, F32 samples 9 s later, radiod freed 1.8 GB and grew no
-more; hfdl-recorder's tests, 682 passed (8 new).
+failing first.
 
 ## sigmond v3.101 — blessed 2026-12-26
 
