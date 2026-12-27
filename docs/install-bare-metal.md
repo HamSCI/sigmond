@@ -2,7 +2,7 @@
 
 > **Audience:** operator
 > **Status:** current
-> **Verified against:** sigmond v3.101 (blessed 2026-12-26): the rig's bare-metal install test follows this page word for word on a fresh Debian 13 machine for every release.
+> **Verified against:** sigmond v3.102 (blessed 2026-12-28): the rig's bare-metal install test follows this page word for word on a fresh Debian 13 machine for every release.
 > **Canonical for:** installing sigmond on a machine you already run (no Proxmox)
 > **The other way:** to turn a dedicated mini-PC into a station from the Proxmox USB image (Proxmox
 > host plus a decoder VM), follow the appliance guide,
@@ -41,7 +41,7 @@ git checkout v3.102
 ./install.sh
 ```
 
-`git checkout v3.101` puts the checkout on the blessed version this page was verified against.
+`git checkout v3.102` puts the checkout on the blessed version this page was verified against.
 A point release that follows it, such as v3.99.1, has no checkout line here: after bring-up,
 `smd align --apply` (section 8) takes it.
 

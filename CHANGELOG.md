@@ -10,7 +10,7 @@ what has run on real hardware.  A release that no station has yet installed says
 
 ---
 
-## sigmond v3.102 (draft)
+## sigmond v3.102 — blessed 2026-12-28
 
 ### What moves, and why
 
@@ -44,9 +44,26 @@ what has run on real hardware.  A release that no station has yet installed says
 
 ### How it was proven
 
-Not yet installed on any station by a release.  radiod 9dc69b18 has run on Rob's six test
-radiod hosts since 2026-12-24.  The align and sigmond-mdns changes: their unit tests, each seen
-failing first.
+- The image builder passed the release (sigmond 8048a0ad, sigmond-proxmox 05792c9) on 2026-12-26.
+  Its nested test installed v3.102 from scratch, its update test carried a v3.101 station forward
+  and back, and a fresh Debian machine installed it from the bare-metal guide.
+- After the step back to v3.101, one new file stayed behind in the ka9q-radio folder:
+  `src/ka9q-radio.pc`, which the build writes.  v3.101 doesn't know it, so `smd doctor` reports it as
+  untracked.  It does no harm.
+- [[SUITE RESULT]]
+- Two stations ran the release before the bless, AC0G-SIGMA on bare metal and AC0G-B4 under
+  Proxmox.  Both aligned at 21:21Z on 2026-12-26.  [[CANARY RESULT]]
+- SIGMA lost its receiver from 09:08Z to 12:34Z on 2026-12-27.  The USB hub it hangs from dropped off
+  the bus more than 9,000 times.  The same hub had dropped five times before v3.102 arrived.  Michael
+  replugged it, and every recorder came back by itself.  SIGMA's clean run counts from 12:39Z.
+- Rob's six test radiod hosts have run the same radiod code since 2026-12-24.
+
+**Known faults:**
+
+- HFDL on a station whose radiod came from gcc older than 12: see above.  v3.101 has it too.
+- After radiod restarts, psk-recorder can misread some channels until someone restarts it.
+- hf-timestd records the first radiod it finds on the network when its own does not answer.  Only a
+  site with more than one radiod can meet this.
 
 ## sigmond v3.101 — blessed 2026-12-26
 
