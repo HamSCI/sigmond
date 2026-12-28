@@ -43,8 +43,10 @@ what has run on real hardware.  A release that no station has yet installed says
   prints each send as hs-uploader makes it: what, how much, to which server, and any failure.
   `watch verifier` shows what the servers answered when hs-uploader asked, once a day, which files
   they hold.
-- **ka9q-python 3.33.0** adds `ka9q listen`, which plays a radiod channel from the command line, and
-  gives `ka9q tui` the same keys as ka9q-radio's `control`.
+- **ka9q-python 3.33.0** (7dba4cb → dd8507b) adds `ka9q listen`, which plays a radiod channel from
+  the command line, and gives `ka9q tui` the same keys as ka9q-radio's `control`.  Past 3.33.0 it also
+  adds `ka9q monitor`, which plays many streams at once, each with its own mute, volume and pan
+  (ka9q-python PR #15).
 - **hfdl-recorder falls back to F32 when radiod sends no F16** (3bef552 → 7df0a63).  v3.101
   made hfdl-recorder ask radiod for F16 IQ.  radiod has F16 only if its compiler has
   `_Float16`, which x86 gcc gained in version 12, so a radiod built on Ubuntu 22.04 (gcc 11)
@@ -74,7 +76,7 @@ hfdl-recorder's tests, 682 passed (8 new).
 
 ---
 
-## sigmond v3.102 (draft)
+## sigmond v3.102 — blessed 2026-12-28
 
 ### What moves, and why
 
@@ -108,9 +110,33 @@ hfdl-recorder's tests, 682 passed (8 new).
 
 ### How it was proven
 
-Not yet installed on any station by a release.  radiod 9dc69b18 has run on Rob's six test
-radiod hosts since 2026-12-24.  The align and sigmond-mdns changes: their unit tests, each seen
-failing first.
+- The image builder passed the release (sigmond 8048a0ad, sigmond-proxmox 05792c9) on 2026-12-26.
+  Its nested test installed v3.102 from scratch, its update test carried a v3.101 station forward
+  and back, and a fresh Debian machine installed it from the bare-metal guide.
+- After the step back to v3.101, one new file stayed behind in the ka9q-radio folder:
+  `src/ka9q-radio.pc`, which the build writes.  v3.101 doesn't know it, so `smd doctor` reports it as
+  untracked.  It does no harm.
+- sigmond's full test suite ran on this commit on 2026-12-27: 10,836 passed and 3 failed.  The three
+  test the text interface's screens and need a real terminal, which that run lacked.  A second run
+  failed on different ones.
+- Two stations ran the release before the bless, AC0G-SIGMA on bare metal and AC0G-B4 under
+  Proxmox.  Both aligned at 21:21Z on 2026-12-26.  We checked both at 00:47Z on 2026-12-28.  B4 had
+  run 27 hours and SIGMA 12 hours since its receiver came back.  Neither showed a failed unit, a
+  process killed for memory, a failed USB transfer or a late FFT in that time.  Both held T6, the
+  best clock tier, and both sent WSPR and FT8 spots in the last hour.  SIGMA's network port dropped
+  271,915 incoming packets in 14 events.  We have not found the cause; it dropped packets before
+  v3.102 too, and its own receiver does not use that port.
+- SIGMA lost its receiver from 09:08Z to 12:34Z on 2026-12-27.  The USB hub it hangs from dropped off
+  the bus more than 9,000 times.  The same hub had dropped five times before v3.102 arrived.  Michael
+  replugged it, and every recorder came back by itself.  SIGMA's clean run counts from 12:39Z.
+- Rob's six test radiod hosts have run the same radiod code since 2026-12-24.
+
+**Known faults:**
+
+- HFDL on a station whose radiod came from gcc older than 12: see above.  v3.101 has it too.
+- After radiod restarts, psk-recorder can misread some channels until someone restarts it.
+- hf-timestd records the first radiod it finds on the network when its own does not answer.  Only a
+  site with more than one radiod can meet this.
 
 ## sigmond v3.101 — blessed 2026-12-26
 

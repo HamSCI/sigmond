@@ -1,6 +1,6 @@
 # sigmond release list -- written by `smd admin release-list --write`, reviewed, committed.
 # The tag vN on HamSCI/sigmond names sigmond's own commit; sigmond has no row here.
-version = "v3.102"
+version = "v3.103"
 
 [components]
 callhash = "c6346de0db51622ecfbd5fedff096a660ab97f6d"
@@ -17,14 +17,14 @@ hf-timestd = "c86c772ab6d480c6fbbc447c617362f7c4010a72"
 hfdl-recorder = "7df0a63a06d758fa049cc919f2f986f2b2c13d0e"
 hs-uploader = "bd752cd73ec917381faecf32ef8553665aecc542"
 igmp-querier = "54ba83ebd69e1199a2457b38e65b2abe9cb12f70"
-ka9q-python = "cf879284c8848c59b462f766185775339c0f9ab7"
+ka9q-python = "dd8507bbb6c803a1a122145e413d510fac1c6bd8"
 ka9q-radio = "fae43a0e008733226a9def6bb0141f7d5df85817"
 ka9q-web = "da8a8987eeb2c78b40f1de9e7319d4e67966f4dc"
 live-publisher = "b566c5c037b1e25fe129283b8e6b8875ee650186"
 mag-recorder = "f6c338abd82c825515f5c8a8c78ed9aa109b8f89"
 meteor-scatter = "43e55bbd9833d24c41726fbdef80c56e03a73707"
 psk-recorder = "beb241d05bbe8a31f75b4bfd58b92ae37a4bf214"
-sigmond-proxmox = "05792c97362271608cd52d7a946f28975ad95b5b"
+sigmond-proxmox = "87fcbeb236602563f0fe36049783531044aa60b3"
 sigmond-rac = "2f6030bbfc54f505fbaec0a84f5470afb7af5fde"
 station-web = "ffb74df654838a80795c68078542886fdac3db38"
 superdarn-sounder = "aebe563461ad3fed802013491728805028973cab"
