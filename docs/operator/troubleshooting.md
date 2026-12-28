@@ -733,7 +733,8 @@ missing. It never runs while the card is on the bus.
 
 **An inline power switch.** Most hubs that claim to switch port power cut
 only the data link, so a card that needs a real power cycle stays dark until
-someone replugs it. A small inline switch fixes that. It sits in the RX888's
+someone replugs it. The [TAPR USB Power Switch](https://github.com/TAPR/usb_power_switch),
+designed by John Ackermann N8UR, fixes that. It sits in the RX888's
 own USB3 cable, and its USB-C control port appears as a Silicon Labs CP2104
 (`10c4:ea60`, `/dev/ttyUSB*`). `sigmond-sdr-recover` tries recovery in this
 order: the switch, then a hub port `uhubctl` can switch, then a request for a
@@ -777,9 +778,18 @@ Proxmox setting is needed. If that controller locks up, the switch goes with
 it. The card usually keeps its power then, but one that was held off stays
 dark until the controller recovers or someone pulls the control cable.
 
-A switch whose CP2104 has been programmed with a product name such as
-"RX888 Power Switch" is recognized by that name. A stock CP2104 is adopted
-only when it is the only one on the machine; otherwise declare it as above.
+TAPR's `usbps_setname.py` can store the name "TAPR USB Power Switch" in the
+switch. Sigmond doesn't need it when the switch is the only CP2104 on the
+machine. With other CP2104 devices present, the name lets the helper pick out
+the switch; without it, declare the switch as above. The change is permanent.
+It also changes the switch's `/dev/serial/by-id/` path. A pairing you declared
+under the old path keeps working, because the helper finds the switch by its
+serial number.
+
+TAPR's `usbps_ctl.py` works on the same switch by hand. Its default cut is
+2 s, too short to be sure of clearing an RX888's firmware, so ask for 6:
+`usbps_ctl.py <port> 6`. It and the helper lock each other out, so
+neither can end the other's cut.
 
 The heartbeat and the fleet board show the exit-1 findings as red, marked FAIL.
 They show `sdr-recovered` as amber, marked "unsure". `smd fleet doctor` lists a host that has only

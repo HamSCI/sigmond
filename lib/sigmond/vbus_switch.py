@@ -68,13 +68,22 @@ its ports' 5 V, so the CP2104 stays powered and holds its last state, which
 is normally "on"; the case left uncovered is a lockup during a hold.  Driving
 the switch from the Proxmox host would cover it, and is not built.
 
-Naming.  The CP2104 has one-time-programmable product and serial strings
-(Silicon Labs' configuration tool or cp210x-cfg).  _looks_like_switch()
-already accepts a product reading "RX888 Power Switch", which tells the switch
-apart from any other CP210x for certain.  John is weighing a small program
-users run once, in case TAPR kitting cannot burn it.  A unique serial per
-board also gives each switch a stable /dev/serial/by-id name, so a host with
-two cards can pair each by name.
+Naming.  TAPR sells the switch as the TAPR USB Power Switch; its design,
+manual and programs are at https://github.com/TAPR/usb_power_switch (checked
+against 42da425, 2026-12-26: same lines, same 0.25 s settle, same 0.5 s floor).
+Its usbps_setname.py writes the product name "TAPR USB Power Switch" into the
+CP2104, once and for good; the serial stays.  So:
+
+* the name marks the switch for certain, and candidates() puts it ahead of a
+  CP2104 with the stock name, which may be anything;
+* the name is part of the /dev/serial/by-id path, so a rename moves the path a
+  pairing was declared with.  current_tty() then finds the switch by the serial
+  at the end of the old path.
+
+Sharing the port.  John's usbps_ctl.py locks it with flock (pyserial's
+exclusive=True).  TIOCEXCL alone does not stop root, so _Tty takes both locks:
+neither program can end the other's cut.  His default cut is 2 s; an RX888
+needs FIRMWARE_CLEAR_S.
 
 Standard library only: sdr-recover runs under the system python3.
 """
@@ -82,6 +91,7 @@ from __future__ import annotations
 
 import fcntl
 import os
+import re
 import signal
 import struct
 import sys
@@ -117,6 +127,7 @@ class Candidate:
     tty: str            # /dev/ttyUSB0, or its /dev/serial/by-id link
     serial: str         # the CP2104's own USB serial
     devpath: str        # where the CP2104 sits on the bus ("3-1")
+    named: bool = False # its maker's name says "power switch"
 
 
 # ─── pairing ─────────────────────────────────────────────────────────────────
@@ -159,6 +170,10 @@ def _looks_like_switch(product: str) -> bool:
     return "cp2104" in p or "rx888" in p or "rx-888" in p or "power switch" in p
 
 
+def _named_switch(product: str) -> bool:
+    return "power switch" in product.lower()
+
+
 def candidates(root: Path = SYSFS_USB, by_id: Path = BY_ID) -> List[Candidate]:
     """Every CP2104 on the bus with a tty bound to it."""
     out = []
@@ -171,13 +186,30 @@ def candidates(root: Path = SYSFS_USB, by_id: Path = BY_ID) -> List[Candidate]:
             continue
         if (_read(dev / "idVendor"), _read(dev / "idProduct")) != CP2104_ID:
             continue
-        if not _looks_like_switch(_read(dev / "product")):
+        product = _read(dev / "product")
+        if not _looks_like_switch(product):
             continue
         tty = _tty_of(dev)
         if tty:
             out.append(Candidate(_by_id_link(tty, by_id), _read(dev / "serial"),
-                                 dev.name))
+                                 dev.name, _named_switch(product)))
     return out
+
+
+def current_tty(path: str, found: Optional[List[Candidate]] = None) -> str:
+    """The declared switch's path now.  A rename moves its by-id link from
+    ..._CP2104_USB_to_UART_Bridge_Controller_<serial>-if00-port0 to
+    ..._TAPR_USB_Power_Switch_<serial>-if00-port0.  The serial stays, so a
+    missing path is matched by it.  Unmatched, the path comes back as it was,
+    and opening it reports the fault."""
+    if os.path.exists(path):
+        return path
+    m = re.search(r"_([^_/]+)-if\d+-port\d+$", path)
+    if not m:
+        return path
+    same = [c for c in (candidates() if found is None else found)
+            if c.serial and c.serial == m.group(1)]
+    return same[0].tty if len(same) == 1 else path
 
 
 @dataclass(frozen=True)
@@ -191,19 +223,23 @@ def pairing_for(cfg: dict, card_serial: Optional[str], n_cards: int,
                 rejected: Optional[List[str]] = None) -> Optional[Pairing]:
     """The switch that powers this card, or None.  A declared pairing wins; a
     lone CP2104 beside a lone card is adopted unless a cut already proved it
-    belongs elsewhere (``rejected`` holds those ttys)."""
+    belongs elsewhere (``rejected`` holds those ttys).  Among several, a lone
+    one named as a power switch is adopted; the first cut still proves it."""
     table = declared(cfg)
     if card_serial and card_serial.strip().upper() in table:
-        return Pairing(table[card_serial.strip().upper()], "declared")
+        return Pairing(current_tty(table[card_serial.strip().upper()], found),
+                       "declared")
     if table and not card_serial and len(table) == 1 and n_cards <= 1:
-        return Pairing(next(iter(table.values())), "declared")
+        return Pairing(current_tty(next(iter(table.values())), found), "declared")
     if n_cards > 1:
         return None
     found = candidates() if found is None else found
-    claimed = {os.path.realpath(t) for t in table.values()}
+    claimed = {os.path.realpath(current_tty(t, found)) for t in table.values()}
     free = [c for c in found
             if os.path.realpath(c.tty) not in claimed
             and c.tty not in (rejected or [])]
+    if len(free) > 1:
+        free = [c for c in free if c.named]
     if len(free) == 1:
         return Pairing(free[0].tty, "adopted")
     return None
@@ -216,7 +252,12 @@ class _Tty:
 
     def open(self, path: str) -> int:
         fd = os.open(path, os.O_RDWR | os.O_NOCTTY | os.O_NONBLOCK)
-        fcntl.ioctl(fd, termios.TIOCEXCL)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            fcntl.ioctl(fd, termios.TIOCEXCL)
+        except OSError:
+            os.close(fd)
+            raise
         return fd
 
     def raise_lines(self, fd: int, mask: int) -> None:
