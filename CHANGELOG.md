@@ -54,7 +54,12 @@ what has run on real hardware.  A release that no station has yet installed says
   test the text interface's screens and need a real terminal, which that run lacked.  A second run
   failed on different ones.
 - Two stations ran the release before the bless, AC0G-SIGMA on bare metal and AC0G-B4 under
-  Proxmox.  Both aligned at 21:21Z on 2026-12-26.  [[CANARY RESULT]]
+  Proxmox.  Both aligned at 21:21Z on 2026-12-26.  We checked both at 00:47Z on 2026-12-28.  B4 had
+  run 27 hours and SIGMA 12 hours since its receiver came back.  Neither showed a failed unit, a
+  process killed for memory, a failed USB transfer or a late FFT in that time.  Both held T6, the
+  best clock tier, and both sent WSPR and FT8 spots in the last hour.  SIGMA's network port dropped
+  271,915 incoming packets in 14 events.  We have not found the cause; it dropped packets before
+  v3.102 too, and its own receiver does not use that port.
 - SIGMA lost its receiver from 09:08Z to 12:34Z on 2026-12-27.  The USB hub it hangs from dropped off
   the bus more than 9,000 times.  The same hub had dropped five times before v3.102 arrived.  Michael
   replugged it, and every recorder came back by itself.  SIGMA's clean run counts from 12:39Z.
