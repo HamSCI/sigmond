@@ -1516,20 +1516,24 @@ try:
     from sigmond.catalog import load_catalog
     for n, e in load_catalog().items():
         if e.repo and not Path('/opt/git/sigmond') .joinpath(n).exists():
-            print(f"{n}\t{e.repo}")
+            print(f"{n}\t{e.repo}\t{e.branch or ''}")
 except Exception as exc:
     sys.stderr.write(f"catalog read failed: {exc}\n")
 PY
 )
 if [[ -n "$to_clone" ]]; then
-    while IFS=$'\t' read -r name url; do
+    while IFS=$'\t' read -r name url branch; do
         [[ -z "$name" || -z "$url" ]] && continue
+        # The branch the catalog names, else the remote's default.  frc-contesting
+        # lives on dashboard-integration; its main has no units, so a clone of
+        # main could never be enabled (K9TRV, 2026-12-28).
+        at=(); [[ -n "$branch" ]] && at=(--branch "$branch")
         # Use $SUDO: on a greenfield first-run the invoking user's freshly
         # granted `sigmond` group membership is not yet active in this
         # session, so an unprivileged clone into the setgid, sigmond-owned
         # /opt/git/sigmond fails with EACCES.  Clone as root (mirrors the
         # ka9q-python clone above); the $SUDO chown below restores ownership.
-        if $SUDO git clone --quiet "$url" "/opt/git/sigmond/$name" 2>/dev/null; then
+        if $SUDO git clone --quiet ${at[@]+"${at[@]}"} "$url" "/opt/git/sigmond/$name" 2>/dev/null; then
             ok "  cloned $name"
         else
             warn "  $name: git clone $url failed (non-fatal)"
