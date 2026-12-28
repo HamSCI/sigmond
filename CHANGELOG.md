@@ -62,6 +62,13 @@ what has run on real hardware.  A release that no station has yet installed says
   knows the next party, the Quadrantids, January 3 to 5, 2027 UTC, and none after it: add a later one
   with `parties` in the `[msqp]` settings.  Recordings already kept stay until the 90-day and size
   limits remove them.
+- **A radiod restart no longer upsets a station's clock** (hf-timestd PRs #62, #63 and #64,
+  hamsci-dsp PR #4).  radiod starts a new sample counter each time it starts.  hf-timestd could
+  pair T6's old reference with the new counter: on B2 on 2026-12-28 it published a time 5 h 45 min
+  wrong, and two recorders labelled their slots with it.  Now hf-timestd withdraws the reference as
+  soon as the counter changes, and the recorders refuse any correction larger than 30 s.  Its core
+  recorder also used to hang when radiod restarted, until its watchdog killed it 3 minutes later.
+  It now keeps running, and asks radiod again for T6's and WWVB's channels when they fall silent.
 - **The text interface no longer reaches out to git.**  `smd tui` offered to pull new sigmond code when
   it started, and its Install screen fetched every component.  Stations take their code from a release:
   `smd align` shows what it holds.  The text interface gets no other changes; a web console will
@@ -70,6 +77,8 @@ what has run on real hardware.  A release that no station has yet installed says
 ### How it was proven
 
 Draft: no image has been built and no station has run it yet.
+hf-timestd's radiod-restart fixes: on B2, 2026-12-28 11:53Z, B1's radiod restarted; the same
+recorder process ran on, T6 and WWVB had samples again within 20 s, and T6 locked again after 48 s.
 hfdl-recorder 7df0a63: on KJ6MKI (gcc 11 radiod), 2026-12-26 22:18-22:23Z, F16 settled, no
 samples, fallback at 90 s, F32 samples 9 s later, radiod freed 1.8 GB and grew no more;
 hfdl-recorder's tests, 682 passed (8 new).
