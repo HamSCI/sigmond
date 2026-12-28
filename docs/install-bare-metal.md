@@ -37,11 +37,11 @@ sudo mkdir -p /opt/git/sigmond
 sudo chown $USER /opt/git/sigmond
 git clone https://github.com/HamSCI/sigmond /opt/git/sigmond/sigmond
 cd /opt/git/sigmond/sigmond
-git checkout v3.102
+git checkout v3.103
 ./install.sh
 ```
 
-`git checkout v3.102` puts the checkout on the blessed version this page was verified against.
+`git checkout v3.103` puts the checkout on the blessed version this page was verified against.
 A point release that follows it, such as v3.99.1, has no checkout line here: after bring-up,
 `smd align --apply` (section 8) takes it.
 
