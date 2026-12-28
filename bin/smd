@@ -10040,6 +10040,21 @@ def _align_install_missing(name, sha, *, base, catalog):
     _align_chown(repo / '.git' / 'info', owner)
 
 
+def _align_grant_operator_groups(run=subprocess.run) -> None:
+    """Let the operator's accounts read chirp-recorder's settings.  Convenience
+    only: it never fails the align and restarts nothing."""
+    try:
+        from sigmond import operator_groups
+        done = operator_groups.grant(
+            lambda argv: _align_run(argv, run=run, timeout=30, action='usermod'))
+    except Exception as exc:  # noqa: BLE001 -- see the docstring
+        print(f'  operator groups not checked: {exc}')
+        return
+    for name, group, ok in done:
+        print(f'  {name}: added to group {group}; takes effect at the next login' if ok
+              else f'  {name}: could not be added to group {group}')
+
+
 def _align_refresh_image_files(ref, base='/opt/git/sigmond') -> list:
     """The `--apply` write half of `align.image_file_drift`'s read-only
     compare: every image-carried helper script (`align.IMAGE_FILES`) found
@@ -11762,6 +11777,7 @@ def _align_make_live(args, rel, move_steps, *, base, catalog, now,
     # refused a release without one).
     image_steps = _align_refresh_image_files(rel.appliance_commit, base=base)
     _align_print_steps(image_steps)
+    _align_grant_operator_groups()
     if any(s.outcome in ('failed', 'refused') for s in image_steps):
         print('  bring-up not re-run and nothing restarted: an image-carried file '
               'did not refresh — see above')
@@ -23166,7 +23182,11 @@ def cmd_status(args) -> int:
             for issue in issues:
                 sev = issue.get('severity', 'warn') if isinstance(issue, dict) else 'warn'
                 msg = issue.get('message', str(issue)) if isinstance(issue, dict) else str(issue)
-                if sev == 'fail':
+                from sigmond.operator_groups import unreadable_note
+                note = unreadable_note(msg, os.geteuid())
+                if note:
+                    _info(note)
+                elif sev == 'fail':
                     _err(msg)
                 else:
                     _warn(msg)
