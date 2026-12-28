@@ -74,6 +74,9 @@ WEB_ENV_DIR = Path("/etc/sigmond/ka9q-web")
 NGINX_SITE = Path("/etc/nginx/sites-available/sigmond-ka9q-web.conf")
 NGINX_LINK = Path("/etc/nginx/sites-enabled/sigmond-ka9q-web.conf")
 NGINX_LEGACY_LINK = Path("/etc/nginx/sites-enabled/ka9q-web-ws")
+# The site ka9q-web's own `make install` writes and links (2.95+).
+NGINX_MAKE_SITE = Path("/etc/nginx/sites-available/nginx-ka9q-web.conf")
+NGINX_MAKE_LINK = Path("/etc/nginx/sites-enabled/nginx-ka9q-web.conf")
 # smd admin web-front: nginx on station-web's port (the FRC dashboard).
 WEB_FRONT_SITE = Path("/etc/nginx/sites-available/sigmond-web-front.conf")
 WEB_FRONT_LINK = Path("/etc/nginx/sites-enabled/sigmond-web-front.conf")
@@ -279,6 +282,7 @@ def _web_footprint() -> tuple:
     if WEB_ENV_DIR.is_dir():
         files.append(("web-env", WEB_ENV_DIR))
     for label, f in (("nginx-site", NGINX_LINK), ("nginx-site", NGINX_LEGACY_LINK),
+                     ("nginx-site", NGINX_MAKE_LINK), ("nginx-site", NGINX_MAKE_SITE),
                      ("nginx-site", NGINX_SITE), ("nginx-site", WEB_FRONT_LINK),
                      ("nginx-site", WEB_FRONT_SITE)):
         if f.exists() or f.is_symlink():
