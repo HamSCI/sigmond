@@ -89,7 +89,9 @@ AC0G-ND's RX888 clock.
 The hub on line 19 lets sigmond power-cycle a wedged RX888 from afar (`sigmond-sdr-recover`).  ⚠ A hub that
 *reports* per-port power switching may not cut power at all: AC0G-B4's VIA and Anker hubs both reported it and
 held 4.98 V through every cut on a USB meter; the StarTech does cut.  Prove any other hub with a meter before it
-goes into service.  John Ackerman has built a USB power control device for this job; it is not yet in production.
+goes into service.  The [TAPR USB Power Switch](https://github.com/TAPR/usb_power_switch), designed by John
+Ackermann N8UR, does this job in the RX888's own cable, on any USB 3 port or hub.  On AC0G-B1 it cut the card's
+power and radiod streamed again 10.4 s later.  It comes from the [TAPR shop](https://tapr.org/shop).
 ⚠ Mind the hub's own supply: a wall-wart on AC0G-ND's hub raised the noise floor enough to kill weak-signal
 reception.
 
