@@ -21,6 +21,17 @@ mag-recorder          ``[uploader] enabled = false`` (a boolean)   it reads true
                                                                    stays absent
 ====================  ===========================================  ============
 
+One case leaves psk-recorder alone: it reads ``server-merge`` alone, and
+wspr-recorder reads below ``upload`` too (a site switch at ``fill`` puts both
+there).  ``server-merge`` runs no sender in the client; it only marks each
+row for the WD servers to post.  Those rows leave the station in
+wspr-recorder's tar alone, and the daemon holds that tar.  The lever would
+stop nothing and cost the mark: K9TRV (2026-12-28) stored about 10,000 FT8 and
+FT4 spots during its install's hold, and after the release the servers took
+them all and posted none.  psk-recorder held while wspr-recorder uploads
+still goes to ``server-raw``: its rows then leave through its own
+pskreporter pipeline, which takes unmarked rows only.
+
 The step reads each instance's effective environment with
 ``inprocess_senders``' own readers, so the rule that decides "this
 instance sends" lives in one place.  It never raises a lever back:
@@ -89,6 +100,9 @@ from .upload import env_path_for, set_env_flag
 
 WRITER_PY = Path("/opt/git/sigmond/hs-uploader/src/hs_uploader/sink/writer.py")
 WSPR_UPLOADER = "wspr-uploader.service"
+# Its tar carries psk-recorder's rows to the WD servers
+# (uploader_manifest.MERGE_CARRIER); held, it holds them.
+PSK_CARRIER = "wspr-recorder"
 MAG_CONFIG = Path("mag-recorder") / "mag-recorder-config.toml"
 # The clients that write governed sink rows (spec §4.3).
 WRITER_CLIENTS = ("psk-recorder", "meteor-scatter", "wspr-recorder")
@@ -292,6 +306,16 @@ def _psk_armed(env: dict) -> bool:
     return ips._psk_delivery_pipelines(env) != ("server-raw",)
 
 
+def _armed(client: str, below, env: dict) -> bool:
+    """Whether ``env`` arms ``client``'s sender while the clients in
+    ``below`` read below ``upload`` (the ``server-merge`` case: see the
+    module docstring)."""
+    if (client == "psk-recorder" and PSK_CARRIER in below
+            and ips._psk_delivery_pipelines(env) == ("server-merge",)):
+        return False
+    return _ENV_LEVERS[client][0](env)
+
+
 def _ms_armed(env: dict) -> bool:
     return ips._ms_delivery_mode(env) not in _MS_QUIET
 
@@ -455,7 +479,7 @@ def plan_levers(clients_below, topology, *, roots: Roots = Roots(),
     below = tuple(sorted(set(clients_below)))
     instances, levers, alone, problems, restart_only = [], [], [], [], []
     for client in (c for c in _ENV_LEVERS if c in below):
-        armed, key, value = _ENV_LEVERS[client]
+        _, key, value = _ENV_LEVERS[client]
         try:
             units = _units_of(client, topology)
         except OSError as exc:
@@ -466,7 +490,7 @@ def plan_levers(clients_below, topology, *, roots: Roots = Roots(),
             try:
                 path = env_path_for(client, _instance_of(unit),
                                     base=str(roots.etc))
-                if armed(_env(systemctl, unit)):
+                if _armed(client, below, _env(systemctl, unit)):
                     levers.append(EnvLever(client, unit, path, key, value))
                 elif _lever_unloaded(systemctl, unit, path):
                     # lowered on disk, but the process predates the file:
@@ -527,7 +551,6 @@ def apply_levers(plan: LeverPlan, *, systemctl=subprocess.run,
                       failures=list(plan.problems))
     to_restart = []
     for lv in plan.env_levers:
-        armed = _ENV_LEVERS[lv.client][0]
         try:
             set_env_flag(lv.path, lv.key, lv.value)
         except (OSError, ValueError) as exc:
@@ -535,7 +558,7 @@ def apply_levers(plan: LeverPlan, *, systemctl=subprocess.run,
             continue
         res.changed.append(lv.path)
         try:
-            still = armed(_env(systemctl, lv.unit))
+            still = _armed(lv.client, plan.below, _env(systemctl, lv.unit))
         except OSError as exc:
             res.failures.append((lv.unit, f"cannot re-read its environment "
                                           f"after the write: {exc}"))
@@ -814,13 +837,13 @@ def verify_levers(plan: LeverPlan, *, systemctl=subprocess.run) -> list:
     before its env file changed counts as armed."""
     msgs = []
     for client, unit in plan.instances:
-        armed, key, value = _ENV_LEVERS[client]
+        _, key, value = _ENV_LEVERS[client]
         try:
             env = _env(systemctl, unit)
         except OSError as exc:
             msgs.append(f"{unit}: cannot read its environment: {exc}")
             continue
-        if armed(env):
+        if _armed(client, plan.below, env):
             msgs.append(f"{unit}: its environment still arms its sender "
                         f"({key}={env.get(key, '')!r}; the lever is {key}={value})")
             continue

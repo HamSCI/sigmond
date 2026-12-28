@@ -338,7 +338,10 @@ prints what `--write` would carry over, repair or move, and writes nothing.
 **The lever step** (`sink_levers.py`, spec §8).  hs-uploader's gate governs
 only the daemon.  So for each client whose effective state reads below
 `upload`, sigmond turns off the senders that run outside it:
-`PSK_DELIVERY_PIPELINES=server-raw`, `METEOR_SCATTER_DELIVERY_MODE=off`,
+`PSK_DELIVERY_PIPELINES=server-raw` (not for an instance on `server-merge`
+alone while wspr-recorder reads below `upload` too: the held WSPR tar already
+holds its rows, and they keep their mark for PSKReporter),
+`METEOR_SCATTER_DELIVERY_MODE=off`,
 `WSPR_USE_HS_UPLOADER=0` in each instance's env file, `systemctl disable
 --now wspr-uploader`, and `[uploader] enabled = false` in the mag-recorder
 config.  A wspr-uploader whose unit file is a link (wspr-recorder's
