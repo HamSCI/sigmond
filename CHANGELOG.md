@@ -10,6 +10,72 @@ what has run on real hardware.  A release that no station has yet installed says
 
 ---
 
+## sigmond v3.103 (draft)
+
+### What moves, and why
+
+- **The FRC contesting dashboard comes with every station that shows pages and records FT8
+  spots.**  It draws band openings from the station's own spots.  Open it at `/frc/` on the address you
+  already use for the station's pages, port 8000.  A new install includes it.  On an existing
+  station `smd align --apply` installs it, enables it and starts it.  To keep it off, run
+  `smd disable frc-contesting` or `smd remove frc-contesting`; align then leaves it off.
+- **nginx now answers on port 8000** where the dashboard runs, and passes the station's pages
+  through from station-web on 127.0.0.1:8001.  Addresses don't change, and the live viewers work
+  as before.  `smd remove frc-contesting` gives the port back to station-web.
+- **AC0G-ND and W2NAF** ran the dashboard from a hand-made install.  Align takes it over, keeps
+  its spots and its settings, and keeps port 80 answering there.
+- **The magnetometer page has a menu entry.**  Where a station runs one, **Magnetometer** stands
+  beside Contesting in the top bar.  Until now only a card on the Station page led there
+  (station-web PR #2).
+- **station-web now lives at github.com/HamSCI/station-web,** beside hamsci-physics, which moved
+  earlier.  `smd align --apply` points each station's copies at the new addresses.  The old ones
+  still work.
+- **hf-timestd reads WWVB's time from every second of the minute, not one.**  Over six hours on
+  AC0G-B4 and SIGMA it named the right minute 271 and 285 times out of 286, where the old decoder
+  managed 164 and 197.  Its times scatter by 72 to 79 microseconds.  WWVB still feeds nothing into the
+  station's clock; `feed_fusion` stays off (hf-timestd PR #59).
+- **`smd watch chirp` works again.**  It looked for a folder that chirp-recorder doesn't write on most
+  stations, and stopped with "no data directory".  It now shows the echoes themselves: every 30
+  seconds, how many it heard on each sweep and how strong.  Add a number to list that many echoes
+  of each sweep, or `-v` for all of them.
+- **`smd watch uploads` and `smd watch verifier` show something again.**  Both listened to the
+  recorders, which stopped uploading for themselves when hs-uploader took over.  `watch uploads` now
+  prints each send as hs-uploader makes it: what, how much, to which server, and any failure.
+  `watch verifier` shows what the servers answered when hs-uploader asked, once a day, which files
+  they hold.
+- **ka9q-python 3.33.0** (7dba4cb → dd8507b) adds `ka9q listen`, which plays a radiod channel from
+  the command line, and gives `ka9q tui` the same keys as ka9q-radio's `control`.  Past 3.33.0 it also
+  adds `ka9q monitor`, which plays many streams at once, each with its own mute, volume and pan
+  (ka9q-python PR #15).
+- **hfdl-recorder falls back to F32 when radiod sends no F16** (3bef552 → 7df0a63).  v3.101
+  made hfdl-recorder ask radiod for F16 IQ.  radiod has F16 only if its compiler has
+  `_Float16`, which x86 gcc gained in version 12, so a radiod built on Ubuntu 22.04 (gcc 11)
+  has none.  It accepts the F16 request anyway, never sends the channel, and queues its output
+  for ever.  On KJ6MKI on 2026-12-26, radiod grew 8.7 MB/s and the kernel's OOM killer took it
+  every 17 minutes, 65 times, and HFDL got no samples.  Now hfdl-recorder notices when no band
+  has had a sample 90 s after it asked for F16, says why, and runs itself again with F32.  The
+  F16 channels it leaves expire in radiod about 2 minutes later.  **v3.101 and v3.102 ship
+  without this**: a gcc 11 station on either needs `HFDL_IQ_ENCODING=f32` in a drop-in for its
+  hfdl-recorder unit until it takes v3.103.
+- **meteor-scatter keeps recordings only during a Meteor Scatter QSO Party** (64053de → 43e55bb).
+  It kept the recording of every decoded slot all year.  Spots still go out all year.  The release
+  knows the next party, the Quadrantids, January 3 to 5, 2027 UTC, and none after it: add a later one
+  with `parties` in the `[msqp]` settings.  Recordings already kept stay until the 90-day and size
+  limits remove them.
+- **The text interface no longer reaches out to git.**  `smd tui` offered to pull new sigmond code when
+  it started, and its Install screen fetched every component.  Stations take their code from a release:
+  `smd align` shows what it holds.  The text interface gets no other changes; a web console will
+  replace it (`tasks/plan-station-console.md`, PR #125).
+
+### How it was proven
+
+Draft: no image has been built and no station has run it yet.
+hfdl-recorder 7df0a63: on KJ6MKI (gcc 11 radiod), 2026-12-26 22:18-22:23Z, F16 settled, no
+samples, fallback at 90 s, F32 samples 9 s later, radiod freed 1.8 GB and grew no more;
+hfdl-recorder's tests, 682 passed (8 new).
+
+---
+
 ## sigmond v3.102 — blessed 2026-12-28
 
 ### What moves, and why

@@ -190,11 +190,16 @@ def _g(path, *args, timeout=None):
 
 
 def _upstream_branch(path) -> Optional[str]:
-    """The branch upstream ships: the one this checkout tracks, else the
-    remote's default (a pinned checkout is detached and tracks nothing)."""
+    """The branch upstream ships: the one this checkout tracks, else the one
+    the catalog names, else the remote's default (a pinned checkout is
+    detached and tracks nothing)."""
     rc, out = _g(path, 'rev-parse', '--abbrev-ref', '--symbolic-full-name', '@{u}')
     if rc == 0 and out.startswith('origin/'):
         return out[len('origin/'):]
+    from .catalog import tracked_branch
+    named = tracked_branch(Path(path).name)
+    if named:
+        return named
     rc, out = _g(path, 'symbolic-ref', '-q', 'refs/remotes/origin/HEAD')
     if rc == 0 and out.startswith('refs/remotes/origin/'):
         return out[len('refs/remotes/origin/'):]

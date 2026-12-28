@@ -38,46 +38,6 @@ def _sigmond_version_string() -> str:
     return f"v{_ver}"
 
 
-def _check_sigmond_version() -> dict:
-    """Worker: fetch origin and check how many commits HEAD is behind.
-
-    Returns a dict with keys: current, latest, behind (int), repo.
-    Returns {} on any failure (no .git, no network, etc.).
-    """
-    import os, subprocess
-
-    repo = Path(__file__).resolve().parent.parent.parent.parent
-    if not (repo / '.git').exists():
-        return {}
-
-    env = {**os.environ, 'GIT_TERMINAL_PROMPT': '0'}
-    try:
-        idx_r = subprocess.run(
-            ['git', '-C', str(repo), 'rev-list', '--count', 'HEAD'],
-            capture_output=True, text=True, timeout=5)
-        current_idx = idx_r.stdout.strip()
-
-        subprocess.run(
-            ['git', '-C', str(repo), 'fetch', '--quiet', 'origin'],
-            capture_output=True, text=True, timeout=20, env=env)
-
-        behind_r = subprocess.run(
-            ['git', '-C', str(repo), 'rev-list', '--count', 'HEAD..origin/main'],
-            capture_output=True, text=True, timeout=5)
-        s = behind_r.stdout.strip()
-        behind = int(s) if behind_r.returncode == 0 and s.isdigit() else 0
-
-        latest_idx_r = subprocess.run(
-            ['git', '-C', str(repo), 'rev-list', '--count', 'origin/main'],
-            capture_output=True, text=True, timeout=5)
-        latest_idx = latest_idx_r.stdout.strip()
-
-        return {'current': current_idx, 'latest': latest_idx,
-                'behind': behind, 'repo': str(repo)}
-    except Exception:
-        return {}
-
-
 def _discover_radiod_from_config() -> tuple[str, str]:
     """Discover radiod instance name and status address from /etc/radio/.
 
@@ -188,84 +148,6 @@ class SigmondApp(App):
             self.action_show_greenfield()
         else:
             self.action_show_overview()
-        self.run_worker(_check_sigmond_version, thread=True,
-                        name="sigmond-version-check")
-
-    def on_worker_state_changed(self, event) -> None:
-        if event.worker.name != "sigmond-version-check":
-            return
-        if event.state != WorkerState.SUCCESS:
-            return
-        info = event.worker.result or {}
-        behind = info.get('behind', 0)
-        current = info.get('current', '')
-        ver_tag = f"v{__import__('sigmond').__version__} (#{current})" if current else f"v{__import__('sigmond').__version__}"
-        if behind > 0:
-            self.sub_title = (
-                "Signal Monitor Daemon — Monitor / Maintain / Debug / Install"
-                f"    {ver_tag}  ⚠ {behind} update(s) available"
-            )
-            self._prompt_sigmond_update(info)
-        elif info:
-            self.sub_title = (
-                "Signal Monitor Daemon — Monitor / Maintain / Debug / Install"
-                f"    {ver_tag}  ✔ up to date"
-            )
-
-    def _prompt_sigmond_update(self, info: dict) -> None:
-        """Show a modal if sigmond is behind origin/main."""
-        import subprocess as sp
-        from .mutation import ConfirmModal
-
-        behind  = info['behind']
-        current = info.get('current', '?')
-        latest  = info.get('latest', '?')
-        repo    = info.get('repo', '')
-
-        def _on_choice(do_update: bool) -> None:
-            if not do_update:
-                return
-            # Check for local changes before attempting pull.
-            dirty = sp.run(
-                ['git', '-C', repo, 'status', '--porcelain'],
-                capture_output=True, text=True)
-            if dirty.stdout.strip():
-                self.notify(
-                    "Update aborted: uncommitted local changes present.\n"
-                    "Run `git stash` then `git pull` manually in the sigmond repo.",
-                    severity="error", timeout=8)
-                return
-            with self.suspend():
-                result = sp.run(
-                    ['git', '-C', repo, 'pull', '--ff-only'], check=False)
-            if result.returncode != 0:
-                self.notify(
-                    f"git pull failed (exit {result.returncode}) — "
-                    "update manually: cd ~/sigmond && git pull",
-                    severity="error", timeout=8)
-                return
-            self.notify(
-                "sigmond updated — please restart `smd tui` to run the new version.",
-                severity="information", timeout=6)
-            self.set_timer(4, self.exit)
-
-        self.push_screen(
-            ConfirmModal(
-                title="sigmond update available",
-                body=(
-                    f"sigmond is [bold]{behind} commit(s)[/] behind origin/main.\n\n"
-                    f"  Running:  [dim]#{current}[/]\n"
-                    f"  Latest:   [bold]#{latest}[/]\n\n"
-                    "Update now? sigmond will pull and exit so you can restart.\n"
-                    "  [dim](choose Continue to skip and keep running as-is)[/]"
-                ),
-                yes_label="Update & Exit",
-                yes_variant="warning",
-                no_label="Continue",
-                no_variant="success",
-            ),
-            _on_choice,
-        )
 
     def _load_system_view(self) -> None:
         """Load topology, catalog, and coordination for all screens."""

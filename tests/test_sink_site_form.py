@@ -424,10 +424,17 @@ class LeverTests(unittest.TestCase):
         lock = st.first(("lock",))
         self.assertEqual([t for t in st.trace[lock:] if t[0] == "restart"], [])
 
-    def test_raising_restarts_nothing(self):
+    def test_raising_restarts_only_what_routing_moves(self):
+        """`fill` left psk-recorder on server-raw; raising the switch moves it
+        onto the wsprdaemon.org route (server-merge), which takes a restart.
+        A second raise moves nothing."""
         st = SiteStation(self)
         st.sink("fill", reason="rig")
-        self.assertTrue(st.restarts())          # positive control
+        self.assertIn("wspr-recorder@W1AW.service", st.restarts())
+        r = st.sink("upload")
+        self.assertEqual(r.rc, 0, r.both)
+        self.assertEqual(st.restarts(), ["psk-recorder@W1AW.service"])
+        self.assertIn("server-raw -> server-merge", r.both)
         r = st.sink("upload")
         self.assertEqual(r.rc, 0, r.both)
         self.assertEqual(st.restarts(), [])

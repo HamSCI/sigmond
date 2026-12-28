@@ -152,6 +152,7 @@ class RealCheckoutTests(unittest.TestCase):
                                         "sigmondb-hfdl-squitter",
                                         "sigmondb-scout",
                                         "sigmondb-station-drift",
+                                        "sigmondb-station-status",
                                         "sigmondb-tar",
                                         "switch-files"}))
 

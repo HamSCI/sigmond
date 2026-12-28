@@ -405,7 +405,10 @@ def _git_checkout_branch_as_owner(repo_dir: Path, owner: str,
     network operation, so it gets no network timeout.
     """
     return subprocess.run(_runuser(owner or 'root',
-                                   ['git', '-C', str(repo_dir), 'checkout', branch]),
+                                   # A second remote with the same branch
+                                   # makes a bare checkout ambiguous (W2NAF).
+                                   ['git', '-c', 'checkout.defaultRemote=origin',
+                                    '-C', str(repo_dir), 'checkout', branch]),
                           capture_output=True, text=True)
 
 
@@ -2694,6 +2697,110 @@ def _install_root_text(content: str, dest: Path, mode: str = '644') -> None:
         tmp = tf.name
     _run(['install', f'-m{mode}', tmp, str(dest)], sudo=True)
     os.unlink(tmp)
+
+
+FRC_COMPONENT = 'frc-contesting'
+
+
+def _web_front_effects():
+    """web_front's effects on this host (root)."""
+    from sigmond import web_front as wf
+
+    def write(path, text):
+        if _install_if_changed(path, text) is None:
+            raise wf.WebFrontError(f'could not write {path}')
+
+    def link(path, target):
+        _run(['mkdir', '-p', str(path.parent)], sudo=True)
+        _run(['ln', '-sfn', str(target), str(path)], sudo=True)
+
+    def page_ok(port):
+        import time
+        import urllib.request
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        for attempt in range(15):       # station-web takes seconds to start
+            if attempt:
+                time.sleep(1)
+            try:
+                with opener.open(f'http://127.0.0.1:{port}/', timeout=5) as r:
+                    if r.status == 200:
+                        return True
+            except (OSError, ValueError):
+                pass
+        return False
+
+    def run(argv):
+        try:
+            r = _run(argv, sudo=True)
+        except OSError as exc:
+            _err(f'web-front: {" ".join(argv)}: {exc}')
+            return 127
+        if r.returncode != 0:
+            _err(f'web-front: {" ".join(argv)}: {(r.stderr or "").strip()[-300:]}')
+        return r.returncode
+
+    return wf.Effects(
+        run=run, write=write, link=link, page_ok=page_ok,
+        remove=lambda p: _run(['rm', '-f', str(p)], sudo=True),
+        ensure_nginx=_ensure_nginx)
+
+
+def _web_front(want: str) -> int:
+    """`smd admin web-front on|off`, and the hooks that call it."""
+    from sigmond import web_front as wf
+    try:
+        got = (wf.turn_on if want == 'on' else wf.turn_off)(_web_front_effects())
+    except wf.WebFrontError as exc:
+        _err(f'web-front {want}: {exc}')
+        return 1
+    if got == 'on':
+        _ok(f'web-front: nginx serves port {wf.FRONT_PORT}; station-web '
+            f'answers behind it on {wf.BACK_BIND}:{wf.BACK_PORT}')
+    elif got == 'off':
+        _ok(f'web-front: station-web serves port {wf.FRONT_PORT} itself again')
+    else:
+        _ok(f'web-front: already {want}')
+    return 0
+
+
+def _web_front_after_install(name: str) -> bool:
+    """The dashboard's pages need nginx on station-web's port.  Runs once
+    both are on disk, whichever came second; a failure keeps the install.
+    False when it failed."""
+    from sigmond import web_front as wf
+    if name not in (FRC_COMPONENT, 'station-web'):
+        return True
+    if not (wf.FRC_SNIPPET.exists() and wf.STATION_WEB_CONFIG.exists()):
+        # nginx absent when the dashboard's installer ran: no snippet yet.
+        script = (_RELEASE_BASE / FRC_COMPONENT
+                  / 'sigmond/frc-dashboard/scripts/install-nginx.sh')
+        if not (script.exists() and wf.STATION_WEB_CONFIG.exists()):
+            return True
+        if not _ensure_nginx():
+            _warn('web-front: nginx did not install; /frc/ has no address yet')
+            return False
+        _run(['bash', str(script)], sudo=True)
+        if not wf.FRC_SNIPPET.exists():
+            _warn(f'web-front: {script} wrote no snippet; /frc/ has no address yet')
+            return False
+    if _web_front('on') != 0:
+        _warn('web-front: retry with: smd admin web-front on')
+        return False
+    return True
+
+
+def cmd_admin_web_front(args) -> int:
+    from sigmond import web_front as wf
+    action = getattr(args, 'web_front_action', None) or 'status'
+    if action == 'status':
+        fx = _web_front_effects()
+        on = wf.is_on(fx)
+        _info(f'web-front: {"on" if on else "off"} (port {wf.FRONT_PORT} is '
+              f'{"nginx, with station-web behind it" if on else "station-web itself"})')
+        return 0
+    if _need_root('admin'):
+        return 1
+    return _web_front(action)
 
 
 def _build_wsjtx_decoders() -> bool:
@@ -7228,7 +7335,7 @@ _PRELOAD_MODULES = {
               'sigmond.build_preflight',
               # a ka9q-web rebuild migrates it (_ka9q_web_migrate)
               'sigmond.ka9q_web_units',
-              'sigmond.provenance', 'sigmond.catalog', 'sigmond.component_state', 'sigmond.discover',
+              'sigmond.provenance', 'sigmond.web_front', 'sigmond.catalog', 'sigmond.component_state', 'sigmond.discover',
               'sigmond.commands.uploader', 'sigmond.inprocess_senders',
               'sigmond.coordination', 'sigmond.installer_args',
               # coordination's binding writers validate names with it
@@ -11330,6 +11437,11 @@ def _align_apply(args) -> int:
             native_rebuilt={b for b in native_ran
                             if b in align_apply.NATIVE_COMPONENTS})
         failures = [f'{s.component} rebuild failed' for s in web_failed]
+        # After make_live: station-web already runs the release's code.
+        if live_rc == 0 and not old_code and _align_standard_clients(
+                no_restart=no_restart, base=base):
+            failures.append('a newly standard client did not start, or its page '
+                            'has no address')
         if web_migration_failed:
             failures.append('ka9q-web migration to 2.91 failed')
         if native_failed:
@@ -11907,6 +12019,79 @@ def _align_make_live(args, rel, move_steps, *, base, catalog, now,
     return 1 if (bad or loud or not checks_ok) else 0
 
 
+def _align_standard_due() -> dict:
+    """`catalog.standard_due` for this station; {} when either file cannot be
+    read, or for a component the site manages by hand."""
+    from sigmond.catalog import load_catalog, standard_due
+    from sigmond.topology import load_topology
+    if not TOPOLOGY_PATH.exists():
+        return {}
+    try:
+        due = standard_due(load_topology(TOPOLOGY_PATH).components, load_catalog())
+    except (OSError, ValueError):
+        return {}
+    local = _locally_managed() if due else ()
+    return {n: w for n, w in due.items() if n not in local}
+
+
+def _align_standard_clients(*, no_restart: bool, base='/opt/git/sigmond',
+                            run=None) -> bool:
+    """Enable and start each client that became standard here
+    (`catalog.standard_due`) and now has its checkout, then put the FRC
+    dashboard behind nginx.  True when something failed; the station keeps
+    the pages it had.
+
+    A restart, never a mere start: a station that ran the hand-made install
+    still holds the old code (AC0G-ND, W2NAF).  Under --no-restart nothing
+    changes, and the next align does it."""
+    due = [n for n in _align_standard_due() if (Path(base) / n / '.git').exists()]
+    if no_restart:
+        if due:
+            print(f'  {", ".join(due)}: installed, not enabled (--no-restart)')
+        return False
+    run = run or subprocess.run
+    failed = False
+    for name in due:
+        try:
+            _topology_enable(name)
+        except Exception as exc:
+            print(f'  {name}: could not enable in topology: {exc}')
+            failed = True
+            continue
+        units = _align_service_units(_align_services().get(name) or [])
+        for verb in ('enable', 'restart'):
+            r = _align_run(['systemctl', verb, *units], run=run, timeout=120,
+                           action=f'systemctl {verb} {name}')
+            if r.returncode != 0:
+                print(f'  {name}: systemctl {verb} failed: {(r.stderr or "").strip()}')
+                failed = True
+                break
+        else:
+            print(f'  {name}: enabled and started')
+    if FRC_COMPONENT in _enabled_components(_load_topology(TOPOLOGY_PATH)):
+        failed = not _web_front_after_install(FRC_COMPONENT) or failed
+    return failed
+
+
+def _keep_standard_off(name: str) -> bool:
+    """After `smd remove`: a standard client that topology no longer names
+    would come back with the next align, so say off instead."""
+    from sigmond.catalog import load_catalog
+    from sigmond.topology import set_component_enabled
+    entry = load_catalog().get(name)
+    if entry is None or not entry.standard_with:
+        return False
+    set_component_enabled(name, False, TOPOLOGY_PATH)
+    return True
+
+
+def _topology_enable(name: str) -> None:
+    from sigmond.catalog import load_catalog
+    from sigmond.topology import set_component_enabled
+    set_component_enabled(name, True, TOPOLOGY_PATH,
+                          description=load_catalog()[name].description)
+
+
 def _align_missing_notes(plan, args) -> tuple:
     """(plan, skip): each `missing` item's note says whether --apply installs
     it or skips it (align.missing_decision), and ``skip`` names the skipped
@@ -11919,6 +12104,7 @@ def _align_missing_notes(plan, args) -> tuple:
         enabled = set()
     flag = bool(getattr(args, 'install_missing', False))
     participate = _station_participates()
+    standard = _align_standard_due()
     try:
         from sigmond.catalog import load_deprecated, replacements_due
         replacing = replacements_due(enabled, load_deprecated())
@@ -11930,10 +12116,15 @@ def _align_missing_notes(plan, args) -> tuple:
             install, why = align.missing_decision(it.component, enabled=enabled,
                                                   install_missing=flag,
                                                   participate=participate,
-                                                  replacing=replacing)
+                                                  replacing=replacing,
+                                                  standard=standard)
             if not install:
                 skip.add(it.component)
             it = dataclasses.replace(it, note=why)
+        elif it.component in standard and it.status in ('current', 'move', 'forward'):
+            # Installed by hand before sigmond knew it (AC0G-ND, W2NAF).
+            it = dataclasses.replace(it, note='; '.join(
+                n for n in (it.note, 'would enable in topology') if n))
         out.append(it)
     return out, skip
 
@@ -13937,18 +14128,25 @@ def cmd_remove(args) -> int:
                 if not resp.startswith('y'):
                     _info(f'{name}: skipped')
                     continue
+            if name == FRC_COMPONENT:
+                _web_front('off')
             rc = execute_purge(plan)
             if rc == 0:
                 _ok(f'{name}: purged')
+                _keep_standard_off(name)
             else:
                 _err(f'{name}: purge encountered errors')
                 exit_code = rc
             continue
 
         # Default (non-purge) path: original topology+stop behaviour.
+        if name == FRC_COMPONENT and _web_front('off') != 0:
+            exit_code = 1
         _stop_component_units(name)
         removed = remove_component(name, TOPOLOGY_PATH)
-        if removed:
+        if _keep_standard_off(name):
+            _ok(f'{name}: units stopped; off in topology, so align leaves it off')
+        elif removed:
             _ok(f'{name}: removed from topology + units stopped')
         else:
             _info(f'{name}: not in topology (units stopped if any were running)')
@@ -16201,6 +16399,7 @@ def _install_single_client_run(args) -> int:
         _ok(f'{entry.name} installed successfully')
         _post_install_fixups(entry.name)
         _enable_after_install(entry, args)
+        _web_front_after_install(entry.name)
         _info(f'next: smd config init {entry.name}')
         _info(f'      smd start {entry.name}')
         return 0
@@ -23401,14 +23600,25 @@ def _git_current_branch(repo_dir: Path) -> str:
 
 
 def _git_default_ref(repo_dir: Path) -> str:
-    """Remote default-branch ref ('origin/main' etc.), '' if undeterminable.
+    """The ref to follow: the catalog's `branch` for this checkout, else the
+    remote's default branch ('origin/main' etc.); '' if undeterminable.
+
+    A named branch the checkout has not fetched gives '', never the default:
+    frc_contesting's `main` lacks everything sigmond installs from it.
 
     BEHIND should be measured against the canonical line of development, not
     the checked-out branch's own tracking ref — otherwise a repo parked on a
     stale feature branch (level with its own remote) falsely reads 'BEHIND 0'
     while being many commits behind main.
     """
+    from sigmond.catalog import tracked_branch
     sd = f'safe.directory={repo_dir}'
+    named = tracked_branch(Path(repo_dir).name)
+    if named:
+        have = subprocess.run(['git', '-c', sd, '-C', str(repo_dir), 'rev-parse',
+                               '--verify', '-q', f'refs/remotes/origin/{named}'],
+                              capture_output=True, text=True).returncode == 0
+        return f'origin/{named}' if have else ''
     ref = subprocess.run(['git', '-c', sd, '-C', str(repo_dir), 'symbolic-ref',
                           '-q', 'refs/remotes/origin/HEAD'],
                          capture_output=True, text=True).stdout.strip()
@@ -29230,7 +29440,23 @@ def cmd_verifier_watch(args) -> int:
     Startup and error lines from the verifier threads are also
     surfaced via a catch-all so a broken pass doesn't silently
     disappear.
+
+    Those threads retired on 2026-11-14.  Where hs-uploader runs, the view
+    shows its daily check that each file arrived (sigmond.uploads_watch);
+    the journal view stays for a station that has no hs-uploader.
     """
+    from sigmond import uploads_watch
+    if uploads_watch.DB.exists():
+        _heading('Did the uploads arrive?')
+        _info('   source: hs-uploader asks each server once a day which files '
+              'it holds')
+        _info('   counts cover the files hs-uploader still remembers; a new '
+              'line appears after each check')
+        if getattr(args, 'instance', None):
+            _warn('--receiver has no effect: the check covers the whole station')
+        _info('   Ctrl-C to exit.')
+        print(flush=True)
+        return uploads_watch.run_verifier(uploads_watch.DB)
     try:
         instance, unit = _watch_instance(getattr(args, 'instance', None),
                                          'wspr-recorder')
@@ -29442,7 +29668,20 @@ def cmd_uploads_watch(args) -> int:
     shipped event, tagged with the target, plus running totals straight
     from the log payload so the operator can answer "is my call
     actually being reported?" without checking three web UIs.
+
+    Both describe the recorders that uploaded for themselves.  Where
+    hs-uploader runs, it alone uploads, and the view follows its record of
+    each send (sigmond.uploads_watch).
     """
+    from sigmond import uploads_watch
+    if uploads_watch.DB.exists():
+        minutes = max(0, int(getattr(args, 'backlog', 10) or 0))
+        _heading('Uploads')
+        _info('   source: hs-uploader, one line for each send, times in UTC')
+        _info(f'   first the last {minutes} minutes, then each send as it happens')
+        _info('   Ctrl-C to exit.')
+        print(flush=True)
+        return uploads_watch.run_uploads(uploads_watch.DB, minutes)
     # Both wspr-recorder and psk-recorder run their hs-uploader
     # in-process; ``wd-upload-hs@*`` is wsprdaemon-client legacy.
     # If none of the three has an active service, fail fast.
@@ -31094,8 +31333,11 @@ def cmd_codar_watch(args) -> int:
     The same view serves chirp-recorder, which replaces codar-sounder and
     keeps codar-sounder's record schema.  chirp-recorder writes
     ``/var/lib/chirp-recorder/<KEY>/physics/<transmitter>/YYYY/MM/DD.jsonl``
-    (KEY = the reporter id).  ``smd watch chirp`` always reads that tree;
-    ``smd watch codar`` reads it too once codar-sounder's data root is gone.
+    (KEY = the reporter id) only for a transmitter with a measured sweep
+    offset.  Its echoes land in ``<KEY>/rows/``, so ``smd watch chirp`` shows
+    those (sigmond.chirp_watch) and uses the physics tree only where no
+    ``rows/`` exists.  ``smd watch codar`` follows it once codar-sounder's
+    data root is gone.
     """
     client = ('chirp-recorder' if _codar_view_is_chirp(args)
               else 'codar-sounder')
@@ -31174,6 +31416,21 @@ def cmd_codar_watch(args) -> int:
                 data_dir = Path(_out) / 'physics'
         except (OSError, tomllib.TOMLDecodeError):
             pass
+        # Every current chirp-recorder writes rows/; physics/ needs a measured
+        # sweep offset and most stations have none (sigmond.chirp_watch).
+        rows_dir = data_dir.parent / 'rows'
+        if rows_dir.is_dir():
+            from sigmond import chirp_watch
+            n = int(getattr(args, 'recent', 0) or 0)
+            cap = None if getattr(args, 'verbose', False) else max(0, n)
+            _heading(f'Chirp echoes ({_display_rid(instance)})')
+            _info(f'   source: chirp-recorder -> {rows_dir}')
+            _info(f'   one line every {int(chirp_watch.WINDOW_S)} s; each sweep '
+                  'is its frequency in MHz and its rate in kHz/s')
+            _info('   (add N to see the first N echoes of each sweep, -v for all)')
+            _info('   Ctrl-C to exit.')
+            print(flush=True)
+            return chirp_watch.run(rows_dir, cap)
     else:
         radiod_status = _radiod_status_from_per_instance_config(
             'codar-sounder', instance)
@@ -34928,10 +35185,8 @@ def _reexec_into_tui_venv() -> int:
 def _add_uploads_watch_args(p) -> None:
     """Argument spec shared by `smd uploads-watch` and `smd watch uploads`."""
     p.add_argument('--backlog', metavar='MIN', type=int, default=10,
-                   help='start by replaying this many minutes of journal '
-                        'history for WSPR uploads (default 10).  PSK '
-                        'uploads are live-only because the psk-recorder '
-                        'file log lacks embedded timestamps.')
+                   help='start with this many minutes of past sends '
+                        '(default 10)')
 
 
 def _add_verifier_watch_args(p) -> None:
@@ -34939,12 +35194,11 @@ def _add_verifier_watch_args(p) -> None:
     p.add_argument('--instance', dest='instance', default=None,
                    help=argparse.SUPPRESS)   # old name, kept for scripts and the TUI
     p.add_argument('--receiver', dest='instance', metavar='RECEIVER', default=None,
-                   help='specific wspr-recorder@<id> instance '
-                        '(default: all wspr-recorder@* journal events)')
+                   help='only for a station without hs-uploader: one '
+                        'wspr-recorder@<id> instance')
     p.add_argument('--backlog', metavar='MIN', type=int, default=60,
-                   help='start by replaying this many minutes of journal '
-                        'history (default 60; verifier passes fire every '
-                        '~5 min so 60 catches the recent ~12 passes)')
+                   help='only for a station without hs-uploader: minutes of '
+                        'journal history to start with (default 60)')
 
 
 def _add_wspr_watch_args(p) -> None:
@@ -35065,6 +35319,20 @@ def _add_codar_watch_args(p) -> None:
                    help='specific radiod instance, e.g. ac0g-bee1-rx888 '
                         '(default: first active codar-sounder@*, or '
                         'most-recently-modified data dir if no service)')
+
+
+def _add_chirp_watch_args(p) -> None:
+    """Argument spec for `smd watch chirp`."""
+    p.add_argument('recent', nargs='?', type=int, default=0, metavar='N',
+                   help='also list the first N echoes of each sweep every '
+                        '30 s (default 0 = counts only; -v = all)')
+    p.add_argument('-v', '--verbose', action='store_true',
+                   help='list every echo')
+    p.add_argument('--instance', dest='instance', default=None,
+                   help=argparse.SUPPRESS)   # old name, kept for scripts and the TUI
+    p.add_argument('--receiver', dest='instance', metavar='RECEIVER', default=None,
+                   help='one receiver, e.g. AC0G/B4 (default: the first '
+                        'active chirp-recorder@*)')
 
 
 def _add_superdarn_watch_args(p) -> None:
@@ -37423,6 +37691,13 @@ def _build_parser() -> argparse.ArgumentParser:
     p_sec_bundle.add_argument('-p', '--passphrase', action='store_true',
         help='encrypt with a passphrase instead of recipient keys')
 
+    p_webfront = admin_sub.add_parser(
+        'web-front',
+        help='nginx on port 8000 in front of station-web, so the FRC '
+             'dashboard answers at /frc/')
+    p_webfront.add_argument('web_front_action', nargs='?', default='status',
+                            choices=('on', 'off', 'status'))
+
     p_uploader = admin_sub.add_parser(
         'uploader',
         help='single-host uploader manifest (generate /etc/hs-uploader/pipelines.toml '
@@ -38013,13 +38288,13 @@ def _build_parser() -> argparse.ArgumentParser:
     _add_codar_watch_args(p_w_codar)
 
     # chirp-recorder's `[client_features.watch] verb = "chirp"` (pre-flight
-    # C13): the same view as `codar`, reading chirp-recorder's physics JSONL.
+    # C13): chirp-recorder's echoes, from its rows/ files.
     p_w_chirp = watch_sub.add_parser(
         'chirp',
-        help='live tail of chirp-recorder ionospheric soundings '
-             '(same view as `watch codar`)',
+        help='live tail of chirp-recorder echoes '
+             '(per-30s counts for each sweep; N or -v lists the echoes)',
     )
-    _add_codar_watch_args(p_w_chirp)
+    _add_chirp_watch_args(p_w_chirp)
 
     p_w_superdarn = watch_sub.add_parser(
         'superdarn',
@@ -38058,16 +38333,15 @@ def _build_parser() -> argparse.ArgumentParser:
 
     p_w_uploads = watch_sub.add_parser(
         'uploads',
-        help='live tail of WSPRnet / wsprdaemon.org / PSK Reporter '
-             'upload activity (per-batch shipped counts + totals)',
+        help='each upload as hs-uploader sends it: what, how much, where, '
+             'and any failure',
     )
     _add_uploads_watch_args(p_w_uploads)
 
     p_w_verifier = watch_sub.add_parser(
         'verifier',
-        help='live tail of upload-verifier passes — confirm our spots '
-             'round-tripped through wsprnet.org (wsprdaemon.org coming '
-             'next).  One line per ~5 min pass.',
+        help='did the uploads arrive?  hs-uploader asks each server once '
+             'a day; counts for each kind of data',
     )
     _add_verifier_watch_args(p_w_verifier)
 
@@ -38859,6 +39133,8 @@ def main() -> int:
             return psws.cmd_site_motd()
         return psws.cmd_site_status()
 
+    if args.command == 'web-front':
+        return cmd_admin_web_front(args)
     if args.command == 'uploader':
         up_cmd = getattr(args, 'uploader_command', None)
         if up_cmd in (None, 'help'):

@@ -138,6 +138,8 @@ STAGE4 = 'Stage 4 — start + verify'
 #   station-web     serves reports and documentation off the filesystem
 #   hamsci-physics  post-processes files already on disk (timer-driven)
 #   gmag-webui      the magnetometer dashboard; reads mag-recorder's feed
+#   frc-contesting  the FRC dashboard; reads the spot sink (its waterfall asks
+#                   radiod for a channel only while someone watches it)
 #
 # ⛔ gmag-webui was found still staggered by RUNNING the new plan on a live
 # station, not by reading it: it is not in the profile's `clients` tuple (it
@@ -159,7 +161,7 @@ STAGE4 = 'Stage 4 — start + verify'
 # radiod stack and start with it.
 _TIMING_AUTHORITY = 'hf-timestd'
 _INDEPENDENT = frozenset({'mag-recorder', 'station-web', 'hamsci-physics',
-                          'gmag-webui'})
+                          'gmag-webui', 'frc-contesting'})
 
 # Components that exist only for a device on this machine's USB.  With the
 # device absent (named in `dormant`) they install DORMANT: installed,
