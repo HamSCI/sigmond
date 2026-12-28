@@ -664,7 +664,9 @@ def _finish_nginx(plan: UninstallPlan) -> None:
                     and "not-installed" not in (r.stdout or ""):
                 pkgs.append(pkg)
         if pkgs:
+            # stdin: see bin/smd _apt (apt stops itself under sudo-rs).
             r = subprocess.run(["apt-get", "remove", "-y", *pkgs],
+                               stdin=subprocess.DEVNULL,
                                capture_output=True, text=True, check=False)
             if r.returncode != 0:
                 print(f"  warning: apt-get remove {' '.join(pkgs)}: "

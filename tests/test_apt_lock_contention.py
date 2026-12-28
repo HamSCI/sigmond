@@ -182,6 +182,49 @@ class AptInstallTriesAgainTests(unittest.TestCase):
         self.assertEqual(waits, [])
 
 
+class AptNeverHoldsTheTerminalTests(unittest.TestCase):
+    """apt must not get the operator's terminal as stdin.
+
+    K9TRV, 2026-12-28 (Ubuntu 26.04, whose sudo is sudo-rs): with stdin on
+    the terminal and output captured, apt-get stopped itself (state T) after
+    its last package and the install hung 70 minutes, until a SIGCONT.
+    """
+
+    def _stdin_of(self, call):
+        """What a program run through ``call`` finds on stdin, when smd's own
+        stdin is something else."""
+        r, w = os.pipe()
+        os.write(w, b"the operator's terminal\n")
+        os.close(w)
+        saved = os.dup(0)
+        os.dup2(r, 0)
+        try:
+            return call().stdout
+        finally:
+            os.dup2(saved, 0)
+            os.close(saved)
+            os.close(r)
+
+    def test_apt_reads_from_dev_null(self):
+        with tempfile.TemporaryDirectory() as d:
+            fake = Path(d) / "apt-get"
+            fake.write_text("#!/bin/sh\ncat\n")
+            fake.chmod(0o755)
+            with mock.patch.object(smd.shutil, "which", return_value=str(fake)):
+                for args in (("install", "-y", "x"), ("update", "-qq")):
+                    self.assertEqual(self._stdin_of(lambda: smd._apt(*args)), "")
+
+    def test_other_captured_commands_keep_the_terminal(self):
+        """sudo and the config wizards may still ask the operator."""
+        self.assertEqual(self._stdin_of(lambda: smd._run(["cat"])),
+                         "the operator's terminal\n")
+
+    def test_uninstall_apt_reads_from_dev_null_too(self):
+        src = (REPO / "lib/sigmond/uninstall.py").read_text()
+        call = src[src.index('["apt-get", "remove"'):]
+        self.assertIn("stdin=subprocess.DEVNULL", call[:call.index("check=")])
+
+
 class Ka9qWebSkipsUnneededBuildTests(unittest.TestCase):
     """An up-to-date ka9q-web must reach the unit writer without apt."""
 
