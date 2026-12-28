@@ -18,6 +18,8 @@ import re
 import selectors
 import signal
 import subprocess
+import sys
+import tempfile
 import time
 from collections import deque
 from pathlib import Path
@@ -31,7 +33,35 @@ ROWS = 1500             # rows kept over all blocks; the oldest lose theirs
 ALIVE_S = 5.0           # the file's time moves this often, rows or none
 RETRY_S = 20.0          # a watch that ended waits this long
 MAX_LINE = 4 * 1024 * 1024
+
+# bin/smd carries no .py name, so Python compiles all of it at every start, and
+# each watch then holds about 90 MB.  Compiled once and loaded ready, 27 MB
+# (AC0G-ND, 2026-12-28: six watches ran past a 300 MB limit).
+_COMPILE = "import py_compile, sys; py_compile.compile(sys.argv[1], cfile=sys.argv[2], doraise=True)"
+_RUN = ("import marshal, sys; __file__ = sys.argv[1]; _f = sys.argv[2]; "
+        "sys.argv = [__file__, *sys.argv[3:]]; "
+        "exec(marshal.loads(open(_f, 'rb').read()[16:]))")
 _ANSI = re.compile(r"\x1b\[[0-9;]*m")
+
+
+class Smd:
+    """The command that starts bin/smd, compiled again only when it changes."""
+
+    def __init__(self, script: Path, cache: Path):
+        self.script, self.pyc, self.stamp = Path(script), cache / "smd.pyc", None
+
+    def argv(self, *args: str) -> List[str]:
+        try:
+            st = self.script.resolve().stat()
+            stamp = (st.st_ino, st.st_mtime_ns, st.st_size)
+            if stamp != self.stamp:
+                # In a child: the memory compiling takes goes back with it.
+                subprocess.run([sys.executable, "-c", _COMPILE, str(self.script), str(self.pyc)],
+                               check=True, capture_output=True, timeout=60)
+                self.stamp = stamp
+            return [sys.executable, "-c", _RUN, str(self.script), str(self.pyc), *args]
+        except (OSError, subprocess.SubprocessError):
+            return [sys.executable, str(self.script), *args]
 
 
 def trim(blocks: List[dict], rows: int = ROWS) -> List[dict]:
@@ -50,11 +80,10 @@ def trim(blocks: List[dict], rows: int = ROWS) -> List[dict]:
 class Feed:
     """One running watch."""
 
-    def __init__(self, name: str, smd: List[str], out: Path, sel, now: float,
+    def __init__(self, name: str, smd: Smd, out: Path, sel, now: float,
                  popen: Callable = subprocess.Popen):
         self.name, self.out, self.sel = name, out / f"{name}.json", sel
-        self.argv = [*smd, "watch", name, "-v", "--json"]
-        self.popen = popen
+        self.smd, self.popen = smd, popen
         self.blocks: deque = deque(maxlen=BLOCKS)
         self.proc, self.buf, self.error, self.retry_at = None, b"", None, 0.0
         self.said: deque = deque(maxlen=5)      # what it printed that was no JSON
@@ -66,7 +95,8 @@ class Feed:
         self.said.clear()
         # Errors share the pipe: a second one, unread, could fill and block
         # the watch.  Its own session, so stop() also ends its journalctl.
-        self.proc = self.popen(self.argv, stdin=subprocess.DEVNULL,
+        self.proc = self.popen(self.smd.argv("watch", self.name, "-v", "--json"),
+                               stdin=subprocess.DEVNULL,
                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                start_new_session=True)
         os.set_blocking(self.proc.stdout.fileno(), False)
@@ -158,11 +188,13 @@ def wanted(requests: Path, now: float) -> List[str]:
     return names
 
 
-def serve(requests: Path, out: Path, smd: List[str], *, stay: bool = False,
+def serve(requests: Path, out: Path, smd: Path, *, stay: bool = False,
           clock: Callable = time.time, tick: float = 1.0,
           popen: Callable = subprocess.Popen, rounds: int = -1) -> int:
     sel = selectors.DefaultSelector()
     feeds: Dict[str, Feed] = {}
+    cache = tempfile.TemporaryDirectory(prefix="watch-feed-")
+    command = Smd(smd, Path(cache.name))
     try:
         while rounds != 0:
             rounds -= 1
@@ -173,7 +205,7 @@ def serve(requests: Path, out: Path, smd: List[str], *, stay: bool = False,
             for name in names:
                 feed = feeds.get(name)
                 if feed is None:
-                    feeds[name] = Feed(name, smd, out, sel, now, popen)
+                    feeds[name] = Feed(name, command, out, sel, now, popen)
                 elif feed.proc is None and now >= feed.retry_at:
                     feed.start()
             for feed in feeds.values():
@@ -189,6 +221,7 @@ def serve(requests: Path, out: Path, smd: List[str], *, stay: bool = False,
         for feed in feeds.values():
             feed.stop()
         sel.close()
+        cache.cleanup()
 
 
 def _leave(signum, frame):
@@ -200,7 +233,7 @@ def main(argv=None) -> int:
     ap = argparse.ArgumentParser(prog="sigmond.watch_feed", description=__doc__.split("\n")[0])
     ap.add_argument("--requests", type=Path, required=True)
     ap.add_argument("--out", type=Path, required=True)
-    ap.add_argument("--smd", nargs="+", default=["/usr/local/bin/smd"])
+    ap.add_argument("--smd", type=Path, default=Path("/usr/local/bin/smd"))
     ap.add_argument("--stay", action="store_true")
     a = ap.parse_args(argv)
     signal.signal(signal.SIGTERM, _leave)       # so serve() stops its watches

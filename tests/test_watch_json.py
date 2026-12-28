@@ -162,7 +162,7 @@ def feed(tmp_path):
     req.mkdir(), out.mkdir()
     fake = tmp_path / "fake.py"
     fake.write_text(FAKE)
-    return req, out, [sys.executable, str(fake)]
+    return req, out, fake
 
 
 def wait_for(fn, s=8.0):
@@ -219,6 +219,28 @@ def test_a_watch_that_fails_says_why(feed):
                    and json.loads((out / "mag.json").read_text()))
     assert doc["error"] == "no active service" and doc["blocks"] == []
     wf_done.join(10)
+
+
+def test_smd_is_compiled_once_and_again_when_it_changes(tmp_path):
+    f = tmp_path / "prog"
+    f.write_text("import sys\nif __name__ == '__main__': print(1, __file__, sys.argv)")
+    smd = wf.Smd(f, tmp_path)
+    run = lambda: subprocess.run(smd.argv("watch", "psk"), capture_output=True, text=True).stdout
+    assert run() == f"1 {f} {[str(f), 'watch', 'psk']}\n"
+    was = smd.pyc.stat().st_mtime_ns
+    run()
+    assert smd.pyc.stat().st_mtime_ns == was
+    f.write_text("print('second')")
+    assert run() == "second\n"
+    f.write_text("this is no python")                 # then Python's own message shows
+    assert smd.argv("x") == [sys.executable, str(f), "x"]
+
+
+def test_the_real_smd_runs_compiled(tmp_path):
+    root = Path(__file__).resolve().parents[1]
+    r = subprocess.run(wf.Smd(root / "bin/smd", tmp_path).argv("watch", "psk", "--help"),
+                       capture_output=True, text=True, env={**os.environ, "PYTHONPATH": str(root / "lib")})
+    assert r.returncode == 0 and "--json" in r.stdout and (tmp_path / "smd.pyc").exists()
 
 
 def test_trim_keeps_the_newest_rows_and_counts_the_rest():
