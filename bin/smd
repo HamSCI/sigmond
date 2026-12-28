@@ -243,14 +243,18 @@ BANNER = r"""
 # ---------------------------------------------------------------------------
 
 def _run(cmd: list, *, cwd=None, capture=True, sudo=False, env=None,
-         interactive=False, timeout=None) -> subprocess.CompletedProcess:
+         interactive=False, timeout=None,
+         stdin=None) -> subprocess.CompletedProcess:
     if sudo and os.geteuid() != 0:
         cmd = ['sudo'] + cmd
     # When not capturing output we normally redirect stdin from /dev/null so a
     # non-interactive sub-script's `read -p` returns immediately rather than
     # hanging.  But a step that legitimately prompts the operator (e.g. a
     # `config init` wizard) must inherit the real terminal — interactive=True.
-    if capture or interactive:
+    # ``stdin`` overrides both.
+    if stdin is not None:
+        stdin_arg = stdin
+    elif capture or interactive:
         stdin_arg = None
     else:
         stdin_arg = subprocess.DEVNULL
@@ -1409,7 +1413,13 @@ def _apt(*args, **kwargs):
     """Run apt-get, told to WAIT for the dpkg lock rather than die on it.
 
     Every apt-get invocation in smd goes through here — see _APT_LOCK_WAIT.
+
+    ⛔ Never with the terminal on stdin.  Under sudo-rs (Ubuntu 26.04's sudo)
+    apt-get then stops itself after its last package, and the captured output
+    hides it: K9TRV's install hung 70 minutes on 2026-12-28.  Our output is
+    captured, so nobody could answer a question from apt anyway.
     """
+    kwargs.setdefault('stdin', subprocess.DEVNULL)
     apt = shutil.which('apt-get') or 'apt-get'
     cmd = [apt, '-o', f'DPkg::Lock::Timeout={_APT_LOCK_WAIT}', *args]
     r = _run(cmd, **kwargs)
