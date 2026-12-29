@@ -145,7 +145,10 @@ link otherwise. A missing sibling therefore costs coverage, never a failure.
 Clone the siblings the layout section lists if you want those links checked.
 
 **What CI runs** (`.github/workflows/test.yml`): `pip install pytest
-textual`, then `PYTHONPATH=lib python -m pytest tests/ -q` on Python 3.11.
+pytest-xdist textual`, then `PYTHONPATH=lib python -m pytest tests/ -q -n auto
+--durations=15` on Python 3.11. `-n auto` runs one worker per core, so a test
+must not depend on another test or on the host. To run it the same way here,
+install `pytest-xdist` in your venv and add `-n 4`.
 Its comment records the trap: CI previously ran `python -m unittest
 discover tests`, which collects only `unittest.TestCase` subclasses — every
 module-level bare `def test_*()` function was silently skipped, hiding 247
@@ -153,7 +156,7 @@ of 1273 tests (all of `test_bringup.py`, `test_timing.py`,
 `test_wizard_dispatch.py`, `test_instance.py`, `test_catalog_prune.py`,
 `test_timing_show.py`), two of which were already failing for weeks.
 `pytest` collects both styles; `unittest discover` only one. **Don't
-revert CI to `unittest discover`.** The suite now holds about 8,300 tests
+revert CI to `unittest discover`.** The suite now holds about 11,200 tests
 (`.venv/bin/pytest tests --collect-only -q`).
 
 ## Docs checks
