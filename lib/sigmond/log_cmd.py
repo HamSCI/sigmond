@@ -239,15 +239,55 @@ def _atomic_write(env_path: Path, text: str) -> None:
         raise
 
 
-def send_sighup(units: list[str]) -> list[str]:
-    """Send SIGHUP via systemctl kill --signal=HUP to each unit.
+def _main_pid(unit: str) -> int:
+    """The unit's main process, or 0 when it isn't running."""
+    try:
+        r = subprocess.run(
+            ['systemctl', 'show', '--property=MainPID', '--value', unit],
+            capture_output=True, text=True,
+        )
+        return int(r.stdout.strip() or 0) if r.returncode == 0 else 0
+    except (OSError, ValueError):
+        return 0
 
-    Returns list of units that failed.
+
+def catches_sighup(pid: int, proc: Path = Path('/proc')) -> bool:
+    """True when the process has its own SIGHUP handler.
+
+    The kernel lists the signals a process catches in the SigCgt mask.
+    SIGHUP is signal 1, the lowest bit.  A process without a handler is
+    killed by it, so anything unreadable counts as "no".
+    """
+    try:
+        text = (proc / str(pid) / 'status').read_text()
+        for line in text.splitlines():
+            if line.startswith('SigCgt:'):
+                return bool(int(line.split()[1], 16) & 1)
+    except (OSError, ValueError, IndexError):
+        pass
+    return False
+
+
+def send_sighup(units: list[str]) -> list[str]:
+    """Send SIGHUP to the main process of each unit that handles it.
+
+    SIGHUP kills a process that has no handler for it (hf-timestd's
+    services have none), and `systemctl kill` signals every process of a
+    unit by default, decoders included.  So a unit whose main process does
+    not catch SIGHUP is left alone, and only the main process is signalled.
+
+    Returns the units whose signal failed; a unit left alone is not a
+    failure.
     """
     failed = []
     for unit in units:
+        pid = _main_pid(unit)
+        if not pid or not catches_sighup(pid):
+            continue
         r = subprocess.run(
-            ['systemctl', 'kill', '--signal=HUP', unit],
+            # --kill-who: systemd before 252 has no --kill-whom, and later
+            # ones still take this spelling.
+            ['systemctl', 'kill', '--kill-who=main', '--signal=HUP', unit],
             capture_output=True, text=True,
         )
         if r.returncode != 0:

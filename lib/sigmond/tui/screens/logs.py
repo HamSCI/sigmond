@@ -250,8 +250,8 @@ class LogsScreen(Vertical):
             self.app,
             title=f"Set {comp} log level to {level}?",
             body=(f"Writes CLIENT_LOG_LEVEL_{comp.upper().replace('-', '_')}"
-                  f"={level} to coordination.env and sends SIGHUP to the "
-                  f"unit(s) so the new level takes effect immediately."),
+                  f"={level} to coordination.env.  The component takes the new "
+                  f"level when it next starts."),
             cmd=cmd, sudo=True,
             on_complete=self._after_set_level,
         )
