@@ -10,6 +10,38 @@ what has run on real hardware.  A release that no station has yet installed says
 
 ---
 
+## sigmond v3.103.1 (draft)
+
+### What moves, and why
+
+One part moves: hf-timestd (2b5ac966 → cebf75ac).  There is no new image.  Stations take it with
+`smd align --apply`.
+
+- **A minute without a time signal no longer repeats the last one** (hf-timestd PR #66).  When
+  hf-timestd heard no signal in a minute, it wrote the results of the last minute that had one, again,
+  under the new minute's time.  For instance, on AC0G-B4 and SIGMA on 2026-12-29, 92 to 97 % of the
+  detection-attempt rows for 20 and 25 MHz over two hours repeated an earlier minute.  Three tables
+  hold such rows: `L2_detection_attempts`, `L2_tick_phase`, and the tone-correlator rows of
+  `L1_all_arrivals`.  Now such a minute writes only what it tried and rejected.
+- **Rows already written stay as they are.**  In `L2_detection_attempts` you can tell a repeat: its
+  `utc_second` lies outside its own minute.
+- **The time-signal measurements take less CPU** (hf-timestd PR #67).  The program did some work twice
+  each minute.  On two KFS stations it took 20 to 26 % less CPU, measured together with a
+  hamsci-dsp change that this release doesn't carry, so expect somewhat less.  The rows come out the
+  same.
+- **WWVB goes on trial beside the radio-only clock** (hf-timestd PR #65).  Once a minute a station
+  that decodes WWVB works out radio-only time twice, with WWVB and without it, and keeps both answers
+  in `/var/lib/timestd/t3_shadow/`.  Nothing uses the answer with WWVB.  It comes along because it
+  landed before the fix.  `[wwvb] t3_shadow = false` turns it off.
+
+### How it was proven
+
+FILL-CANARY-RESULT.  hf-timestd's full test suite on cebf75ac plus one later change: 6,203 passed and
+49 failed.  The same 49 fail on hf-timestd's main on that machine, which lacks one of the libraries they
+need.
+
+---
+
 ## sigmond v3.103 — blessed 2026-12-29
 
 ### What moves, and why
