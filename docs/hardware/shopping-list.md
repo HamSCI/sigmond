@@ -2,7 +2,7 @@
 
 > **Audience:** operator
 > **Status:** current
-> **Verified against:** sigmond v3.94 on 2026-11-21 (bill of materials; parts and prices from the makers' pages that day)
+> **Verified against:** sigmond 1fa3fb2 on 2026-12-29 — the passages the documentation review of that day found wrong, checked against the code; no station contacted. Earlier: sigmond v3.94 on 2026-11-21 (bill of materials; parts and prices from the makers' pages that day)
 > **Canonical for:** the station parts list
 
 Words in *italics* the first time they appear are explained in the
@@ -24,7 +24,7 @@ exactly one more science product — a **TS-1** time injector for
 nanosecond-class timing, an **RM3100** magnetometer for geomagnetic
 data, a dual-frequency GNSS receiver for total-electron-content work.
 The required set on its own already produces WSPR and FT8/FT4 spots.
-Budget roughly **$860–1,630** for it, and **$1,195–2,200** for the full
+Budget roughly **$1,325–1,930** for it, and **$1,800–2,550** for the full
 build AC0G/B4 runs (see [Approximate cost](#approximate-cost) — all
 figures approximate, as of 2026-08, check current prices).
 How the hardware *behaves* — dynamic range, AGC, loss modes, timing
@@ -86,6 +86,16 @@ AC0G-ND's RX888 clock.
 | 23 | Network | wired Ethernet to a router with DHCP | — | — | DASI2 |
 | 24 | Install kit | USB stick 16-32 GB; a monitor and keyboard for the first boot | — | $10 | install only |
 
+#### Power switching for the RX888
+
+The RX888's firmware sometimes hangs, and only cutting its power clears it. We advise one of these, so
+sigmond can do that without a visit:
+
+- a **StarTech HB31C3A1CPD3** hub, which cuts power port by port;
+- a **Lenovo** hub of the kind on line 19. It keeps its 5 V on while any port is on, so sigmond must switch the
+  whole hub: set `recover_whole_hub = true`;
+- the **TAPR USB Power Switch**, which sits in the RX888's own cable.
+
 The hub on line 19 lets sigmond power-cycle a wedged RX888 from afar (`sigmond-sdr-recover`).  ⚠ A hub that
 *reports* per-port power switching may not cut power at all: AC0G-B4's VIA and Anker hubs both reported it and
 held 4.98 V through every cut on a USB meter; the StarTech does cut.  Prove any other hub with a meter before it
@@ -104,9 +114,9 @@ reception.
 | SDR receiver | **RX888 Mk II** (enumerates as `04b4:00f1 Cypress Semiconductor Corp. RX888mk2`) (source: `lsusb` on b4, 2026-08-23) | It samples the whole HF spectrum at once, which is what lets one box run WSPR, FT8, time standards, HFDL and meteor scatter from a single antenna (source: `ka9q-radio/docs/SDR/rx888.md`). | Any SDR ka9q-radio supports will work for a first light (Airspy HF+, SDRplay) (source: `hf-timestd/INSTALLATION.md` §Prerequisites → Hardware), but the RX888 Mk II is the one the appliance image, the timing chain and every recipe here assume. **One per host** — the upstream author recommends against two (source: `ka9q-radio/docs/SDR/rx888.md`). |
 | USB 3 path for it | The RX888 goes on a USB 3 port of a hub with per-port power switching (line 19 above), so sigmond can cut and restore its power when its firmware wedges. | USB 2 cannot carry 2 Gbit/s; the symptom is silent sample loss, not an error message (source: `ka9q-radio/docs/SDR/rx888.md`; `sigmond/docs/PACKET-LOSS-DIAGNOSTICS.md`). A hub *without* power switching only adds a place to fail. | Use the cable that came with the radio. Never a hub that cannot prove its power cut on a meter. |
 | HF antenna | AC0G/B4 records `description = "T3FD"` — a terminated tilted folded dipole (source: `/etc/sigmond/site-profile.toml` on b4, 2026-08-23); the DASI2 kit reference antenna is a DX Engineering (DXE) model (source: `sigmond/README.md` §Architecture at a glance). | The receiver hears everything at once, so a broadband antenna beats a monoband one — a resonant 20 m dipole gives you 20 m and little else. | Any broadband HF antenna that hears WSPR on 20 m will do for a first light. Coverage of 2.5–25 MHz is what the timing client wants (source: `hf-timestd/INSTALLATION.md` §Prerequisites → Hardware). Add coax, plus a small GPS puck antenna with sky view for the GPSDO (and a second one for the TS-1, if you add it). |
-| Wired Ethernet | b4 reports `lan-capable` with a working *multicast* querier on `ens18` (source: `smd status` on b4, 2026-08-23). | `radiod` publishes each channel as a *multicast* RTP stream and every client subscribes to it; Wi-Fi handles multicast badly and the appliance does not configure it at all (source: `sigmond-appliance/INSTALL.md` §1; `sigmond/docs/networking.md`). | An ordinary home router with DHCP and internet is enough — "if other devices just work when plugged in, you're fine" (source: `sigmond-appliance/INSTALL.md` §1). |
+| Wired Ethernet | b4 reports `lan-capable` with a working *multicast* querier on `ens18` (source: `smd status` on b4, 2026-08-23). | `radiod` publishes each channel as a *multicast* RTP stream and every client subscribes to it; Wi-Fi handles multicast badly and a cable avoids that. The setup wizard can join the host to Wi-Fi for internet access where the machine has a radio (source: `sigmond-appliance/INSTALL.md` §1; `sigmond/docs/networking.md`). | An ordinary home router with DHCP and internet is enough — "if other devices just work when plugged in, you're fine" (source: `sigmond-appliance/INSTALL.md` §1). |
 | USB stick for the install | 8 GB minimum; 16–32 GB ideal (source: `sigmond-appliance/INSTALL.md` §1). | The appliance image is written to a stick, booted once, and then removed. | ⚠ Everything on the stick is erased. You also need any second computer — Mac, Windows or Linux — to write it. |
-| Monitor + USB keyboard | Needed once, for the six setup questions (source: `sigmond-appliance/INSTALL.md` §1). | First boot asks for your callsign, grid square and a few other facts before the network is usable. | You can unplug both afterwards; the station is run over the network from then on. Expect the keyboard to stop working after the install reboot — that is correct, see below. |
+| Monitor + USB keyboard | Needed once, for the setup questions (source: `sigmond-appliance/INSTALL.md` §1). | First boot asks for your reporter ID, grid square and a few other facts before the network is usable. | You can unplug both afterwards; the station is run over the network from then on. Expect the keyboard to stop working after the install reboot — that is correct, see below. |
 
 Two things about the GPSDO before you buy one:
 
@@ -158,7 +168,7 @@ Read this as a wiring list, not a picture:
 - **RM3100 → Pololu adapter** over I²C (addresses 0x23 and 0x1F), then **Pololu 5397 → station computer** over USB, appearing as `/dev/ttyMAG0` (source: `mag-recorder/README.md` §Data flow).
 - **Station computer → router**: ordinary wired Ethernet.
 
-The same hub carries the slow devices — `lsusb -t` on b4 shows the magnetometer adapter one VIA Labs hub deep and the GPSDO two hubs deep, both on the same 480 Mbit/s USB 2 bus, while the RX888 sits by itself on a 5 Gbit/s port of its own root hub (source: `lsusb -t` on b4, 2026-08-23). The RX888 needs a USB 3 port on it; the slow devices can share the USB 2 side.
+The same hub carries the slow devices — `lsusb -t` on b4 shows the magnetometer adapter one VIA Labs hub deep and the GPSDO two hubs deep, both on the same 480 Mbit/s USB 2 bus (source: `lsusb -t` on b4, 2026-08-23). The RX888 needs a USB 3 port on it; the slow devices can share the USB 2 side.
 
 ## Approximate cost
 
@@ -182,7 +192,7 @@ station on 2026-08-23.
 | Station name / callsign | `AC0G-B4`, reporter `AC0G/B4`, grid `EM38ww` (source: `/etc/sigmond/site-profile.toml`) |
 | Machine | station runs as a VM on a Proxmox host; the VM sees **14 vCPUs**, ~9 GB RAM, a 252 GB root disk 52 % used (source: `nproc; free -g; df -h`) |
 | Appliance image | v3.30, with 13 component updates applied since install (source: `smd version`) |
-| SDR | RX888 Mk II, `04b4:00f1`, on its own USB 3.0 root hub (source: `lsusb`) |
+| SDR | RX888 Mk II, `04b4:00f1`, on port 2 of the StarTech hub |
 | GPSDO | Leo Bodnar LBE-1421, `1dd2:2444`, serial `0C7BB80D10EF` — PLL locked, 3D fix on 7 satellites, OUT1 10 MHz, OUT2 27 MHz, PPS on (source: `lsusb`, `/run/gpsdo/0C7BB80D10EF.json`) |
 | Time injector | TS-1, present as Adafruit Trinket M0 `239a:801e` (source: `lsusb`) |
 | Magnetometer | RM3100 behind a Pololu Isolated USB-to-I²C adapter, `1ffb:2503` (source: `lsusb`) |
@@ -207,7 +217,7 @@ of [`../contributor/docs-gap-ledger.md`](../contributor/docs-gap-ledger.md).
 |---|---|
 | Plugging the RX888 into a USB 2 port | USB 2 cannot carry 2 Gbit/s. You get sample loss, which shows up as gaps in recordings rather than as an error (source: `ka9q-radio/docs/SDR/rx888.md`; `sigmond/docs/PACKET-LOSS-DIAGNOSTICS.md`). |
 | Any USB hub between the RX888 and the computer | Only a hub that really switches power per port earns its place, and only after a USB meter proves it: two hubs on B4 reported the feature and never cut power. A plain hub just adds a place to fail. |
-| Using Wi-Fi | The station's clients talk to `radiod` over *multicast*, which Wi-Fi handles badly; the appliance does not configure Wi-Fi at all (source: `sigmond-appliance/INSTALL.md` §1; `sigmond/docs/networking.md`). |
+| Using Wi-Fi | The station's clients talk to `radiod` over *multicast*, which Wi-Fi handles badly. The setup wizard can join the host to Wi-Fi for internet access; use a cable where you can (source: `sigmond-appliance/INSTALL.md` §1; `sigmond/docs/networking.md`). |
 | Using a laptop as the station computer | The install hands the machine's USB controllers to the station VM, so the built-in keyboard and any monitor console stop working — **by design** (source: `sigmond-appliance/INSTALL.md` §8; `sigmond/docs/proxmox/wsprdaemon-proxmox-vm-setup.md`). The monitor still shows a login panel with the station's addresses — it is only the keyboard that dies (source: `sigmond-appliance/INSTALL.md` §8). On a mini-PC you shrug and use SSH. On a laptop you have bricked your keyboard. |
 | Rebooting to make an unseen RX888 appear | A warm reboot never drops USB power, and the radio's FX3 chip stays latched as long as VBUS is held. **Power the whole box off**, then on — or physically unplug the radio (source: `sigmond/scripts/proxmox/sigmond-wizard.sh`). |
 | Two RX888s on one host | The upstream author explicitly recommends against it for performance reasons (source: `ka9q-radio/docs/SDR/rx888.md` §serial). |

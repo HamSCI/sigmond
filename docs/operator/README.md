@@ -2,7 +2,7 @@
 
 > **Audience:** operator
 > **Status:** current
-> **Verified against:** sigmond f3b0c6e on 2026-11-18 — whole page re-read; ports, relays, the `smd` verbs and the page links checked against pm-align.py, the wizard and `smd <verb> --help`. Routing passages: sigmond 0d9e879 on 2026-11-13 — every spot goes to wsprdaemon.org, checked against uniform_routing.py, uploader_manifest.apply_proxying, upload.py, bin/smd `watch uploads` and wspr-recorder's hs_uploader_shim.py. Earlier: sigmond 007bf72 on 2026-10-10 — remote-access words, the addresses the host relays and the keyboard note checked against commands/remote.py, the wizard's switch and the appliance's console panel and split console; walk-through fixes (live dasi002 + b4) as of 4aec0c2
+> **Verified against:** sigmond 1fa3fb2 on 2026-12-29 — the passages the documentation review of that day found wrong, checked against the code; no station contacted. Earlier: sigmond f3b0c6e on 2026-11-18 — whole page re-read; ports, relays, the `smd` verbs and the page links checked against pm-align.py, the wizard and `smd <verb> --help`. Routing passages: sigmond 0d9e879 on 2026-11-13 — every spot goes to wsprdaemon.org, checked against uniform_routing.py, uploader_manifest.apply_proxying, upload.py, bin/smd `watch uploads` and wspr-recorder's hs_uploader_shim.py. Earlier: sigmond 007bf72 on 2026-10-10 — remote-access words, the addresses the host relays and the keyboard note checked against commands/remote.py, the wizard's switch and the appliance's console panel and split console; walk-through fixes (live dasi002 + b4) as of 4aec0c2
 > **Canonical for:** the operator's table of contents
 
 You are hosting a *station*: one small computer that listens to the whole
@@ -90,13 +90,18 @@ all are `[VM]`; the host matters only for the Proxmox GUI and a dead box.
 ## The weekly check
 
 Five minutes a week; [day-2.md](day-2.md) defines it properly, in four
-steps. The one command to know now — `[VM]`, on the decoder VM:
+steps. The two commands to know now — `[VM]`, on the decoder VM:
 
 ```bash
+smd check
 smd status
 ```
 
-Most lines should be ticked; a few ✗ and ⚠ are normal, and
+`smd check` prints one line for each thing that should work. `ok` needs
+nothing, `wait` needs time, and `FAIL` says what to do ([each line
+explained](checks/README.md)). `smd status` lists every service.
+
+Most of its lines should be ticked; a few ✗ and ⚠ are normal, and
 [day-2.md](day-2.md) says which.
 If a client **you expect to be enabled** has no block at all, or `radiod` is not
 active, ask. (`smd status` lists only *[enabled](glossary.md)* clients, so a
@@ -104,16 +109,18 @@ client that is *[installed](glossary.md)* and deliberately switched off shows
 nothing and that is correct — `smd component list` is the command that shows
 both, see [day-2.md §1](day-2.md#installed-enabled-shown).)
 Then the web pages, from any computer on your network: `http://<host address>:8081` (live
-receiver), `http://<host address>:8000` (timing dashboard) and
+receiver), `http://<host address>:8000` (the station's own pages, whose front page says
+how it is doing) and
 `http://<host address>:8082` (magnetometer dashboard, if you have one). The
 console panel prints these addresses for your station.
 
 ## Getting help — what to send
 
-Ask early. Send these four outputs plus your designator and grid square, and
+Ask early. Send these five outputs plus your designator and grid square, and
 most questions get answered in one round trip — `[VM]`, on the decoder VM:
 
 ```bash
+smd check
 smd doctor
 smd status
 smd version

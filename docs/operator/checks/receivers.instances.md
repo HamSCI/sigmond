@@ -39,6 +39,11 @@ A receiver has no running instance. A missing unit counts as down.
 **FAIL: `the [[receiver]] list does not load: ...`**
 The profile has an error. Fix the block the message names.
 
+**WAIT: `... waits on dormant radiod`**
+The radio receiver was not plugged in, so sigmond has not started the radio.
+Plug the RX888 in, run `smd status`, then `smd adopt <name>` for the name it
+lists as adoptable.
+
 ## What to do
 
 Start the instance the line names with `smd start`, or tell the fleet admin.

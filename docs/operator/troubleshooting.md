@@ -2,7 +2,7 @@
 
 > **Audience:** operator
 > **Status:** current
-> **Verified against:** sigmond f3b0c6e on 2026-11-18 — whole page re-read; the disk section rechecked against `smd storage --help` and hf-timestd's ledger gate. Earlier: sigmond 5554c6e on 2026-11-13 — verbs and flags against `smd <verb> --help`, the restart table against etc/catalog.toml, doctor findings against sdr_events.py, console-panel lines against sigmond-appliance, disk numbers against hf-timestd b7f5a56; sample outputs dated 2026-08 not re-run. Routing passages: sigmond 37c46f1 on 2026-11-13 — every spot goes to wsprdaemon.org, checked against uniform_routing.py, uploader_manifest.apply_proxying, upload.py, bin/smd `watch uploads` and wspr-recorder's hs_uploader_shim.py. Earlier: sigmond 913bfed on 2026-10-23 — sink words checked against commands/sink.py and commands/config.py (sink control step 2b part 2); earlier, at 16f47bc on 2026-10-11: the console panel's bring-up and guest-agent lines checked against sigmond-appliance 68e966a (`firstboot-v3.sh`) and `bin/sigmond-firstrun-bringup`; earlier checks, at 007bf72 on 2026-10-10: remote-access words, the addresses the host relays and the keyboard note checked against commands/remote.py, the wizard's switch and the appliance's console panel and split console; sink words checked at 58fb909 against commands/sink.py and commands/config.py
+> **Verified against:** sigmond 1fa3fb2 on 2026-12-29 — the passages the documentation review of that day found wrong, checked against the code; no station contacted. Earlier: sigmond f3b0c6e on 2026-11-18 — whole page re-read; the disk section rechecked against `smd storage --help` and hf-timestd's ledger gate. Earlier: sigmond 5554c6e on 2026-11-13 — verbs and flags against `smd <verb> --help`, the restart table against etc/catalog.toml, doctor findings against sdr_events.py, console-panel lines against sigmond-appliance, disk numbers against hf-timestd b7f5a56; sample outputs dated 2026-08 not re-run. Routing passages: sigmond 37c46f1 on 2026-11-13 — every spot goes to wsprdaemon.org, checked against uniform_routing.py, uploader_manifest.apply_proxying, upload.py, bin/smd `watch uploads` and wspr-recorder's hs_uploader_shim.py. Earlier: sigmond 913bfed on 2026-10-23 — sink words checked against commands/sink.py and commands/config.py (sink control step 2b part 2); earlier, at 16f47bc on 2026-10-11: the console panel's bring-up and guest-agent lines checked against sigmond-appliance 68e966a (`firstboot-v3.sh`) and `bin/sigmond-firstrun-bringup`; earlier checks, at 007bf72 on 2026-10-10: remote-access words, the addresses the host relays and the keyboard note checked against commands/remote.py, the wizard's switch and the appliance's console panel and split console; sink words checked at 58fb909 against commands/sink.py and commands/config.py
 > **Amended 2026-09-02** (not re-walked): the SDR sentinel was retired, so a
 > re-seated RX888 is now brought back with `smd status` + `smd adopt`, not by
 > waiting two minutes.
@@ -35,16 +35,21 @@ prints that address for your station.
 
 ## First, the 2-minute triage
 
-Do these four before anything else. They are all read-only — nothing here
+Do these before anything else. They are all read-only — nothing here
 changes your station.
 
 `[VM]` — on the decoder VM:
 
 ```bash
+smd check
 smd status
 smd doctor
 df -h /
 ```
+
+`smd check` prints one line for each thing that should work.  `ok` needs
+nothing, `wait` needs time, and `FAIL` says what to do.  Each line has
+[its own page](checks/README.md).  If it names your fault, start there.
 
 Then, from any computer on your network, open the live receiver page:
 `http://<host address>:8081`.
@@ -54,7 +59,7 @@ Read them in this order:
 | What you saw | Go to |
 |---|---|
 | `radiod@<designator>.service` is **not** `active` | [RX888 not found, or the waterfall is blank](#rx888-not-found-or-the-waterfall-is-blank) |
-| `mag-recorder.service` says `failed` | [Magnetometer flat line, or mag-recorder says failed](#magnetometer-flat-line-or-mag-recorder-says-failed) — start there even with no power cut; on a station with no RM3100 this is the normal state |
+| `mag-recorder.service` says `failed` | [Magnetometer flat line, or mag-recorder says failed](#magnetometer-flat-line-or-mag-recorder-says-failed). On a station with no RM3100 it reads `inactive` instead, which is normal |
 | Any **other** unit says `failed` | [After a power cut everything is back except one client](#after-a-power-cut-everything-is-back-except-one-client) — that is the general "one unit is down" tree, whether or not you lost power |
 | `df -h /` is 80 % or more | [Disk filling up](#disk-filling-up) |
 | The waterfall is blank or empty | [RX888 not found, or the waterfall is blank](#rx888-not-found-or-the-waterfall-is-blank) |
@@ -101,50 +106,26 @@ everything enabled (`smd restart --help`, read live on AC0G/B4 2026-08-23).
 The names it accepts are the ones in the **NAME** column of
 `smd component list`.
 
-### Restarting one client is often not one client
+### What a restart touches
 
-**`smd restart <name>` restarts that component *and everything it declares it
-needs*.** Before it resolves a single unit it walks the dependency graph —
-`_expand_requires_closure`, called from `cmd_restart` in `bin/smd` — and
-restarts the dependencies **first**. For most names on this station the
-dependency is the radio itself, so "restart the FT8 recorder" is really
-"restart the radio, then the FT8 recorder", and every *other* recorder is left
-running against a radio that just went away — which is exactly the stale-anchor
-fault [Spots stopped](#spots-stopped-were-fine-before) is about.
+`smd restart <name>` restarts that component and nothing else.  If something it
+needs is down, `smd` starts that first; if it is already running, `smd` leaves
+it alone and says so: `(dependency: started if down, not restarted)`.  So
+`smd restart psk-recorder` never restarts the radio.
 
-Here is the split, read from `etc/catalog.toml` (`requires =` on each
-`[client.<name>]` block; `kind = "library"` entries are skipped by the walk, so
-they cost nothing):
+| You type | What restarts |
+|---|---|
+| `smd restart <recorder>`: `wspr-recorder`, `psk-recorder`, `meteor-scatter`, `hfdl-recorder`, `chirp-recorder`, `mag-recorder` | That recorder. It misses a cycle or two |
+| `smd restart hf-timestd` | The timing services. Their numbers need about ten minutes to settle |
+| `smd restart station-web`, `ka9q-web`, `gmag-webui`, `frc-contesting`, `live-publisher` or `hamsci-physics` | A page or a product made from recorded data. No recording stops |
+| `smd restart gpsdo-monitor` or `igmp-querier` | That one helper |
+| `smd restart radiod` | ⛔ **The radio.** Every recorder that listens to it loses its stream |
+| `smd restart all` | ⛔ **Everything**, the radio first |
 
-| Name | `requires =` | What a restart actually touches |
-|---|---|---|
-| `mag-recorder` | `["hs-uploader", "hamsci-dsp"]` — both `kind = "library"` | **Cheap.** Just the magnetometer |
-| `gpsdo-monitor` | `[]` | **Cheap.** Just the GPSDO reader |
-| `igmp-querier` | `[]` | **Cheap.** Just the querier |
-| `gmag-webui` | `["mag-recorder"]` | Cheap, but **drags `mag-recorder` with it** |
-| `wspr-recorder` | `["ka9q-python", "ka9q-radio"]` | ⛔ **Bounces the radio for the whole station** |
-| `psk-recorder` | `["ka9q-python", "ka9q-radio"]` | ⛔ **Bounces the radio** |
-| `meteor-scatter` | `["ka9q-python", "ka9q-radio"]` | ⛔ **Bounces the radio** |
-| `hfdl-recorder` | `["ka9q-python", "ka9q-radio", "hamsci-dsp"]` | ⛔ **Bounces the radio** |
-| `codar-sounder` | `["ka9q-python", "ka9q-radio"]` | ⛔ **Bounces the radio** |
-| `hf-timestd` | `["ka9q-python", "ka9q-radio"]` | ⛔ **Bounces the radio** *and* restarts the whole metrology stack |
-| `ka9q-web` | `["ka9q-radio"]` | ⛔ **Bounces the radio**, to restart a web page |
-| `ka9q-radio` | (it *is* the radio; `kind = "server"`, topology alias `radiod`) | ⛔ **Bounces the radio** |
-
-**So, before you restart anything, look up its row.**
-
-- A **cheap** name: go ahead.
-- A **radio-bouncing** name: `smd` will order the radio first, but it does
-  **not** wait for the radio to settle, and it does **not** re-anchor the
-  recorders you did not name. Either restart everything in one go — `[VM]`:
-
-  ```bash
-  smd restart all
-  ```
-
-  which costs one bounce and brings every recorder back against the same fresh
-  radio — or restart the one name and then **watch the other recorders**, and
-  expect to restart them too when their spots stop.
+When the radio restarts, whatever restarted it, each recorder must work out its
+timing again.  Sigmond does that for you: once the radio is steady it restarts
+the recorders that were running before it.  Give that five minutes before you
+restart anything by hand.
 
 ⚠ **A radio bounce is not free for timing.** `hf-timestd`'s metrology needs
 minutes to re-settle afterwards, so a station's timing numbers will look worse
@@ -196,25 +177,16 @@ only the first from the station. Start there — `[VM]`:
 smd watch uploads
 ```
 
-It follows the uploader until you press Ctrl-C; it changes nothing. There are
-**three** answers:
+It starts with the last ten minutes and then follows the uploader until you
+press Ctrl-C.  It changes nothing.  Times are UTC.
 
 | What you see | What it means |
 |---|---|
-| One line per two-minute cycle, e.g. `[21:48:05] cycle 21:48   wsprnet    0   wsprdaemon  199   ft8  312   ft4    0   tar 12.3kB` | *Good.* The station is shipping to wsprdaemon.org. The `wsprnet` count always reads 0: wspr-recorder posts nothing to wsprnet itself, and wsprdaemon.org forwards your spots there. |
-| **Nothing printed at all** for more than five minutes | Nothing is reaching the uploader; the problem is upstream of uploading. |
-| It **returns immediately** with `✗ uploads-watch: no active uploader on this host (wspr-uploader.service, wspr-recorder@*, psk-recorder@*, wd-upload-hs@* all inactive).` | The spot recorders and uploaders are **not running on this station** — usually because they were deliberately switched off (no antenna, or a station still being built). This is DASI002's answer, and it is correct there. Nothing has failed and there is nothing to Ctrl-C. |
-
-That third answer is the one most likely to be mistaken for a crash. Confirm it
-with the next two commands: if `smd sink status` says
-`site sink: off`, `site sink: fill` or `site sink: hold (legacy)`, or `smd component list` shows `wspr-recorder` and
-`psk-recorder` at LIFECYCLE `binary, on PATH` rather than `enabled, running`,
-then this station is not meant to be uploading spots
-([registration.md → *when it says "no active uploader"*](registration.md#when-it-says-no-active-uploader);
-[day-2.md → *Installed, enabled, shown*](day-2.md#installed-enabled-shown)).
-If `smd sink status` says `site sink: upload` and you still get it, that is a real finding for your
-fleet admin. The four unit names it lists are internal plumbing and appear
-nowhere else in these pages — [docs-gap ledger row 27](../contributor/docs-gap-ledger.md).
+| `[21:48:05] sent   <pipeline>   199 rows   12.3 kB  <server>  …` | *Good.* That batch reached the server named on the line. Spots go to wsprdaemon.org, which forwards them to wsprnet and pskreporter; no line names those two |
+| `[…] RETRY  <pipeline> <reason>` | That send failed and the station will try again. Normal if a `sent` line follows |
+| `[…] FAILED <pipeline> <reason>` | The station gave up on that batch. Send the line to your fleet admin |
+| `waiting: 12 in <pipeline>, the oldest since 2026-12-28T04:10Z` | Batches not sent yet. A few minutes old is normal; hours old means nothing leaves |
+| The heading and nothing more | Nothing was sent in the last ten minutes. Read `smd sink status`, below. (On v3.102 and older the command never shows more than this) |
 
 Then confirm which identity you should be searching — `[VM]`:
 
@@ -247,15 +219,13 @@ while the station sink switch reads `upload`.
 
 **What to do**
 
-- Cycles printing with a `wsprdaemon` count above 0 → your station is healthy
+- `sent` lines each few minutes → your station is healthy
   and shipping. Search the reporter ID `smd admin instance list` printed. If
   that finds nothing after an hour, the spots stop somewhere past the station:
   at wsprdaemon.org's receipt or at its forwarding (cause 4). Ask your fleet
   admin.
-- Nothing printed at all → the problem is upstream of uploading. Go to
-  [Spots stopped](#spots-stopped-were-fine-before). (Only if it **sat there**
-  silently. An *immediate* `✗ … no active uploader on this host` is the third
-  row of the table above, and does not belong on that path.)
+- No `sent` line, and `smd sink status` says `upload` → the problem lies before
+  the uploading. Go to [Spots stopped](#spots-stopped-were-fine-before).
 - `site sink: off` with the reason `new station: …` → nobody has raised the switch
   since the install. Check the station
   ([INSTALL.md §9](https://github.com/HamSCI/sigmond-proxmox/blob/main/INSTALL.md#9-fifteen-minutes-later--check-its-alive)),
@@ -268,8 +238,8 @@ while the station sink switch reads `upload`.
 
 **When to stop and ask**
 
-`site sink: upload`, `radiod` active, signals visible on the waterfall, cycles
-printing with real `wsprdaemon` counts — and still nothing on wsprnet an hour
+`site sink: upload`, `radiod` active, signals visible on the waterfall, `sent`
+lines arriving — and still nothing on wsprnet an hour
 later. That combination is not something you can fix from the station: ask
 your fleet admin whether wsprdaemon.org received your cycles and forwarded
 them.
@@ -292,7 +262,7 @@ them.
    for both (same section).
 3. **`psk-recorder` is not enabled on this station at all.** If `smd status`
    shows **no `psk-recorder:` block**, the client is installed but switched off
-   — the same case as the wsprnet section's third outcome. Confirm with
+   — which may be on purpose. Confirm with
    `smd component list` (LIFECYCLE `binary, on PATH` or `configured` rather than
    `enabled, running`) and `smd sink status`; if it says `site sink: off`,
    `site sink: fill` or `site sink: hold (legacy)`, this station does not report FT8/FT4 on purpose and
@@ -319,10 +289,8 @@ only the first from the station. `[VM]`:
 smd watch uploads
 ```
 
-The `ft8` and `ft4` counts on each WSPR cycle line are the FT8 and FT4 spots
-that left in that cycle's upload to wsprdaemon.org. *Good* is a non-zero
-`ft8`. A line that starts `PSKReporter` comes from a psk-recorder that still
-posts to pskreporter itself; a station on the wsprdaemon.org route prints none.
+A `sent` line that names wsprdaemon.org is *good*: that batch left, with the FT8
+and FT4 spots in it.
 
 Then ask sigmond whether each psk-recorder and meteor-scatter instance sends
 via wsprdaemon.org. This changes nothing — `[VM]`:
@@ -353,13 +321,13 @@ searching pskreporter will find a station that is not reporting.
 
 Search pskreporter again as the **receiver**, under both `AC0G` and
 `AC0G/B4`. If
-the `ft8` counts are moving, your station is doing its job; the rest happens
-at wsprdaemon.org.
+`smd watch psk` shows decodes and `smd watch uploads` shows `sent` lines, your
+station is doing its job; the rest happens at wsprdaemon.org.
 
 **When to stop and ask**
 
-`ft8` counts at zero for an hour while the waterfall shows signals and
-`psk-recorder` is active. Or counts moving, the routing check clean, and still
+No FT8 decodes in `smd watch psk` for an hour while the waterfall shows signals and
+`psk-recorder` is active. Or decodes and `sent` lines both arriving, and still
 nothing on pskreporter after an hour: ask your fleet admin whether
 wsprdaemon.org received your cycles and forwarded them.
 
@@ -421,34 +389,20 @@ dt-centre against true UTC instead (`TWD_DT_ABS_SEC`, 2.5 s, plus a
 persistent-moderate gate at 1.5 s held for four consecutive runs) — so a
 single-receiver station is covered too (source: `bin/sigmond-timing-watchdog`).
 
-If it is still dead after five minutes and `radiod` is active, the thing to know
-before you type anything is that **`smd restart psk-recorder` is not a narrow
-action** — `psk-recorder` declares `requires = ["ka9q-python", "ka9q-radio"]`, so
-it restarts the radio for the whole station first
-([the table above](#restarting-one-client-is-often-not-one-client)). Restarting
-one recorder that way stops the *others*' spots, because they are still holding
-anchors against a radio that just went away — you would be spreading the fault
-you are trying to fix.
-
-So: since the radio is going to bounce anyway, bounce it **once** and bring
-everything back against it — `[VM]`:
+If one recorder is still silent after five minutes and `radiod` is active,
+restart that recorder — `[VM]`:
 
 ```bash
-smd restart all
+smd restart psk-recorder
 ```
 
-Recovery takes one or two decode cycles for the spot recorders, and about ten
-minutes before the timing numbers mean anything again.
+This [leaves the radio and the other recorders alone](#what-a-restart-touches).
+Its spots should return within one or two decode cycles.
 
-The one case where a single name is genuinely narrow is a **cheap** component —
-`mag-recorder`, `gpsdo-monitor`, `igmp-querier` — where nothing else moves.
-
-⚠ **Whatever you restart, the radio must come first and be allowed to settle.**
-A recorder started against a restarting `radiod` picks up a bad anchor and you
-will have manufactured this exact fault. `smd` does order the radio first, but
-it does not wait for it — that warning is `smd update`'s own words, printed live
-on b4 2026-08-23: *"radiod first, then the recorders once it is stable — a
-recorder started against a restarting radiod picks up a bad anchor."*
+If every recorder went silent at once, the cause is the radio, the antenna or
+the band, so restarting recorders one by one won't help.  Look at the waterfall
+first.  If it is empty too, go to
+[RX888 not found](#rx888-not-found-or-the-waterfall-is-blank).
 
 **`smd doctor` says "client-outside-topology".** A recorder runs on this
 station, but the station's topology list leaves it off. Sigmond then builds no
@@ -465,51 +419,41 @@ or spots stop again within the hour.
 
 ### Uploads pending and growing
 
-**Read this before you act, because the usual answer is "nothing is wrong."**
+Each client keeps what it will upload in its [sink](glossary.md).  You can see
+how much waits there in the TUI's Resources screen (`smd tui`) or on the fleet
+board your admin watches.
 
-Each client keeps what it will upload in its [sink](glossary.md), and
-you can see its depth in the TUI's Resources screen (`smd tui`) or on the fleet
-board your admin watches. A growing number there, with the **oldest** entry
-frozen at a fixed age, is the *normal, healthy* shape for the wsprdaemon path —
-not a stall. What ages those rows out is a **retention timer, not delivery**:
-`sigmond-storage-trim-all.timer` fires every 15 minutes and trims each table to
-its retention policy (its own unit comment, live on b4), and that is exactly
-what pins the oldest entry at a fixed age. This has been mistaken for a dead
-upload path on AC0G/B4 — 66,000 rows growing steadily with the oldest pinned at
-precisely 24 hours, while the upstream collector had that station's spots
-current to the minute (observed 2026-08-18).
+**Look at the age of the oldest entry, not at the count.**
 
-Each table keeps rows for a fixed time (`lib/sigmond/storage_trim.py`), and an
-environment variable on the trim unit overrides it:
+- WSPR rows stay for 24 hours after they are sent, for other programs to read.
+  So a queue that holds one day of rows is normal, and on a busy station that
+  means tens of thousands.
+- Rows that have *not* been sent stay past 24 hours.  An oldest entry older than
+  a day therefore means that data is not leaving the station.
+- Unsent rows can pile up to 2 GB.  Past that the station drops the oldest, and
+  `smd doctor` reports `sink-dropped-unshipped`.  That much takes far longer
+  than a week, so an outage of some days costs you nothing.
 
-| Table | Keeps | Override |
+How long each kind of row stays (`lib/sigmond/storage_trim.py`):
+
+| Table | Kept, once sent | Override |
 |---|---|---|
-| `psk.spots` | 24 hours | `PSK_RETENTION_MIN` |
+| `psk.spots` | Deleted when the server confirms it; 24 hours if nothing uploads it | `PSK_RETENTION_MIN` |
 | `wspr.spots`, `wspr.noise` | 24 hours | `WSPR_RETENTION_MIN` |
 | `superdarn.detections` | 30 days | `SUPERDARN_RETENTION_MIN` |
-| `hfdl.spots` | 7 days | `HFDL_RETENTION_MIN` |
-| `codar.spots` | 7 days | `CODAR_RETENTION_MIN` |
+| `hfdl.spots` | 7 days. Kept for local use; nothing uploads them | `HFDL_RETENTION_MIN` |
+| `sigmondb.hfdl_frame`, `hfdl_heard`, `hfdl_listen` | 3 days | `HFDL_PROBE_RETENTION_MIN` |
+| `sigmondb.station_status` | 24 hours | — |
 
-`hfdl.spots` goes nowhere: hfdl-recorder writes its decodes there for local use,
-and no uploader reads them, so the trim alone bounds that table. At AC0G-ND,
-about 14,000 rows a day arrive there.
-
-`codar.spots` goes nowhere either. codar-sounder writes one row per peak there
-beside the sigmondb rows that carry CODAR to wd30, and no uploader reads them.
-At AB4EJ, about 6,000 rows a day arrive there.
-
-**So: queue depth is not a delivery measure. Check the destination instead.**
-Your spots have one destination, wsprdaemon.org, which forwards copies to
-wsprnet and pskreporter; the GRAPE and magnetometer products go to PSWS. For
-spots, check in order: the station's own upload (`smd watch uploads`), then
-wsprdaemon.org's receipt, then its forwarding. Only the first shows from the
-station; ask your fleet admin about the other two. (There is no one command
-that answers "are my uploads being accepted?" across every destination — that
-gap is row 8 of the [docs-gap ledger](../contributor/docs-gap-ledger.md).)
+**To ask whether files arrived,** run `smd watch verifier`.  Once a day the
+station checks with the servers, and this command shows for each kind of upload
+how many files arrived, did not arrive, or have not been checked yet.  What
+wsprdaemon.org then forwards to wsprnet and pskreporter does not show from the
+station; ask your fleet admin.
 
 **Likely causes, most common first**
 
-1. **Nothing** — the shape above.
+1. **Nothing** — the oldest entry is a day old or less.
 2. **The station sink switch holds uploads back** (`fill` or `hold (legacy)` on a testbed or a station with no antenna).
 3. **A real network outage.** Then *every* counter stops, not one queue.
 
@@ -522,11 +466,11 @@ smd sink status
 smd watch uploads
 ```
 
-*Good:* `✓ site sink: upload`, then counters moving each cycle. *Bad:*
+*Good:* `✓ site sink: upload`, then `sent` lines. *Bad:*
 `⚠ site sink: fill (store and send nothing); … — <reason>`,
 `⚠ site sink: hold (legacy) — … <reason>` or `⚠ site sink: off … <reason>`
-(deliberate unless the reason reads `new station: …`; ask before changing), or
-counters flat while cycles keep printing. `fill` and `hold (legacy)` store and
+(deliberate unless the reason reads `new station: …`; ask before changing), or a
+`waiting:` line whose oldest entry stays the same, or `RETRY` lines alone. `fill` and `hold (legacy)` store and
 send nothing, so the pending count grows. `off` stores nothing new for upload,
 so it does not explain a growing count; on a station with the sink switch files
 it keeps what it stored before the switch, and that ships when the switch rises.
@@ -537,14 +481,14 @@ each product should appear and how long it normally takes.
 
 **What to do**
 
-If the counters move and the databases have your rows, you are done — say so and
-stop looking at the queue. If the counters are flat, treat it as a network
-problem and check the station's internet.
+If `sent` lines arrive and the `waiting:` time moves forward, the station is
+catching up; leave it alone. If only `RETRY` lines arrive, check the station's
+internet.
 
 **When to stop and ask**
 
-Counters flat for an hour with uploads enabled and the station otherwise
-healthy.
+No `sent` line for an hour with uploads enabled and the internet working; an
+oldest entry older than a day; or `sink-dropped-unshipped` in `smd doctor`.
 
 ---
 
@@ -589,9 +533,8 @@ what each means.
 **What to do**
 
 - Key not registered → `smd psws enroll`, then paste the whole `ssh-ed25519 …`
-  line into the SSH-key field for your **site** on the portal. Expect a password
-  prompt: `enroll` and `verify` write root-owned files, so `smd` re-runs itself
-  under `sudo` ([registration.md §5b](registration.md#5b-register-the-key)).
+  line into the SSH-key field for your **site** on the portal. Logged in as
+  `hamsci` you are not asked for a password ([registration.md §5b](registration.md#5b-register-the-key)).
 - PSWS disabled and you now have IDs → run `sigmond-setup --reconfigure` from
   the `[host]` and type your reporter ID and the PSWS IDs at their questions
   ([registration.md §1](registration.md#1-what-the-wizard-already-did)).
@@ -620,9 +563,13 @@ otherwise fine.
    power-off, or physically unplugging the radio, resets it (source:
    `scripts/proxmox/sigmond-wizard.sh`, which says so on the console and leaves
    a marker so the login panel repeats it).
-2. **Wrong port or a hub in the path.** The RX888 must go straight into a blue
-   USB-3 port with nothing in between; USB 2 cannot carry its data rate and a hub
-   starves it ([shopping-list.md](../hardware/shopping-list.md#things-that-look-right-but-arent)).
+2. **Not on a USB 3 path.** The RX888 needs USB 3 all the way: a blue port on the
+   computer, or a USB 3 port on a hub that can cut power to one port. We advise
+   that kind of hub, or an inline power switch, because sigmond uses it to
+   restart a stuck radio with nobody there
+   ([which ones](../hardware/shopping-list.md#power-switching-for-the-rx888)).
+   If your station has one, leave the RX888 on it. A USB 2 port or an ordinary
+   hub loses samples.
 3. **The radio is fine and the antenna is not** — a blank waterfall with the
    radio present and `radiod` active is an RF problem, not a software one.
 
@@ -652,7 +599,7 @@ smd status
 
 - Nothing in `lsusb` → **power the whole machine off**, wait, power it back on.
   Not a reboot. If it is still missing, unplug the RX888's USB cable and plug it
-  back into a blue port with no hub.
+  back into the same port.
 - Once the radio is back in `lsusb`, bring it back yourself:
 
   ```bash
@@ -731,10 +678,12 @@ recover_whole_hub = true
 The step runs once per outage, then at most once an hour while the card stays
 missing. It never runs while the card is on the bus.
 
-**An inline power switch.** Most hubs that claim to switch port power cut
-only the data link, so a card that needs a real power cycle stays dark until
-someone replugs it. The [TAPR USB Power Switch](https://github.com/TAPR/usb_power_switch),
-designed by John Ackermann N8UR, fixes that. It sits in the RX888's
+**An inline power switch.** Many hubs that claim to switch port power cut only
+the data link, so a card that needs a real power cycle stays dark until someone
+replugs it. The hubs we advise do cut it
+([list](../hardware/shopping-list.md#power-switching-for-the-rx888)). So does the
+[TAPR USB Power Switch](https://github.com/TAPR/usb_power_switch), designed by
+John Ackermann N8UR, with any hub or none. It sits in the RX888's
 own USB3 cable, and its USB-C control port appears as a Silicon Labs CP2104
 (`10c4:ea60`, `/dev/ttyUSB*`). `sigmond-sdr-recover` tries recovery in this
 order: the switch, then a hub port `uhubctl` can switch, then a request for a
@@ -808,7 +757,7 @@ another closely join the same episode. An episode with `radiod-exit` and no
 `usb-remove` means the stream stalled while the card stayed on the bus.
 A `radiod-exit` can also come from a fault in `radiod` itself, for example a
 configuration error after a render, and not from the RX888. To tell them apart,
-read `journalctl -u radiod@<name>` on the decoder VM. A `radiod` that finds no
+read `sudo journalctl -u radiod@<name>` on the decoder VM. A `radiod` that finds no
 card in the first three minutes after boot writes nothing: at power-up the RX888
 takes about a second to come back with its firmware loaded, and `radiod` can
 start inside that second.
@@ -913,15 +862,15 @@ Still `no_fix` with zero satellites after an hour with a clear sky view; or
 
 ### Magnetometer flat line, or mag-recorder says failed
 
-These look similar and are two completely different things.
+A station with no RM3100 has neither fault. The magnetometer is optional
+([shopping-list.md](../hardware/shopping-list.md#optional--and-what-you-lose-without-it)),
+and without one `mag-recorder` never starts: it reads `inactive`, and that is
+normal. `failed` is a real fault.
 
 **Likely causes, most common first**
 
-1. **You do not have an RM3100.** The magnetometer is optional
-   ([shopping-list.md](../hardware/shopping-list.md#optional--and-what-you-lose-without-it)),
-   and on a station without one `mag-recorder` will sit `failed` because it was
-   never given a configuration. That is DASI002 today, and nothing about it is
-   broken.
+1. **The sensor came unplugged, or its adapter did.** `failed` means the recorder
+   started and could not go on.
 2. **The sensor stopped answering.** The recorder then re-emits the last reading
    it got, once a second, forever — so the dashboard shows a *perfectly flat,
    perfectly constant* line that looks like data. This happened on AC0G/B4 from
@@ -939,8 +888,9 @@ These look similar and are two completely different things.
 systemctl status mag-recorder --no-pager
 ```
 
-*Bad, but harmless* (live DASI002, 2026-08-23): `Active: failed (Result:
-exit-code) … Main PID: 48713 (code=exited, status=78)`.
+*Normal with no sensor:* `Active: inactive (dead)`, with a line that says a
+start condition was not met: `/dev/ttyMAG0` does not exist. *Bad:*
+`Active: failed`.
 
 For the reason, read the client's own file log — `[VM]`:
 
@@ -948,32 +898,13 @@ For the reason, read the client's own file log — `[VM]`:
 smd admin log mag-recorder --files
 ```
 
-**It follows the log until you press Ctrl-C; it changes nothing.** Like
-`tail -f`, it prints what is there and then waits for more, so a terminal that
-appears to hang is the command working. Press Ctrl-C when you have read enough.
+It follows the log until you press Ctrl-C, and changes nothing. Don't pipe it
+into `head`, `grep` or `less`: the pipe holds the text back and you see nothing.
 
-⚠ **Do not pipe it** into `head`, `grep` or `less`. A pipe makes the output
-block-buffered, so the terminal hangs *and* shows nothing at all — which looks
-exactly like a dead command rather than a following one. Run it bare and read
-the screen.
-
-DASI002 answers, over and over:
-
-```text
-ERROR:mag_recorder.daemon:config still at template placeholders
-  (station.psws_station_id=<YOUR_PSWS_STATION_ID>) — run `mag-recorder config init`
-  (or `smd config init mag-recorder`) before starting; exiting EX_CONFIG
-```
-
-That is "no magnetometer was ever set up here," not "the hardware died."
-
-⛔ **Do not run what that message tells you to run.** The line ends by naming
-`mag-recorder config init` / `smd config init mag-recorder`: those write a
-client's configuration file and belong to your fleet admin, not to you
-([do-not-touch.md](do-not-touch.md#the-table)). The message is addressed to
-whoever installs magnetometers, and it prints on every start whether or not this
-station has a sensor. On a station with no RM3100 the correct action is
-**nothing** — see *What to do* below.
+If the log says `config still at template placeholders`, the magnetometer was
+never set up on this station. Ask your fleet admin; the command that message
+names writes a configuration file, and that is their job
+([do-not-touch.md](do-not-touch.md#the-table)).
 
 For a station that *does* have a sensor, read the last two samples it wrote —
 `[VM]`:
@@ -1001,8 +932,9 @@ rollup is not a reliable liveness check today; the file above is.
 
 **What to do**
 
-- No RM3100 → nothing to do. Mention it to your admin so the unit can be
-  disabled rather than left failing.
+- No RM3100 → nothing to do.
+- `failed`, with a sensor → check the USB cable at both ends, then
+  `smd restart mag-recorder`.
 - Flat line → unplug and replug the sensor's USB adapter, then **restart the
   recorder** — `[VM]`:
 
@@ -1088,11 +1020,12 @@ that costs you data: the timing client pauses all writes and alerts at once, and
 if the disk is *still* ≥95 % ten minutes later it begins deleting your oldest
 recordings until the disk is back under 90 %.
 
-**The storage ledger now shares this job.** Sigmond's ledger
-(`sigmond-storage.timer`, every two minutes) asks each client to trim before a
-store fills. While it manages hf-timestd, the ledger decides retention, and only
-the 95 % emergency rule below stays with hf-timestd. The numbers below still
-describe that emergency rule.
+**The storage ledger now does most of this job.** Sigmond's ledger
+(`sigmond-storage.timer`, every ten minutes) asks each client to trim before a
+store fills, and reaches its last stage at 95 %. While it manages hf-timestd,
+hf-timestd's own stop moves up to 98 %. Without the ledger hf-timestd stops at
+95 %, as the numbers here describe. Either way it deletes its oldest recordings
+only if the disk is still that full ten minutes later.
 
 **How much warning do you get? Ten minutes — but only since 2026-08-22.** This
 is worth stating plainly because the two figures in circulation are both real:
@@ -1242,8 +1175,9 @@ nothing once the build has ended well and ka9q-web runs.
 
 1. `STATION IS STILL BUILDING`: wait. The web links in the panel answer when the
    build ends, not before. Do not power-cycle the machine.
-2. `bring-up ran WITHOUT the radio`: plug the SDR into a **blue** USB 3 port,
-   straight into the machine. Bring-up finishes by itself when the SDR appears,
+2. `bring-up ran WITHOUT the radio`: plug the SDR into a USB 3 port, on a
+   [power-switching hub](../hardware/shopping-list.md#power-switching-for-the-rx888)
+   or on the machine itself (the blue ones). Bring-up finishes by itself when the SDR appears,
    and the notice goes away.
 3. `BRING-UP FAILED -- it tries again`: it tries again when the decoder VM next
    boots. To run it sooner, log in to the VM (`sigmond-vm` on the host, or
@@ -1320,15 +1254,15 @@ says it holds no pairing with its Proxmox host
 
 **Likely causes, most common first**
 
-1. **That page's service is not running.** Each of the three pages is a separate
+1. **That page's service is not running.** Each page is a separate
    program (the live receiver page is served by nginx and a per-radiod socket,
    see the next entry) and any one of them can be down while the rest of the station is
    perfect. DASI002 shows exactly this: `✗ gmag-webui.service: inactive`, and
    nothing listening on port 8082 (live, 2026-08-23).
 2. **You are on a different part of your network** — another VLAN, a guest
    Wi-Fi that isolates clients, or through a VPN.
-3. **The address changed.** The VM takes a DHCP lease and a router reboot can
-   move it.
+3. **The address changed.** The *host* takes its address from your router, and a
+   router reboot can change it. The console panel shows the present one.
 4. **Not multicast.** See the note below before you go network-hunting.
 
 **What to check**
@@ -1340,7 +1274,7 @@ smd status
 ss -ltn
 ```
 
-*Good* (live b4): ports **8081** (live receiver), **8000** (timing dashboard)
+*Good* (live b4): ports **8081** (live receiver), **8000** (the station's own pages)
 and **8082** (magnetometer dashboard, only if you have an RM3100) all listening.
 DASI002 showed 8081 and 8000 only — because its magnetometer dashboard was not
 running, which `smd status` had already said.
@@ -1357,13 +1291,14 @@ problem is on your network between the two machines, not on the station.
 
 **What to do**
 
-- Service not running → restart that page's component. `gmag-webui` is cheap
-  (it drags `mag-recorder` with it); ⛔ `ka9q-web` and `hf-timestd` both pull the radio in with them
-  ([why](#restarting-one-client-is-often-not-one-client)), so for those two
-  prefer `smd restart all` and accept one clean bounce of the whole station.
+- Service not running → restart that page's component: `smd restart ka9q-web` for
+  port 8081, `smd restart station-web` for 8000, `smd restart gmag-webui` for
+  8082. None of them [touches the radio](#what-a-restart-touches).
 - Listening locally but not reachable → try from a computer plugged into the
-  same switch by cable. Check that you are using the **VM** address and not the
-  host's.
+  same switch by cable. Check that you are using the **host's** address, the one
+  on the console panel. Only a station installed before v3.71 serves its pages
+  at the VM's own address
+  ([remote-access.md §8](remote-access.md#8-a-station-installed-before-v371)).
 
 > **This is almost never a multicast problem, and you should not go looking for
 > one.** On a standard appliance station `radiod` publishes with `ttl = 0` and
@@ -1407,7 +1342,7 @@ smd status
 3. **The station still runs the old ka9q-web.** `smd align --apply` retries a pending
    migration to nginx and sockets, and tries again on every run until it succeeds.
 4. **The page loads but the waterfall stays empty.** A worker starts per browser;
-   read its log with `journalctl -t ka9q-web`.
+   read its log with `sudo journalctl -t ka9q-web`.
 
 ---
 
@@ -1420,10 +1355,6 @@ smd status
 2. **A client is genuinely `failed`** — it started, hit a problem, and gave up.
    `inactive` on a spare unit is fine; `failed` is not
    ([day-2.md](day-2.md#1-smd-status--is-everything-running)).
-3. **A client that was never configured on this station**, which will fail every
-   boot — see [Magnetometer flat line](#magnetometer-flat-line-or-mag-recorder-says-failed)
-   for the worked example.
-
 **What to check**
 
 `[VM]`:
@@ -1432,7 +1363,7 @@ smd status
 systemctl --failed --no-pager
 ```
 
-*Good:* `0 loaded units listed.` *Bad* (live DASI002, 2026-08-23): one row,
+*Good:* `0 loaded units listed.` *Bad:* a row such as
 `● mag-recorder.service loaded failed failed`.
 
 Then, for each one — `[VM]`:
@@ -1446,36 +1377,29 @@ smd admin log <client> --files
 nothing** — a terminal that seems to hang after the last line is the command
 waiting for more output, not a crash.
 
-⚠ **`journalctl -u <unit>` will not work for you, and its silence is
-misleading.** Neither operator account is in the `adm` or `systemd-journal`
-group — both groups are empty on b4 — so `journalctl` answers *"No journal files
-were opened due to insufficient permissions"* and prints nothing, which looks
-exactly like a service that logged nothing. `systemctl status` and
-`smd admin log <client> --files` are the two that do work. (Verified live on
-both fleet stations, 2026-08-23; row 16 of the
-[docs-gap ledger](../contributor/docs-gap-ledger.md).)
+To read the system's own log of a unit, use `sudo` — `[VM]`:
+
+```bash
+sudo journalctl -u <unit> -n 50 --no-pager
+```
+
+Without `sudo` it prints nothing useful, which looks just like a service that
+logged nothing.
 
 **What to do**
 
-**Check the component's row in
-[Restarting one client is often not one client](#restarting-one-client-is-often-not-one-client)
-first.** If it is one of the cheap ones, name it — `[VM]`:
+Restart that one component, by name — `[VM]`:
 
 ```bash
-smd restart mag-recorder
+smd restart <name>
 ```
 
-If it is one that pulls the radio in — `psk-recorder`, `wspr-recorder`,
-`meteor-scatter`, `hfdl-recorder`, `codar-sounder`, `hf-timestd`, `ka9q-web`, or `radiod` itself — then the radio
-is bouncing whatever you type, so bounce it once and bring everything back
-together instead — `[VM]`:
+It [touches nothing else](#what-a-restart-touches), unless the name is `radiod`.
+If the radio itself is the unit that failed, read
+[RX888 not found](#rx888-not-found-or-the-waterfall-is-blank) first.
 
-```bash
-smd restart all
-```
-
-Give the timing products about ten minutes afterwards before you judge them; see
-[Spots stopped](#spots-stopped-were-fine-before) for why the order matters.
+If you restarted `hf-timestd`, give its numbers about ten minutes before you
+judge them.
 
 **When to stop and ask**
 
@@ -1493,6 +1417,31 @@ That is not a fault to restart: the client's install or setup has not run
 yet. Run it (for station-web, its setup; for a magnetometer, plug the sensor
 in and `smd enable mag-recorder`), then `smd apply`. `smd config init` also
 enables nothing for a client that `topology.toml` has turned off.
+
+---
+
+### radiod keeps restarting for lack of memory, and HFDL records nothing
+
+This affects one kind of station: a bare-metal machine whose radiod was built
+with an old compiler, for example on Ubuntu 22.04, running v3.101 or v3.102.
+The USB image is not affected.
+
+hfdl-recorder asks radiod for a sample format that radiod cannot make. radiod's
+memory then grows until the kernel stops it, over and over.
+
+**What to check** — `[VM]`:
+
+```bash
+smd version
+smd check
+```
+
+The `services` line in `smd check` names the memory kills.
+
+**What to do**
+
+If `smd version` shows v3.101 or v3.102, tell your fleet admin. v3.103 cures
+it, and until then one setting on hfdl-recorder does.
 
 ---
 
@@ -1673,20 +1622,18 @@ after a clean walk.
 
 ## Replug, restart, reboot, reinstall — which one, when
 
-Work down this table, never up. Each row costs more than the one above it, and
-the jump from row two to row three is the big one — it is the difference between
-touching one program and bouncing the whole station.
+Work down this table, never up. Each row costs more than the one above it.
 
 | Action | Use it when | What it costs | How |
 |---|---|---|---|
-| **Replug a USB device** | The device is missing from `lsusb`, or a sensor has frozen at a constant value | Seconds of that one device's data | Unplug, wait, plug back in. The RX888 goes **straight into a blue USB-3 port, no hub**. Then restart the client that owns it (`smd restart mag-recorder`); for the RX888, `smd status` then `smd adopt <name>` — nothing starts on its own |
-| **Restart one *cheap* client** | `mag-recorder`, `gpsdo-monitor`, `igmp-querier` or `gmag-webui` is `failed` or stuck | A decode cycle or two of that one program — nothing else moves, **except `gmag-webui`, which drags `mag-recorder` with it** | `[VM]`: `smd restart <name>`. **Never `sudo smd`.** These four declare no radio dependency ([the table](#restarting-one-client-is-often-not-one-client)) |
-| **Restart anything else — which bounces the radio** | A spot recorder, `hf-timestd`, `ka9q-web` or the radio itself needs restarting | **The whole station**: every recorder loses its anchor, and the timing products need about ten minutes to re-settle | ⛔ Not narrow. `psk-recorder`, `wspr-recorder`, `meteor-scatter`, `hfdl-recorder`, `codar-sounder`, `hf-timestd` and `ka9q-web` all pull `ka9q-radio` in with them. Prefer `smd restart all` — one bounce, everything re-anchored together — over restarting one name and leaving the rest stale |
+| **Replug a USB device** | The device is missing from `lsusb`, or a sensor has frozen at a constant value | Seconds of that one device's data | Unplug, wait, plug back in. Put the RX888 back in the same port. Then restart the client that owns it (`smd restart mag-recorder`); for the RX888, `smd status` then `smd adopt <name>` — nothing starts on its own |
+| **Restart one component** | One recorder, page or helper is `failed` or stuck | A cycle or two of that one program ([what a restart touches](#what-a-restart-touches)) | `[VM]`: `smd restart <name>`. **Never `sudo smd`** |
+| **Restart the radio** | `radiod` is `failed`, or the waterfall is blank with the RX888 in `lsusb` | Every recorder loses its stream and restarts; timing needs about ten minutes | `[VM]`: `smd restart radiod`. Sigmond restarts the recorders after it |
 | **Reboot — or power off** | Nothing above worked, and your fleet admin agrees | About ten minutes of everything | ⛔ **These are not the same thing.** A reboot holds USB power, so a wedged RX888 stays wedged; only a full **power-off** resets it (source: `sigmond-wizard.sh`). If the radio is the problem, power off. Otherwise a reboot is enough |
 | **Reinstall** | Never on your own initiative | Everything, including your PSWS registration unless the keys were saved first | Only with your fleet admin. First run `smd psws save-keys` and put the file on the stick ([INSTALL.md §4](https://github.com/HamSCI/sigmond-proxmox/blob/main/INSTALL.md#4-reflashing-or-replacing-a-station-keep-its-keys)) |
 
 Two commands that are **not** on this table because they are decisions, not
-repairs: `smd update --apply` (only when your admin says a release is
+repairs: `smd align --apply` (only when your admin says a release is
 blessed — [day-2.md](day-2.md#updates--who-decides-and-what-you-run)) and
 `sigmond-setup --reconfigure` on the `[host]` (for wrong answers or a new grid
 square).
@@ -1695,12 +1642,13 @@ square).
 
 ## What to send when you ask for help
 
-Send these four outputs, plus your [designator](glossary.md) and grid square.
+Send these outputs, plus your [designator](glossary.md) and grid square.
 It is the same set the
 [operator front page](README.md#getting-help--what-to-send) asks for, and it
 answers most questions in one round trip — `[VM]`:
 
 ```bash
+smd check
 smd doctor
 smd status
 smd version
@@ -1750,10 +1698,9 @@ chasing a fault:
   holds the packages — which is why apt is off-limits; a hand-installed one
   silently breaks the next update
   ([day-2.md](day-2.md#three-things-never-to-do-by-hand)).
-- ⛔ **Don't run `smd doctor --fix` or `smd update --apply`** unless your fleet
-  admin has told you to. The plain forms this page uses — `smd doctor` and
-  `smd update` — are read-only; those two flags are exactly what turn them into
-  changes to a working station.
+- ⛔ **Don't run `smd align --apply`, `smd update --apply` or `smd doctor --fix`**
+  unless your fleet admin has told you to. Without those flags all three only
+  look; with them they change a working station.
 - ⛔ **Don't restart things repeatedly.** One restart is diagnosis; three is
   destroying the evidence somebody needs to find the actual cause.
 

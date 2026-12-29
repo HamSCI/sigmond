@@ -32,6 +32,10 @@ Someone turned uploads off, and the reason follows. Ask the fleet admin.
 **FAIL: `hold (<reason>).  Ask the fleet admin.`**
 Someone holds uploads back. Ask the fleet admin.
 
+One reason is yours to clear: `first install from the repos: held until checks
+pass`. A bare-metal install sets it. When the other lines read `ok`, run
+`smd sink upload`.
+
 **FAIL: `cannot read the upload backlog: <reason>`**
 The check cannot open the uploader's database. The reason names the cause. Tell
 the fleet admin.
@@ -46,6 +50,11 @@ Uploads switched on recently. Wait.
 **FAIL: `on, but nothing delivered in 30 min.  Tell the fleet admin.`**
 Uploads run in principle, yet the far end confirmed nothing for half an hour.
 Tell the fleet admin.
+
+**WAIT: `... waits on dormant radiod`**
+The radio receiver was not plugged in, so sigmond has not started the radio.
+Plug the RX888 in, run `smd status`, then `smd adopt <name>` for the name it
+lists as adoptable.
 
 ## What to do
 
