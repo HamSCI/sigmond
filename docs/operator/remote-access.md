@@ -2,7 +2,7 @@
 
 > **Audience:** operator
 > **Status:** current
-> **Verified against:** sigmond f3b0c6e on 2026-11-18 — the bare-metal note (radiod-only bring-up, advertised ssh login) checked against bringup.py and the wizard's `rac_vm_login`; messages, ports and the switch checked against commands/remote.py, the wizard, pm-align.py and sigmond-appliance firstboot-v3.sh. Earlier: sigmond a8b5f31 + the multi-radiod web channels on 2026-11-08 — the channel table against `rac_write_config` (tests/test_wizard_rac_register.py renders the 2nd/3rd page channels; KFS-SE-NW and KFS-OMNI-SW carry vm-web2 by hand on gw2 pending the rollout). Earlier: sigmond d504c56 in sigmond-appliance v3.71 (d243d81, image sha256 3000f44c…) — the image rig's nested install, and a hardware install on AC0G-B4 on 2026-10-13 and 14: off from the station and through the tunnel, a power cycle while off, on from the console, an identity restore, and an eighteen-minute uplink outage (`tasks/plan-remote-access.md`, "v3.71 hardware proof").
+> **Verified against:** sigmond 1fa3fb2 on 2026-12-29 — the passages the documentation review of that day found wrong, checked against the code; no station contacted. Earlier: sigmond f3b0c6e on 2026-11-18 — the bare-metal note (radiod-only bring-up, advertised ssh login) checked against bringup.py and the wizard's `rac_vm_login`; messages, ports and the switch checked against commands/remote.py, the wizard, pm-align.py and sigmond-appliance firstboot-v3.sh. Earlier: sigmond a8b5f31 + the multi-radiod web channels on 2026-11-08 — the channel table against `rac_write_config` (tests/test_wizard_rac_register.py renders the 2nd/3rd page channels; KFS-SE-NW and KFS-OMNI-SW carry vm-web2 by hand on gw2 pending the rollout). Earlier: sigmond d504c56 in sigmond-appliance v3.71 (d243d81, image sha256 3000f44c…) — the image rig's nested install, and a hardware install on AC0G-B4 on 2026-10-13 and 14: off from the station and through the tunnel, a power cycle while off, on from the console, an identity restore, and an eighteen-minute uplink outage (`tasks/plan-remote-access.md`, "v3.71 hardware proof").
 > **Canonical for:** remote access (RAC) — what it is, what it exposes, how the operator switches it, how the admin connects
 
 Every Sigmond station registers for remote access when it installs, and its
@@ -173,12 +173,12 @@ What a visitor meets at each channel differs:
   someone at an ssh login prompt. Logging in needs an ssh key already installed
   on your station, or the password you set. The Proxmox page asks for that
   password too.
-- **The three web pages ask for no login.** Anyone the gateway admits can open
+- **The four web pages ask for no login.** Anyone the gateway admits can open
   the live receiver, the station pages and the magnetometer dashboard.
 
 So "who can reach my station" has two answers. For the command lines and the
 Proxmox page: **the people who get through the gateway and hold a key or the
-password.** For the three web pages: **anyone who gets through the gateway.** In
+password.** For the four web pages: **anyone who gets through the gateway.** In
 practice today, the people the gateway admits are the person who gave you the
 image, plus the volunteers who operate the fleet gateway. There is no
 self-service portal and no public listing.
@@ -247,7 +247,7 @@ It prints one of three states:
 
 ```text
 Remote access: on
-  The gateway accepted 6 of 6 channels (RAC 507 on gw2.wsprdaemon.org, wsprdaemon (secure)).
+  The gateway accepted 7 of 7 channels (RAC 507 on gw2.wsprdaemon.org, wsprdaemon (secure)).
   Set to on at 2026-10-09T18:22:05Z (UTC) by the installer.
   Turn it off:  smd remote off   (in the decoder VM)
 ```
@@ -279,7 +279,7 @@ NOTE line to say so, and `smd remote off` again stops it.
 smd remote off
 ```
 
-The host stops the tunnel and the four relays that carry the VM's channels, and
+The host stops the tunnel and the five relays that carry the VM's channels, and
 disables them. It keeps the registration, the key and the ports, so a later `on`
 needs nothing from the gateway. Off stays off: across reboots, across updates,
 and across a rerun of the wizard. Nothing on the station turns it back on, and
@@ -375,8 +375,8 @@ time limit: it stays on until you turn it off.
   A silent station that never registered reads "remote access was off (never
   registered) at its last heartbeat".
   Your admin sees a decision, not a station to chase. The board hears from your
-  station only when it sends status heartbeats. Since v3.84 the wizard turns
-  them off, and a new way to report status is planned
+  station only when it sends status heartbeats, and since v3.84 the wizard turns
+  them off
   ([day-2.md](day-2.md#the-heartbeat--what-your-station-tells-the-fleet)).
 
 **How the VM asks.** The host has no keyboard of its own once the install

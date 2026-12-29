@@ -2,7 +2,7 @@
 
 > **Audience:** operator (and the fleet admin who builds the machine)
 > **Status:** current
-> **Verified against:** sigmond f3b0c6e on 2026-11-18 — profile, role file, refusals and `smd config init radiod` flags checked against etc/catalog.toml, station_role.py and `smd <verb> --help`. The VM steps follow what AI6VN-PM VM 101 needed by hand on 2026-11-01; nobody has yet run the documented path end to end from a fresh VM
+> **Verified against:** sigmond 1fa3fb2 on 2026-12-29 — the passages the documentation review of that day found wrong, checked against the code; no station contacted. Earlier: sigmond f3b0c6e on 2026-11-18 — profile, role file, refusals and `smd config init radiod` flags checked against etc/catalog.toml, station_role.py and `smd <verb> --help`. The VM steps follow what AI6VN-PM VM 101 needed by hand on 2026-11-01; nobody has yet run the documented path end to end from a fresh VM
 > **Canonical for:** building and attaching a radiod-only station: a receiver host that runs radiod and nothing else, decoded by another station on the same LAN
 
 A *radiod-only* station runs the radio and little else. It owns one or more
@@ -44,10 +44,12 @@ cross a router. Do not choose it when the network is Wi-Fi either. See
 
 On a plain Debian machine with the RX888 plugged in:
 
+`[radiod]`:
+
 ```bash
-[radiod] git clone https://github.com/HamSCI/sigmond
-[radiod] ./sigmond/install.sh
-[radiod] smd bringup radiod-only
+git clone https://github.com/HamSCI/sigmond
+./sigmond/install.sh
+smd bringup radiod-only
 ```
 
 `smd bringup radiod-only` refuses to start while any decoder (wspr-recorder,
@@ -61,8 +63,10 @@ the card appears.
 
 Check it:
 
+`[radiod]`:
+
 ```bash
-[radiod] smd check
+smd check
 ```
 
 You should see one line per radiod (`radiod <id>`), and no client upload
@@ -75,9 +79,11 @@ you want is below 32 MHz (all of HF is), run at **64.8 Msps** instead. It
 halves radiod's FFT load. On AI6VN-PM two radiods at 129.6 Msps saturated their
 FFT cores; at 64.8 Msps one ran at about 25 %.
 
+`[radiod]`:
+
 ```bash
-[radiod] smd config init radiod <id> --samprate 64800000 --ttl 1 --reconfig
-[radiod] smd restart all
+smd config init radiod <id> --samprate 64800000 --ttl 1 --reconfig
+smd restart all
 ```
 
 `<id>` is the radiod's name as `smd check` prints it. Keep `--ttl 1`. With 0
@@ -93,8 +99,10 @@ the channels never leave the machine.
 If `smd check` says `ttl 0: streams never leave this host` or `iface lo`,
 publish the confs without re-rendering them:
 
+`[radiod]`:
+
 ```bash
-[radiod] smd admin radiod publish
+smd admin radiod publish
 ```
 
 It sets `ttl = 1` and, where `iface` is `lo` or missing, the LAN interface,
@@ -112,10 +120,12 @@ Setting the role back leaves two things behind:
 
 So, on that machine:
 
+`[radiod]`:
+
 ```bash
-[radiod] echo full | sudo tee /etc/sigmond/station-role
-[radiod] smd config init radiod --ttl 0 --reconfig
-[radiod] smd install
+echo full | sudo tee /etc/sigmond/station-role
+smd config init radiod --ttl 0 --reconfig
+smd install
 ```
 
 `--reconfig` re-renders every card's conf (see the warning above); to keep
@@ -157,18 +167,22 @@ Build the radiod-only VM **from the Debian 13 cloud image**, as a new VM.
    (`linux-image-cloud-amd64`) has no USB host drivers, so the RX888 never
    appears in `lsusb`. Install the standard kernel and boot into it first:
 
+   `[VM]`:
+
    ```bash
-   [VM] apt install linux-image-amd64
-   [VM] reboot
-   [VM] uname -r
+   apt install linux-image-amd64
+   reboot
+   uname -r
    ```
 
    `uname -r` must now end in `-amd64`, **not** `-cloud-amd64`. Only then
    remove the cloud kernel. Removing the kernel you are running makes apt
    stop and ask whether to abort:
 
+   `[VM]`:
+
    ```bash
-   [VM] apt purge '~nlinux-image-.*cloud'
+   apt purge '~nlinux-image-.*cloud'
    ```
 
    (`~n` is an apt pattern, a regular expression on the package name; a shell
@@ -233,8 +247,10 @@ keeps. The layout takes it from, in order:
 ⚠ **Re-run the layout after recording radiod-only.** The layout was first
 computed with the default of `1`. On the host, after recording the role:
 
+`[host]`:
+
 ```bash
-[host] bash /root/sigmond-appliance/sigmond/scripts/proxmox/host-setup.sh --skip-rac
+bash /root/sigmond-appliance/sigmond/scripts/proxmox/host-setup.sh --skip-rac
 ```
 
 (On a host not installed from the appliance image, run the same
@@ -337,8 +353,10 @@ that line to the `vmbr1` stanza in `/etc/network/interfaces` and run
 
 On the decoder host, the radiod-only station shows up by itself:
 
+`[decoder]`:
+
 ```bash
-[decoder] smd admin sources list
+smd admin sources list
 ```
 
 Its radiod appears under *Discovered sources* with **WHERE** set to the
@@ -367,9 +385,11 @@ Then:
    ka9q-web also serves a page for the remote radiod, after its local ones.
 2. **Point each decoder instance at it:**
 
+   `[decoder]`:
+
    ```bash
-   [decoder] smd admin sources add <client>@<reporter> radiod:<name>
-   [decoder] smd admin sources apply
+   smd admin sources add <client>@<reporter> radiod:<name>
+   smd admin sources apply
    ```
 
    For example `smd admin sources add wspr-recorder@AI6VN-SE

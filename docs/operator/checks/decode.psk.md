@@ -48,13 +48,19 @@ The service crashes or does not exist. Tell the fleet admin.
 Bring-up has not started this service, or the radio receiver (SDR) was
 missing. Wait, or plug the SDR in. See the bring-up check page.
 
+**WAIT: `... waits on dormant radiod`**
+The radio receiver was not plugged in, so sigmond has not started the radio.
+Plug the RX888 in, run `smd status`, then `smd adopt <name>` for the name it
+lists as adoptable.
+
 ## What to do
 
 Follow the line.
 
 ## Where to look closer
 
-Run `smd watch psk` in the VM for live upload counts. The Activity screen in the
+Run `smd watch psk` in the VM for live decode counts. For uploads run
+`smd watch uploads`. The Activity screen in the
 TUI offers the same tail.
 
 ## Two further FAIL lines

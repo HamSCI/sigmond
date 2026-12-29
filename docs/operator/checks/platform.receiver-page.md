@@ -28,6 +28,11 @@ The page server refused or timed out. The reason names the cause, for example
 **FAIL: `http://127.0.0.1:8081 does not answer: status N`**
 The server answered, but with any answer other than 200 OK.
 
+**WAIT: `... waits on dormant radiod`**
+The radio receiver was not plugged in, so sigmond has not started the radio.
+Plug the RX888 in, run `smd status`, then `smd adopt <name>` for the name it
+lists as adoptable.
+
 ## What to do
 
 Tell the fleet admin.

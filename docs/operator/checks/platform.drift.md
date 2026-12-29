@@ -53,7 +53,7 @@ within a day.
 Run the fix the line gives. If the difference should stay, accept it with a
 reason: `smd align --accept <kind:subject> --reason "<why>"`. Add `--test`
 for a trial you mean to undo; it lasts 7 days unless `--until` says
-otherwise.
+otherwise, and at most 30. Without `--test` it lasts 30 days, at most 180.
 
 ## Where to look closer
 

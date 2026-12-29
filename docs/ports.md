@@ -23,9 +23,10 @@ LAN sees.
 | 5004 | udp | ka9q-radio RTP data streams (multicast) |
 | 5006 | udp | ka9q-radio status and control (multicast) |
 | 5353 | udp | mDNS (avahi): radiod's `*.local` names |
-| 8000 | tcp | station-web (hf-timestd timing dashboard); nginx where the FRC dashboard is installed, which adds `/frc/` and passes the rest to station-web on 127.0.0.1:8001 |
+| 8000 | tcp | station-web (the station's own pages); nginx where the FRC dashboard is installed, which adds `/frc/` and passes the rest to station-web on 127.0.0.1:8001 |
 | 8081 | tcp | ka9q-web (live receiver page; nginx answers, one port per radiod, 8081 first; at most 5 browsers per page) |
 | 8082 | tcp | gmag-webui (magnetometer page) |
+| 8089 | tcp | wspr-recorder carrier browser (reached through remote access; not forwarded to the station's network) |
 | 8765 | tcp | mag-usb live sample websocket (when a magnetometer is fitted) |
 
 High-numbered UDP ports in the listing are ephemeral client sockets.
@@ -43,7 +44,7 @@ High-numbered UDP ports in the listing are ephemeral client sockets.
 | 53 | tcp, udp | dnsmasq, the VM's resolver, on 10.99.0.1 only |
 | 7503 | tcp | frpc admin (remote access), localhost only |
 | 7790 | tcp | console painter, 10.99.0.1 only |
-| 12222–12225 | tcp | IPv6-to-VM relay sockets, localhost only |
+| 12222–12226 | tcp | IPv6-to-VM relay sockets, localhost only |
 | 68, 546 | udp | DHCP and DHCPv6 clients |
 | 323 | udp | chrony |
 
