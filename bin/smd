@@ -7347,6 +7347,8 @@ _PRELOAD_MODULES = {
               'sigmond.integrity_events', 'sigmond.integrity_machine',
               # heartbeat's tick reads the hourly cache late
               'sigmond.status_slow',
+              # _align_grant_operator_groups, after the move
+              'sigmond.operator_groups',
               # the native-rebuild failure markers (_align_native_decoders)
               'sigmond.safe_write',
               # the operator-catalog prune (_align_catalog_prune)
