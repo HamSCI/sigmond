@@ -42,7 +42,7 @@ need.
 
 ---
 
-## sigmond v3.103 — blessed FILL-DATE
+## sigmond v3.103 — blessed 2026-12-29
 
 ### What moves, and why
 
@@ -50,10 +50,10 @@ need.
   spots.**  It draws band openings from the station's own spots.  Open it at `/frc/` on the address you
   already use for the station's pages, port 8000.  A new install includes it.  On an existing
   station `smd align --apply` installs it, enables it and starts it.  To keep it off, run
-  `smd disable frc-contesting` or `smd remove frc-contesting`; align then leaves it off.
+  `smd disable frc-contesting` or `smd component remove frc-contesting`; align then leaves it off.
 - **nginx now answers on port 8000** where the dashboard runs, and passes the station's pages
-  through from station-web on 127.0.0.1:8001.  Addresses don't change, and the live viewers work
-  as before.  `smd remove frc-contesting` gives the port back to station-web.
+  through from station-web, now on port 8001.  Addresses don't change, and the live viewers work
+  as before.  `smd component remove frc-contesting` gives the port back to station-web.
 - **AC0G-ND and W2NAF** ran the dashboard from a hand-made install.  Align takes it over, keeps
   its spots and its settings, and keeps port 80 answering there.
 - **The magnetometer page has a menu entry.**  Where a station runs one, **Magnetometer** stands
@@ -116,8 +116,12 @@ need.
   changes with the hamsci-dsp change they need.
 - Two stations ran the release before the bless.  AC0G-SIGMA, on bare metal, aligned at 16:07Z on
   2026-12-28, and AC0G-B4, under Proxmox, at 16:09Z.  Align installed the contesting dashboard on both and
-  restarted radiod on neither.  FILL-CANARY-RESULT: failed units, memory kills, clock tier and uploads
-  after a full day.
+  restarted radiod on neither.  After 24 hours neither had a failed unit, a memory kill, a USB drop or a
+  restart of radiod.  B4 lost no samples.  SIGMA's network card kept dropping packets, about 22,000 an
+  hour, as it did before v3.103; we don't know why.  Both held T6, apart from one lapse of about 30
+  seconds on B4.  The dashboard answered on both.  WSPR, FT8 and FT4 spots from both reached
+  wsprdaemon.org to the end of the day.  About one in ten of SIGMA's WSPR cycles did not: a second WSPR
+  recorder, switched on there by mistake on 2026-12-25, shares its work folder.
 - radiod restarts: on B2 on 2026-12-28 at 11:53Z, B1's radiod restarted.  The same recorder process
   ran on.  T6 and WWVB had samples again within 20 s, and T6 locked again after 48 s.
 - hfdl-recorder: on KJ6MKI, whose radiod came from gcc 11, it asked for F16 on 2026-12-26 and got no

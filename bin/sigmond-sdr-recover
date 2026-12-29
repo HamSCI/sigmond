@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# Docs: docs/operator/troubleshooting.md#rx888-not-found-or-the-waterfall-is-blank, docs/hardware/shopping-list.md
 """sigmond-sdr-recover — reset the hub port of a vanished or wedged RX-888 and
 bring the station back.
 

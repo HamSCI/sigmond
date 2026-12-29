@@ -13,6 +13,7 @@ Both commands used to read the recorders' journals.  The recorders stopped
 uploading, and wspr-recorder's verifier threads retired on 2026-11-14, so the
 commands printed a heading and then nothing (AC0G-ND, 2026-12-27).
 """
+# Docs: docs/operator/troubleshooting.md#no-spots-on-wsprnet, docs/operator/registration.md
 from __future__ import annotations
 
 import sqlite3
