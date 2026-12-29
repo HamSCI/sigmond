@@ -84,8 +84,12 @@ what has run on real hardware.  A release that no station has yet installed says
   changes with the hamsci-dsp change they need.
 - Two stations ran the release before the bless.  AC0G-SIGMA, on bare metal, aligned at 16:07Z on
   2026-12-28, and AC0G-B4, under Proxmox, at 16:09Z.  Align installed the contesting dashboard on both and
-  restarted radiod on neither.  FILL-CANARY-RESULT: failed units, memory kills, clock tier and uploads
-  after a full day.
+  restarted radiod on neither.  After 24 hours neither had a failed unit, a memory kill, a USB drop or a
+  restart of radiod.  B4 lost no samples.  SIGMA's network card kept dropping packets, about 22,000 an
+  hour, as it did before v3.103; we don't know why.  Both held T6, apart from one lapse of about 30
+  seconds on B4.  The dashboard answered on both.  WSPR, FT8 and FT4 spots from both reached
+  wsprdaemon.org to the end of the day.  About one in ten of SIGMA's WSPR cycles did not: a second WSPR
+  recorder, switched on there by mistake on 2026-12-25, shares its work folder.
 - radiod restarts: on B2 on 2026-12-28 at 11:53Z, B1's radiod restarted.  The same recorder process
   ran on.  T6 and WWVB had samples again within 20 s, and T6 locked again after 48 s.
 - hfdl-recorder: on KJ6MKI, whose radiod came from gcc 11, it asked for F16 on 2026-12-26 and got no
