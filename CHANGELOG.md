@@ -10,7 +10,7 @@ what has run on real hardware.  A release that no station has yet installed says
 
 ---
 
-## sigmond v3.103 (draft)
+## sigmond v3.103 — blessed FILL-DATE
 
 ### What moves, and why
 
@@ -33,7 +33,7 @@ what has run on real hardware.  A release that no station has yet installed says
 - **hf-timestd reads WWVB's time from every second of the minute, not one.**  Over six hours on
   AC0G-B4 and SIGMA it named the right minute 271 and 285 times out of 286, where the old decoder
   managed 164 and 197.  Its times scatter by 72 to 79 microseconds.  WWVB still feeds nothing into the
-  station's clock; `feed_fusion` stays off (hf-timestd PR #59).
+  station's clock (hf-timestd PR #59).
 - **`smd watch chirp` works again.**  It looked for a folder that chirp-recorder doesn't write on most
   stations, and stopped with "no data directory".  It now shows the echoes themselves: every 30
   seconds, how many it heard on each sweep and how strong.  Add a number to list that many echoes
@@ -76,12 +76,30 @@ what has run on real hardware.  A release that no station has yet installed says
 
 ### How it was proven
 
-Draft: no image has been built and no station has run it yet.
-hf-timestd's radiod-restart fixes: on B2, 2026-12-28 11:53Z, B1's radiod restarted; the same
-recorder process ran on, T6 and WWVB had samples again within 20 s, and T6 locked again after 48 s.
-hfdl-recorder 7df0a63: on KJ6MKI (gcc 11 radiod), 2026-12-26 22:18-22:23Z, F16 settled, no
-samples, fallback at 90 s, F32 samples 9 s later, radiod freed 1.8 GB and grew no more;
-hfdl-recorder's tests, 682 passed (8 new).
+- The image builder passed the release (sigmond a1cb90ea, sigmond-proxmox a8a9334) on 2026-12-28.
+  Its nested test installed v3.103 from scratch, its update test carried a v3.102 station forward
+  and back, and a fresh Debian machine installed it from the bare-metal guide.
+- sigmond's full test suite passed on 4e4fea29 on 2026-12-28: 11,141 passed and none failed.  The
+  release adds four things to that commit: the image builder's fix, and the three radiod-restart
+  changes with the hamsci-dsp change they need.
+- Two stations ran the release before the bless.  AC0G-SIGMA, on bare metal, aligned at 16:07Z on
+  2026-12-28, and AC0G-B4, under Proxmox, at 16:09Z.  Align installed the contesting dashboard on both and
+  restarted radiod on neither.  FILL-CANARY-RESULT: failed units, memory kills, clock tier and uploads
+  after a full day.
+- radiod restarts: on B2 on 2026-12-28 at 11:53Z, B1's radiod restarted.  The same recorder process
+  ran on.  T6 and WWVB had samples again within 20 s, and T6 locked again after 48 s.
+- hfdl-recorder: on KJ6MKI, whose radiod came from gcc 11, it asked for F16 on 2026-12-26 and got no
+  samples.  It fell back after 90 s and had F32 samples 9 s later.  radiod freed 1.8 GB and grew no
+  more.  hfdl-recorder's own tests: 682 passed, 8 of them new.
+
+**Known faults:**
+
+- In a minute when hf-timestd hears no time signal, it writes the last heard minute's results again under
+  the new minute's time.  Weak channels collect many such rows: on AC0G-B4 and SIGMA, 92 to 97 % of
+  the detection-attempt rows for 20 and 25 MHz over two hours.  v3.103.1 fixes it.
+- After radiod restarts, psk-recorder can misread some channels until someone restarts it.
+- hf-timestd records the first radiod it finds on the network when its own does not answer.  Only a
+  site with more than one radiod can meet this.
 
 ---
 
