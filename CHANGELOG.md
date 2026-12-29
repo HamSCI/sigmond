@@ -41,6 +41,12 @@ what has run on real hardware.  A release that no station has yet installed says
   and the VM did not; `sigmond-password-reset --sync-vm` finishes the job.  pm-align carries both
   commands to older stations.
 
+- **The image no longer carries the login that built it.**  Each image left a `build` account in
+  the decoder VM, with one ssh key that every image shared and `sudo` without a password.  The
+  build now removes the account as its last step (sigmond-proxmox `close-build-account.sh`), and
+  the nested install test checks that it is gone.  A station installed earlier keeps the account
+  until someone removes it.
+
 Not yet run on a station: the B4 trial and Rob's review come first, and the image half needs
 the B3 install test.
 
