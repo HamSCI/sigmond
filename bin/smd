@@ -243,14 +243,18 @@ BANNER = r"""
 # ---------------------------------------------------------------------------
 
 def _run(cmd: list, *, cwd=None, capture=True, sudo=False, env=None,
-         interactive=False, timeout=None) -> subprocess.CompletedProcess:
+         interactive=False, timeout=None,
+         stdin=None) -> subprocess.CompletedProcess:
     if sudo and os.geteuid() != 0:
         cmd = ['sudo'] + cmd
     # When not capturing output we normally redirect stdin from /dev/null so a
     # non-interactive sub-script's `read -p` returns immediately rather than
     # hanging.  But a step that legitimately prompts the operator (e.g. a
     # `config init` wizard) must inherit the real terminal — interactive=True.
-    if capture or interactive:
+    # ``stdin`` overrides both.
+    if stdin is not None:
+        stdin_arg = stdin
+    elif capture or interactive:
         stdin_arg = None
     else:
         stdin_arg = subprocess.DEVNULL
@@ -405,7 +409,10 @@ def _git_checkout_branch_as_owner(repo_dir: Path, owner: str,
     network operation, so it gets no network timeout.
     """
     return subprocess.run(_runuser(owner or 'root',
-                                   ['git', '-C', str(repo_dir), 'checkout', branch]),
+                                   # A second remote with the same branch
+                                   # makes a bare checkout ambiguous (W2NAF).
+                                   ['git', '-c', 'checkout.defaultRemote=origin',
+                                    '-C', str(repo_dir), 'checkout', branch]),
                           capture_output=True, text=True)
 
 
@@ -1406,7 +1413,13 @@ def _apt(*args, **kwargs):
     """Run apt-get, told to WAIT for the dpkg lock rather than die on it.
 
     Every apt-get invocation in smd goes through here — see _APT_LOCK_WAIT.
+
+    ⛔ Never with the terminal on stdin.  Under sudo-rs (Ubuntu 26.04's sudo)
+    apt-get then stops itself after its last package, and the captured output
+    hides it: K9TRV's install hung 70 minutes on 2026-12-28.  Our output is
+    captured, so nobody could answer a question from apt anyway.
     """
+    kwargs.setdefault('stdin', subprocess.DEVNULL)
     apt = shutil.which('apt-get') or 'apt-get'
     cmd = [apt, '-o', f'DPkg::Lock::Timeout={_APT_LOCK_WAIT}', *args]
     r = _run(cmd, **kwargs)
@@ -1504,13 +1517,15 @@ _JT9_DECODE_BUILDER = 'jt9-decode'
 # origin names another repo is repointed here before its fetch
 # (_native_repoint_origin).
 #
-# 706fe92 (v3.101; Rob, 2026-12-24): 3bfa5e8 plus jt9 --fst4w sizing id2 to
-# the file's period instead of NTMAX (about 41 MB less per jt9, decodes
-# identical; live on AI6VN-1 since 2026-12-24), proposed as madpsy PR #9
-# from rrobinett:jt9-id2-npts.  Until madpsy merges it, 706fe92 is on no
-# madpsy branch and is fetched by sha from madpsy's URL, as 668cfd2 was.
+# 88e8f6a (v3.101): madpsy main after he merged Rob's jt9 --fst4w fix as
+# e9f01498 (#9, 2026-12-24): id2 sized to the file's period instead of NTMAX,
+# about 41 MB less per jt9, decodes identical.  It also carries madpsy's
+# 8f4b103d (a -p under 15 no longer reads past the samples; our periods start
+# at 120 s) and 88e8f6a5 (build.sh builds in Ubuntu 24.04 Docker; sigmond
+# runs cmake itself, so that does not reach us).  Rob's own 706fe92 never
+# landed on a madpsy branch: madpsy squashed it.
 _UBERSDR_REPO   = 'https://github.com/madpsy/ubersdr_wsprd.git'
-_UBERSDR_COMMIT = '706fe928faf762b4a6b1a8eb0490d5a352b631df'   # madpsy 3bfa5e8 + jt9 id2 fix (PR #9)
+_UBERSDR_COMMIT = '88e8f6a562f0e0264bb6a759491adb484184aec6'   # madpsy main, with the jt9 id2 fix (#9)
 _UBERSDR_SRC    = Path('/opt/git/sigmond/ubersdr_wsprd')
 
 # Both decoder implementations live here; /usr/local/bin/{wsprd,jt9} are
@@ -2692,6 +2707,110 @@ def _install_root_text(content: str, dest: Path, mode: str = '644') -> None:
         tmp = tf.name
     _run(['install', f'-m{mode}', tmp, str(dest)], sudo=True)
     os.unlink(tmp)
+
+
+FRC_COMPONENT = 'frc-contesting'
+
+
+def _web_front_effects():
+    """web_front's effects on this host (root)."""
+    from sigmond import web_front as wf
+
+    def write(path, text):
+        if _install_if_changed(path, text) is None:
+            raise wf.WebFrontError(f'could not write {path}')
+
+    def link(path, target):
+        _run(['mkdir', '-p', str(path.parent)], sudo=True)
+        _run(['ln', '-sfn', str(target), str(path)], sudo=True)
+
+    def page_ok(port):
+        import time
+        import urllib.request
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        for attempt in range(15):       # station-web takes seconds to start
+            if attempt:
+                time.sleep(1)
+            try:
+                with opener.open(f'http://127.0.0.1:{port}/', timeout=5) as r:
+                    if r.status == 200:
+                        return True
+            except (OSError, ValueError):
+                pass
+        return False
+
+    def run(argv):
+        try:
+            r = _run(argv, sudo=True)
+        except OSError as exc:
+            _err(f'web-front: {" ".join(argv)}: {exc}')
+            return 127
+        if r.returncode != 0:
+            _err(f'web-front: {" ".join(argv)}: {(r.stderr or "").strip()[-300:]}')
+        return r.returncode
+
+    return wf.Effects(
+        run=run, write=write, link=link, page_ok=page_ok,
+        remove=lambda p: _run(['rm', '-f', str(p)], sudo=True),
+        ensure_nginx=_ensure_nginx)
+
+
+def _web_front(want: str) -> int:
+    """`smd admin web-front on|off`, and the hooks that call it."""
+    from sigmond import web_front as wf
+    try:
+        got = (wf.turn_on if want == 'on' else wf.turn_off)(_web_front_effects())
+    except wf.WebFrontError as exc:
+        _err(f'web-front {want}: {exc}')
+        return 1
+    if got == 'on':
+        _ok(f'web-front: nginx serves port {wf.FRONT_PORT}; station-web '
+            f'answers behind it on {wf.BACK_BIND}:{wf.BACK_PORT}')
+    elif got == 'off':
+        _ok(f'web-front: station-web serves port {wf.FRONT_PORT} itself again')
+    else:
+        _ok(f'web-front: already {want}')
+    return 0
+
+
+def _web_front_after_install(name: str) -> bool:
+    """The dashboard's pages need nginx on station-web's port.  Runs once
+    both are on disk, whichever came second; a failure keeps the install.
+    False when it failed."""
+    from sigmond import web_front as wf
+    if name not in (FRC_COMPONENT, 'station-web'):
+        return True
+    if not (wf.FRC_SNIPPET.exists() and wf.STATION_WEB_CONFIG.exists()):
+        # nginx absent when the dashboard's installer ran: no snippet yet.
+        script = (_RELEASE_BASE / FRC_COMPONENT
+                  / 'sigmond/frc-dashboard/scripts/install-nginx.sh')
+        if not (script.exists() and wf.STATION_WEB_CONFIG.exists()):
+            return True
+        if not _ensure_nginx():
+            _warn('web-front: nginx did not install; /frc/ has no address yet')
+            return False
+        _run(['bash', str(script)], sudo=True)
+        if not wf.FRC_SNIPPET.exists():
+            _warn(f'web-front: {script} wrote no snippet; /frc/ has no address yet')
+            return False
+    if _web_front('on') != 0:
+        _warn('web-front: retry with: smd admin web-front on')
+        return False
+    return True
+
+
+def cmd_admin_web_front(args) -> int:
+    from sigmond import web_front as wf
+    action = getattr(args, 'web_front_action', None) or 'status'
+    if action == 'status':
+        fx = _web_front_effects()
+        on = wf.is_on(fx)
+        _info(f'web-front: {"on" if on else "off"} (port {wf.FRONT_PORT} is '
+              f'{"nginx, with station-web behind it" if on else "station-web itself"})')
+        return 0
+    if _need_root('admin'):
+        return 1
+    return _web_front(action)
 
 
 def _build_wsjtx_decoders() -> bool:
@@ -7226,7 +7345,7 @@ _PRELOAD_MODULES = {
               'sigmond.build_preflight',
               # a ka9q-web rebuild migrates it (_ka9q_web_migrate)
               'sigmond.ka9q_web_units',
-              'sigmond.provenance', 'sigmond.catalog', 'sigmond.component_state', 'sigmond.discover',
+              'sigmond.provenance', 'sigmond.web_front', 'sigmond.catalog', 'sigmond.component_state', 'sigmond.discover',
               'sigmond.commands.uploader', 'sigmond.inprocess_senders',
               'sigmond.coordination', 'sigmond.installer_args',
               # coordination's binding writers validate names with it
@@ -10697,6 +10816,40 @@ def _align_host_uploads(*, topology=None, catalog=None) -> bool:
     return False
 
 
+def _align_child_tail(r) -> str:
+    # A child that failed says why on stderr, after any progress lines
+    # on stdout; a child that succeeded keeps stdout first.
+    streams = (r.stdout, r.stderr)
+    if r.returncode != 0:
+        streams = (r.stderr, r.stdout)
+    for stream in streams:
+        lines = [ln for ln in (stream or '').strip().splitlines() if ln.strip()]
+        if lines:
+            return lines[-1]
+    return ''
+
+
+def _align_cpu_affinity_step(*, run=subprocess.run):
+    """`admin diag cpu-affinity --apply --services` as a child smd, as one
+    Step that never blocks.  It writes the service CPU drop-ins, applies
+    them to running units without a restart, and keeps a kernel isolation
+    drop-in sigmond already wrote on the same plan (f9062b0c).  Both write
+    only what differs, so a station already on its plan sees no change.
+
+    Bring-up runs it, and so does the --apply that finds nothing to do.  An
+    align that moved sigmond alone took that path, and so skipped the step
+    (v3.100.2 canary, AC0G-SIGMA 2026-12-24: the isolation fix landed and
+    did not run until someone ran the command by hand)."""
+    from sigmond import align_apply
+    r = _align_run([sys.executable, str(_SCRIPT), 'admin', 'diag', 'cpu-affinity',
+                    '--apply', '--services'], run=run, timeout=180,
+                   action='admin diag cpu-affinity --apply --services',
+                   stdin=subprocess.DEVNULL)
+    detail = _align_child_tail(r) if r.returncode == 0 else \
+        f'not applied (exit {r.returncode}): {_align_child_tail(r)}'
+    return align_apply.Step('cpu affinity', 'ran', detail)
+
+
 def _align_bringup(*, run=subprocess.run, say=print, site_timing_refreshed: bool = False,
                    base='/opt/git/sigmond', start_timers: bool = True,
                    timers_out=None, host_uploads=None, held_moves=None) -> list:
@@ -10744,17 +10897,7 @@ def _align_bringup(*, run=subprocess.run, say=print, site_timing_refreshed: bool
     from sigmond import align_apply
     from sigmond import uploader_manifest as um
 
-    def _tail(r) -> str:
-        # A child that failed says why on stderr, after any progress lines
-        # on stdout; a child that succeeded keeps stdout first.
-        streams = (r.stdout, r.stderr)
-        if r.returncode != 0:
-            streams = (r.stderr, r.stdout)
-        for stream in streams:
-            lines = [ln for ln in (stream or '').strip().splitlines() if ln.strip()]
-            if lines:
-                return lines[-1]
-        return ''
+    _tail = _align_child_tail
 
     steps = []
 
@@ -10811,13 +10954,7 @@ def _align_bringup(*, run=subprocess.run, say=print, site_timing_refreshed: bool
     # runs `smd apply` (AC0G-B4, 2026-12-13: timestd-authority-manager and
     # hamsci-physics-vtec on 0-13).  Never blocks: an unpinned unit is a
     # warning in the detail, not a failed bring-up.
-    r = _align_run([sys.executable, str(_SCRIPT), 'admin', 'diag', 'cpu-affinity',
-                    '--apply', '--services'], run=run, timeout=180,
-                   action='admin diag cpu-affinity --apply --services',
-                   stdin=subprocess.DEVNULL)
-    detail = _tail(r) if r.returncode == 0 else \
-        f'not applied (exit {r.returncode}): {_tail(r)}'
-    steps.append(align_apply.Step('cpu affinity', 'ran', detail))
+    steps.append(_align_cpu_affinity_step(run=run))
 
     if host_uploads is None:
         host_uploads = _align_host_uploads()
@@ -11310,6 +11447,11 @@ def _align_apply(args) -> int:
             native_rebuilt={b for b in native_ran
                             if b in align_apply.NATIVE_COMPONENTS})
         failures = [f'{s.component} rebuild failed' for s in web_failed]
+        # After make_live: station-web already runs the release's code.
+        if live_rc == 0 and not old_code and _align_standard_clients(
+                no_restart=no_restart, base=base):
+            failures.append('a newly standard client did not start, or its page '
+                            'has no address')
         if web_migration_failed:
             failures.append('ka9q-web migration to 2.91 failed')
         if native_failed:
@@ -11677,6 +11819,10 @@ def _align_make_live(args, rel, move_steps, *, base, catalog, now,
             _align_print_steps(_align_device_steps(start=_start, base=base))
             _align_print_steps(_align_declared_units_steps(
                 base, timers_out=timers_out, held_moves=held_moves))
+            # The CPU step too, as bring-up runs it: a release that moved
+            # sigmond alone lands here, and its CPU or isolation fixes would
+            # otherwise wait for the next release that moves something else.
+            _align_print_steps([_align_cpu_affinity_step()])
             # Still route: this retries a routing run that failed on an
             # earlier align or update (uniform routing, ruling R7).
             routing_step = _align_routing()
@@ -11883,6 +12029,91 @@ def _align_make_live(args, rel, move_steps, *, base, catalog, now,
     return 1 if (bad or loud or not checks_ok) else 0
 
 
+def _align_standard_due() -> dict:
+    """`catalog.standard_due` for this station; {} when either file cannot be
+    read, or for a component the site manages by hand."""
+    from sigmond.catalog import load_catalog, standard_due
+    from sigmond.topology import load_topology
+    if not TOPOLOGY_PATH.exists():
+        return {}
+    try:
+        due = standard_due(load_topology(TOPOLOGY_PATH).components, load_catalog())
+    except (OSError, ValueError):
+        return {}
+    local = _locally_managed() if due else ()
+    return {n: w for n, w in due.items() if n not in local}
+
+
+def _align_standard_clients(*, no_restart: bool, base='/opt/git/sigmond',
+                            run=None) -> bool:
+    """Enable and start each client that became standard here
+    (`catalog.standard_due`) and now has its checkout, then put the FRC
+    dashboard behind nginx.  True when something failed; the station keeps
+    the pages it had.
+
+    A restart, never a mere start: a station that ran the hand-made install
+    still holds the old code (AC0G-ND, W2NAF).  Under --no-restart nothing
+    changes, and the next align does it."""
+    due = [n for n in _align_standard_due() if (Path(base) / n / '.git').exists()]
+    # A checkout without deploy.toml names no units (frc_contesting's main,
+    # K9TRV 2026-12-28): nothing to enable until align moves it to a commit
+    # that has one.
+    bare = [n for n in due if not (Path(base) / n / 'deploy.toml').exists()]
+    due = [n for n in due if n not in bare]
+    for name in bare:
+        print(f'  {name}: not enabled: its checkout has no deploy.toml, so it '
+              f'has no units yet')
+    if no_restart:
+        if due:
+            print(f'  {", ".join(due)}: installed, not enabled (--no-restart)')
+        return False
+    run = run or subprocess.run
+    failed = False
+    for name in due:
+        try:
+            _topology_enable(name)
+        except Exception as exc:
+            print(f'  {name}: could not enable in topology: {exc}')
+            failed = True
+            continue
+        units = _align_service_units(_align_services().get(name) or [])
+        if not units:           # `systemctl enable` alone: "Too few arguments."
+            print(f'  {name}: names no services, so nothing was started')
+            failed = True
+            continue
+        for verb in ('enable', 'restart'):
+            r = _align_run(['systemctl', verb, *units], run=run, timeout=120,
+                           action=f'systemctl {verb} {name}')
+            if r.returncode != 0:
+                print(f'  {name}: systemctl {verb} failed: {(r.stderr or "").strip()}')
+                failed = True
+                break
+        else:
+            print(f'  {name}: enabled and started')
+    if FRC_COMPONENT in _enabled_components(_load_topology(TOPOLOGY_PATH)):
+        failed = not _web_front_after_install(FRC_COMPONENT) or failed
+    return failed
+
+
+def _keep_standard_off(name: str) -> bool:
+    """After `smd remove`: a standard client that topology no longer names
+    would come back with the next align, so say off instead."""
+    from sigmond.catalog import load_catalog
+    from sigmond.topology import set_component_enabled
+    entry = load_catalog().get(name)
+    if entry is None or not entry.standard_with:
+        return False
+    set_component_enabled(name, False, TOPOLOGY_PATH)
+    return True
+
+
+def _topology_enable(name: str) -> None:
+    from sigmond.catalog import load_catalog
+    from sigmond.topology import set_component_enabled
+    set_component_enabled(name, True, TOPOLOGY_PATH,
+                          description=load_catalog()[name].description)
+
+
 def _align_missing_notes(plan, args) -> tuple:
     """(plan, skip): each `missing` item's note says whether --apply installs
     it or skips it (align.missing_decision), and ``skip`` names the skipped
@@ -11895,6 +12126,7 @@ def _align_missing_notes(plan, args) -> tuple:
         enabled = set()
     flag = bool(getattr(args, 'install_missing', False))
     participate = _station_participates()
+    standard = _align_standard_due()
     try:
         from sigmond.catalog import load_deprecated, replacements_due
         replacing = replacements_due(enabled, load_deprecated())
@@ -11906,10 +12138,15 @@ def _align_missing_notes(plan, args) -> tuple:
             install, why = align.missing_decision(it.component, enabled=enabled,
                                                   install_missing=flag,
                                                   participate=participate,
-                                                  replacing=replacing)
+                                                  replacing=replacing,
+                                                  standard=standard)
             if not install:
                 skip.add(it.component)
             it = dataclasses.replace(it, note=why)
+        elif it.component in standard and it.status in ('current', 'move', 'forward'):
+            # Installed by hand before sigmond knew it (AC0G-ND, W2NAF).
+            it = dataclasses.replace(it, note='; '.join(
+                n for n in (it.note, 'would enable in topology') if n))
         out.append(it)
     return out, skip
 
@@ -12165,6 +12402,45 @@ def _align_identity_lines() -> list:
     return out
 
 
+def _align_yield_to_radiod(*, service_cpu_set=None, setaffinity=None,
+                           setpriority=None, run=subprocess.run,
+                           euid=None, pid=None) -> None:
+    """Lower `smd align --apply`'s own priority before any step, so every
+    build it starts (install.sh, venvs, ka9q-radio make, the native decoders)
+    inherits it: nice 19, best-effort I/O at its lowest level, and only the
+    services' CPUs, never radiod's.  The old radiod keeps recording while
+    align builds; on KPH2 (2026-12-24 14:17:50Z) the builds cost it 15 FFT
+    blocks (Rob, bus 20261225T005135Z).  Best-effort rather than idle I/O:
+    the recorders write all the time, and idle I/O could stall a build for
+    as long as they do.  Never fails the align; acts only as root, as align
+    --apply runs on a station."""
+    euid = os.geteuid() if euid is None else euid
+    if euid != 0:
+        return
+    pid = os.getpid() if pid is None else pid
+    from sigmond.cpu import _cpus_to_range_str
+    try:
+        (setpriority or os.setpriority)(os.PRIO_PROCESS, 0, 19)
+    except OSError as exc:
+        print(f'  builds: could not lower CPU priority ({exc})')
+    status, detail = (service_cpu_set or _service_cpu_set)()
+    if status == 'ok':
+        cpus = set(detail.other_cpus)
+        try:
+            (setaffinity or os.sched_setaffinity)(0, cpus)
+            print(f'  builds: on the services\' CPUs {_cpus_to_range_str(sorted(cpus))}, '
+                  f'nice 19, low I/O priority (radiod\'s cores stay free)')
+        except OSError as exc:
+            print(f'  builds: could not keep them off radiod\'s cores ({exc}); nice 19 only')
+    else:
+        print(f'  builds: nice 19, low I/O priority; CPUs not pinned ({detail})')
+    try:
+        run(['ionice', '-c2', '-n7', '-p', str(pid)],
+            capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+
+
 def cmd_align(args) -> int:
     """`smd align` — how far this station sits from the latest blessed release.
 
@@ -12213,6 +12489,7 @@ def cmd_align(args) -> int:
     if getattr(args, 'verify', False):
         return _align_verify(args)
     if getattr(args, 'apply', False):
+        _align_yield_to_radiod()
         _align_station_sink()
         rc = _align_apply(args)
         _align_station_uploader()
@@ -13873,18 +14150,25 @@ def cmd_remove(args) -> int:
                 if not resp.startswith('y'):
                     _info(f'{name}: skipped')
                     continue
+            if name == FRC_COMPONENT:
+                _web_front('off')
             rc = execute_purge(plan)
             if rc == 0:
                 _ok(f'{name}: purged')
+                _keep_standard_off(name)
             else:
                 _err(f'{name}: purge encountered errors')
                 exit_code = rc
             continue
 
         # Default (non-purge) path: original topology+stop behaviour.
+        if name == FRC_COMPONENT and _web_front('off') != 0:
+            exit_code = 1
         _stop_component_units(name)
         removed = remove_component(name, TOPOLOGY_PATH)
-        if removed:
+        if _keep_standard_off(name):
+            _ok(f'{name}: units stopped; off in topology, so align leaves it off')
+        elif removed:
             _ok(f'{name}: removed from topology + units stopped')
         else:
             _info(f'{name}: not in topology (units stopped if any were running)')
@@ -16137,6 +16421,7 @@ def _install_single_client_run(args) -> int:
         _ok(f'{entry.name} installed successfully')
         _post_install_fixups(entry.name)
         _enable_after_install(entry, args)
+        _web_front_after_install(entry.name)
         _info(f'next: smd config init {entry.name}')
         _info(f'      smd start {entry.name}')
         return 0
@@ -17476,6 +17761,11 @@ _SYSTEMD_DIR = Path('/etc/systemd/system')
 # (_ka9q_web_legacy_units) and KJ6MKI's nginx site link below.
 _KA9Q_WEB_LEGACY_UNITS = ('ka9q-web.service', 'ka9q-web-ws.socket')
 _KJ6MKI_SITE_LINK = Path('/etc/nginx/sites-enabled/ka9q-web-ws')
+# The site ka9q-web's own `make install` links and enables (2.95+).  It answers
+# on 8081 too and proxies /ws to 127.0.0.1:8082, a socket sigmond never
+# enables.  nginx reads it first, so the page loads and every /ws answers 502
+# (K9TRV, 2026-12-28).  Each build links it again.
+_KA9Q_WEB_MAKE_SITE_LINK = Path('/etc/nginx/sites-enabled/nginx-ka9q-web.conf')
 _KA9Q_WEB_MARK = 'generated by smd install ka9q-web'
 
 
@@ -17807,7 +18097,8 @@ def _write_ka9q_web_units(*, http_get=None, carry=None) -> bool:
     _ka9q_web_targets).  Moves a host off the resident ka9q-web units.
 
     Order: write every file (only what differs) and link the site; take
-    KJ6MKI's hand-installed site link out; retire ids no longer in the
+    KJ6MKI's hand-installed site link out, and the one ka9q-web's own
+    `make install` adds; retire ids no longer in the
     targets.  Nothing changed, every socket active and no legacy unit
     running: done, nothing reloaded.  Else `nginx -t` (failing, every file
     goes back as it was and the old units are never touched), daemon-reload,
@@ -17856,10 +18147,12 @@ def _write_ka9q_web_units(*, http_get=None, carry=None) -> bool:
         _err(f'ka9q-web: could not link {site_link}')
         ch.undo()
         return False
-    # KJ6MKI's hand-installed site serves 8081 too: out before `nginx -t`,
-    # so the test checks the config the reload will load.
-    if os.path.lexists(_KJ6MKI_SITE_LINK):
-        ch.remove(_KJ6MKI_SITE_LINK)
+    # KJ6MKI's hand-installed site serves 8081 too, and so does the one
+    # `make install` links: out before `nginx -t`, so the test checks the
+    # config the reload will load.
+    for other in (_KJ6MKI_SITE_LINK, _KA9Q_WEB_MAKE_SITE_LINK):
+        if os.path.lexists(other):
+            ch.remove(other)
     keep = {rid for rid, _port in pages}
     for rid in sorted(_ka9q_web_installed_ids(env_dir) - keep):
         _ka9q_web_retire(rid, env_dir, ch)
@@ -23337,14 +23630,25 @@ def _git_current_branch(repo_dir: Path) -> str:
 
 
 def _git_default_ref(repo_dir: Path) -> str:
-    """Remote default-branch ref ('origin/main' etc.), '' if undeterminable.
+    """The ref to follow: the catalog's `branch` for this checkout, else the
+    remote's default branch ('origin/main' etc.); '' if undeterminable.
+
+    A named branch the checkout has not fetched gives '', never the default:
+    frc_contesting's `main` lacks everything sigmond installs from it.
 
     BEHIND should be measured against the canonical line of development, not
     the checked-out branch's own tracking ref — otherwise a repo parked on a
     stale feature branch (level with its own remote) falsely reads 'BEHIND 0'
     while being many commits behind main.
     """
+    from sigmond.catalog import tracked_branch
     sd = f'safe.directory={repo_dir}'
+    named = tracked_branch(Path(repo_dir).name)
+    if named:
+        have = subprocess.run(['git', '-c', sd, '-C', str(repo_dir), 'rev-parse',
+                               '--verify', '-q', f'refs/remotes/origin/{named}'],
+                              capture_output=True, text=True).returncode == 0
+        return f'origin/{named}' if have else ''
     ref = subprocess.run(['git', '-c', sd, '-C', str(repo_dir), 'symbolic-ref',
                           '-q', 'refs/remotes/origin/HEAD'],
                          capture_output=True, text=True).stdout.strip()
@@ -29166,7 +29470,23 @@ def cmd_verifier_watch(args) -> int:
     Startup and error lines from the verifier threads are also
     surfaced via a catch-all so a broken pass doesn't silently
     disappear.
+
+    Those threads retired on 2026-11-14.  Where hs-uploader runs, the view
+    shows its daily check that each file arrived (sigmond.uploads_watch);
+    the journal view stays for a station that has no hs-uploader.
     """
+    from sigmond import uploads_watch
+    if uploads_watch.DB.exists():
+        _heading('Did the uploads arrive?')
+        _info('   source: hs-uploader asks each server once a day which files '
+              'it holds')
+        _info('   counts cover the files hs-uploader still remembers; a new '
+              'line appears after each check')
+        if getattr(args, 'instance', None):
+            _warn('--receiver has no effect: the check covers the whole station')
+        _info('   Ctrl-C to exit.')
+        print(flush=True)
+        return uploads_watch.run_verifier(uploads_watch.DB)
     try:
         instance, unit = _watch_instance(getattr(args, 'instance', None),
                                          'wspr-recorder')
@@ -29378,7 +29698,20 @@ def cmd_uploads_watch(args) -> int:
     shipped event, tagged with the target, plus running totals straight
     from the log payload so the operator can answer "is my call
     actually being reported?" without checking three web UIs.
+
+    Both describe the recorders that uploaded for themselves.  Where
+    hs-uploader runs, it alone uploads, and the view follows its record of
+    each send (sigmond.uploads_watch).
     """
+    from sigmond import uploads_watch
+    if uploads_watch.DB.exists():
+        minutes = max(0, int(getattr(args, 'backlog', 10) or 0))
+        _heading('Uploads')
+        _info('   source: hs-uploader, one line for each send, times in UTC')
+        _info(f'   first the last {minutes} minutes, then each send as it happens')
+        _info('   Ctrl-C to exit.')
+        print(flush=True)
+        return uploads_watch.run_uploads(uploads_watch.DB, minutes)
     # Both wspr-recorder and psk-recorder run their hs-uploader
     # in-process; ``wd-upload-hs@*`` is wsprdaemon-client legacy.
     # If none of the three has an active service, fail fast.
@@ -31030,8 +31363,11 @@ def cmd_codar_watch(args) -> int:
     The same view serves chirp-recorder, which replaces codar-sounder and
     keeps codar-sounder's record schema.  chirp-recorder writes
     ``/var/lib/chirp-recorder/<KEY>/physics/<transmitter>/YYYY/MM/DD.jsonl``
-    (KEY = the reporter id).  ``smd watch chirp`` always reads that tree;
-    ``smd watch codar`` reads it too once codar-sounder's data root is gone.
+    (KEY = the reporter id) only for a transmitter with a measured sweep
+    offset.  Its echoes land in ``<KEY>/rows/``, so ``smd watch chirp`` shows
+    those (sigmond.chirp_watch) and uses the physics tree only where no
+    ``rows/`` exists.  ``smd watch codar`` follows it once codar-sounder's
+    data root is gone.
     """
     client = ('chirp-recorder' if _codar_view_is_chirp(args)
               else 'codar-sounder')
@@ -31110,6 +31446,21 @@ def cmd_codar_watch(args) -> int:
                 data_dir = Path(_out) / 'physics'
         except (OSError, tomllib.TOMLDecodeError):
             pass
+        # Every current chirp-recorder writes rows/; physics/ needs a measured
+        # sweep offset and most stations have none (sigmond.chirp_watch).
+        rows_dir = data_dir.parent / 'rows'
+        if rows_dir.is_dir():
+            from sigmond import chirp_watch
+            n = int(getattr(args, 'recent', 0) or 0)
+            cap = None if getattr(args, 'verbose', False) else max(0, n)
+            _heading(f'Chirp echoes ({_display_rid(instance)})')
+            _info(f'   source: chirp-recorder -> {rows_dir}')
+            _info(f'   one line every {int(chirp_watch.WINDOW_S)} s; each sweep '
+                  'is its frequency in MHz and its rate in kHz/s')
+            _info('   (add N to see the first N echoes of each sweep, -v for all)')
+            _info('   Ctrl-C to exit.')
+            print(flush=True)
+            return chirp_watch.run(rows_dir, cap)
     else:
         radiod_status = _radiod_status_from_per_instance_config(
             'codar-sounder', instance)
@@ -33958,20 +34309,23 @@ def cmd_instance_split(args, *, run=None, manifest=None, etc_root=None) -> int:
         coord, station = None, ''
     run = run or _sp_split.default_run
     etc = Path(etc_root) if etc_root else Path('/etc')
-    stand_in = []
+    stand_in, own = [], False
     if getattr(args, 'as_station', False):
         shared = _sp_split.shared_config(client, etc)
-        stand_in = _sp_split.station_receivers(
-            receivers, station,
-            _sp_split.config_radiods(shared) if shared.exists() else [])
+        radiods = _sp_split.config_radiods(shared) if shared.exists() else []
+        stand_in = _sp_split.station_receivers(receivers, station, radiods)
+        own = _sp_split.station_is_its_one_receiver(receivers, station, radiods)
     # A stand-in is the station's own id on its one radiod, so the "one
-    # receiver carrying the station's id" refusal must not stop it.  It adds
-    # no force otherwise: the one radiod is covered, so nothing is dropped.
+    # receiver carrying the station's id" refusal must not stop it.  The same
+    # holds for one declared receiver that carries the station's id on the
+    # shared config's only radiod (KPH2, 2026-12-24): for the cutover the
+    # split is the rename it needs.  Neither adds force otherwise: the one
+    # radiod is covered, so nothing is dropped.
     plan = _sp_split.build_plan(
         client, receivers or stand_in, station_id=station,
         etc_root=etc,
         known_instances=_sp_split.known_instances(client, run),
-        force=bool(getattr(args, 'force', False)) or bool(stand_in))
+        force=bool(getattr(args, 'force', False)) or bool(stand_in) or own)
     init_base = [f'/usr/local/bin/{client}', 'config', 'init']
     try:
         from sigmond.commands.client_config import (_find_deploy_toml,
@@ -34861,10 +35215,8 @@ def _reexec_into_tui_venv() -> int:
 def _add_uploads_watch_args(p) -> None:
     """Argument spec shared by `smd uploads-watch` and `smd watch uploads`."""
     p.add_argument('--backlog', metavar='MIN', type=int, default=10,
-                   help='start by replaying this many minutes of journal '
-                        'history for WSPR uploads (default 10).  PSK '
-                        'uploads are live-only because the psk-recorder '
-                        'file log lacks embedded timestamps.')
+                   help='start with this many minutes of past sends '
+                        '(default 10)')
 
 
 def _add_verifier_watch_args(p) -> None:
@@ -34872,12 +35224,11 @@ def _add_verifier_watch_args(p) -> None:
     p.add_argument('--instance', dest='instance', default=None,
                    help=argparse.SUPPRESS)   # old name, kept for scripts and the TUI
     p.add_argument('--receiver', dest='instance', metavar='RECEIVER', default=None,
-                   help='specific wspr-recorder@<id> instance '
-                        '(default: all wspr-recorder@* journal events)')
+                   help='only for a station without hs-uploader: one '
+                        'wspr-recorder@<id> instance')
     p.add_argument('--backlog', metavar='MIN', type=int, default=60,
-                   help='start by replaying this many minutes of journal '
-                        'history (default 60; verifier passes fire every '
-                        '~5 min so 60 catches the recent ~12 passes)')
+                   help='only for a station without hs-uploader: minutes of '
+                        'journal history to start with (default 60)')
 
 
 def _add_wspr_watch_args(p) -> None:
@@ -34998,6 +35349,20 @@ def _add_codar_watch_args(p) -> None:
                    help='specific radiod instance, e.g. ac0g-bee1-rx888 '
                         '(default: first active codar-sounder@*, or '
                         'most-recently-modified data dir if no service)')
+
+
+def _add_chirp_watch_args(p) -> None:
+    """Argument spec for `smd watch chirp`."""
+    p.add_argument('recent', nargs='?', type=int, default=0, metavar='N',
+                   help='also list the first N echoes of each sweep every '
+                        '30 s (default 0 = counts only; -v = all)')
+    p.add_argument('-v', '--verbose', action='store_true',
+                   help='list every echo')
+    p.add_argument('--instance', dest='instance', default=None,
+                   help=argparse.SUPPRESS)   # old name, kept for scripts and the TUI
+    p.add_argument('--receiver', dest='instance', metavar='RECEIVER', default=None,
+                   help='one receiver, e.g. AC0G/B4 (default: the first '
+                        'active chirp-recorder@*)')
 
 
 def _add_superdarn_watch_args(p) -> None:
@@ -37356,6 +37721,13 @@ def _build_parser() -> argparse.ArgumentParser:
     p_sec_bundle.add_argument('-p', '--passphrase', action='store_true',
         help='encrypt with a passphrase instead of recipient keys')
 
+    p_webfront = admin_sub.add_parser(
+        'web-front',
+        help='nginx on port 8000 in front of station-web, so the FRC '
+             'dashboard answers at /frc/')
+    p_webfront.add_argument('web_front_action', nargs='?', default='status',
+                            choices=('on', 'off', 'status'))
+
     p_uploader = admin_sub.add_parser(
         'uploader',
         help='single-host uploader manifest (generate /etc/hs-uploader/pipelines.toml '
@@ -37946,13 +38318,13 @@ def _build_parser() -> argparse.ArgumentParser:
     _add_codar_watch_args(p_w_codar)
 
     # chirp-recorder's `[client_features.watch] verb = "chirp"` (pre-flight
-    # C13): the same view as `codar`, reading chirp-recorder's physics JSONL.
+    # C13): chirp-recorder's echoes, from its rows/ files.
     p_w_chirp = watch_sub.add_parser(
         'chirp',
-        help='live tail of chirp-recorder ionospheric soundings '
-             '(same view as `watch codar`)',
+        help='live tail of chirp-recorder echoes '
+             '(per-30s counts for each sweep; N or -v lists the echoes)',
     )
-    _add_codar_watch_args(p_w_chirp)
+    _add_chirp_watch_args(p_w_chirp)
 
     p_w_superdarn = watch_sub.add_parser(
         'superdarn',
@@ -37991,16 +38363,15 @@ def _build_parser() -> argparse.ArgumentParser:
 
     p_w_uploads = watch_sub.add_parser(
         'uploads',
-        help='live tail of WSPRnet / wsprdaemon.org / PSK Reporter '
-             'upload activity (per-batch shipped counts + totals)',
+        help='each upload as hs-uploader sends it: what, how much, where, '
+             'and any failure',
     )
     _add_uploads_watch_args(p_w_uploads)
 
     p_w_verifier = watch_sub.add_parser(
         'verifier',
-        help='live tail of upload-verifier passes — confirm our spots '
-             'round-tripped through wsprnet.org (wsprdaemon.org coming '
-             'next).  One line per ~5 min pass.',
+        help='did the uploads arrive?  hs-uploader asks each server once '
+             'a day; counts for each kind of data',
     )
     _add_verifier_watch_args(p_w_verifier)
 
@@ -38792,6 +39163,8 @@ def main() -> int:
             return psws.cmd_site_motd()
         return psws.cmd_site_status()
 
+    if args.command == 'web-front':
+        return cmd_admin_web_front(args)
     if args.command == 'uploader':
         up_cmd = getattr(args, 'uploader_command', None)
         if up_cmd in (None, 'help'):

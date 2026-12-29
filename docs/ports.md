@@ -23,7 +23,7 @@ LAN sees.
 | 5004 | udp | ka9q-radio RTP data streams (multicast) |
 | 5006 | udp | ka9q-radio status and control (multicast) |
 | 5353 | udp | mDNS (avahi): radiod's `*.local` names |
-| 8000 | tcp | station-web (hf-timestd timing dashboard) |
+| 8000 | tcp | station-web (hf-timestd timing dashboard); nginx where the FRC dashboard is installed, which adds `/frc/` and passes the rest to station-web on 127.0.0.1:8001 |
 | 8081 | tcp | ka9q-web (live receiver page; nginx answers, one port per radiod, 8081 first; at most 5 browsers per page) |
 | 8082 | tcp | gmag-webui (magnetometer page) |
 | 8765 | tcp | mag-usb live sample websocket (when a magnetometer is fitted) |

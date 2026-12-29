@@ -3329,9 +3329,9 @@ def test_the_real_wizard_carries_the_console_menu():
         assert files[path].mode == mode
 
 
-# -- sigmond-add-key (v3.102) ------------------------------------------------
+# -- sigmond-add-key (station sign-in) ------------------------------------------------
 #
-# From v3.102 the wizard writes sigmond-add-key; pm-align carries it to a
+# With the station sign-in work the wizard writes sigmond-add-key; pm-align carries it to a
 # station set up before that, so its console menu item has a command to run.
 
 WIZ_V3102 = WIZ + """cat > /usr/local/sbin/sigmond-add-key <<'ADDKEYEOF'
@@ -3355,12 +3355,12 @@ def test_desired_files_tolerates_a_wizard_without_add_key():
 def test_the_real_wizard_carries_add_key():
     src = pm_align.Sources(FB_FULL, pm_align.render_wizard(WIZARD, 100), {})
     files = {f.path: f for f in pm_align.desired_files(src, 100)}
-    assert pm_align.WIZARD_HEREDOCS_SINCE_V3102 == {
+    assert pm_align.WIZARD_HEREDOCS_SIGN_IN == {
         "/usr/local/sbin/sigmond-add-key": 0o755,
         "/usr/local/sbin/sigmond-password-recorded": 0o755,
         "/usr/local/sbin/sigmond-password-reset": 0o755,
     }
-    for path in pm_align.WIZARD_HEREDOCS_SINCE_V3102:
+    for path in pm_align.WIZARD_HEREDOCS_SIGN_IN:
         assert files[path].mode == 0o755, path
     assert files["/usr/local/sbin/sigmond-add-key"].mode == 0o755
     assert files["/usr/local/sbin/sigmond-add-key"].content.startswith(b"#!/usr/bin/python3\n")

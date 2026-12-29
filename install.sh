@@ -429,6 +429,51 @@ else
     fi
 fi
 
+# ─── libfuse3 (for ring_fs) ───────────────────────────────────────────────────
+# wspr-recorder and meteor-scatter can serve their decode WAVs straight out of
+# their ring buffers through a small read-only FUSE file system ("ring_fs",
+# opt-in per unit: WSPR_RING_FS=1 / METEOR_SCATTER_RING_FS=1), instead of
+# writing every period to /dev/shm or the disk spool and reading it back.  On
+# a 414 MB Pi Zero 2 W that is the difference between 35 and 80 MB free; on an
+# SSD spool it saves ~2 GB/day/channel of writes.  The Python binding
+# (mfusepy) is pure ctypes and comes with each client's venv; the library
+# libfuse3 comes from here.  Each client's systemd/60-ring-fs.conf.example is
+# the drop-in that turns it on.
+#
+# Only the library: the drop-in's root ExecStartPre does the mount() itself and
+# the service serves the inherited /dev/fuse fd, so nothing runs fusermount3.
+# The fuse3 package would add that setuid-root binary to every station,
+# including the ones that never turn ring_fs on.  pacman has no separate
+# library package, so there it is fuse3.
+#
+# Absence degrades to a warning: without libfuse3 the clients log it and write
+# real WAVs as before.
+# ldconfig is in /sbin, off an ordinary user's PATH (install.sh may run unprivileged).
+if { ldconfig -p 2>/dev/null || /sbin/ldconfig -p 2>/dev/null; } | grep 'libfuse3\.so\.' >/dev/null; then
+    ok "libfuse3: present"
+else
+    _fuse_pkg=""
+    case "$_PKG_MGR" in
+        apt)     # libfuse3-4 on Debian 13 / Ubuntu 24.10+, libfuse3-3 before
+                 for _p in libfuse3-4 libfuse3-3; do
+                     if apt-cache show "$_p" >/dev/null 2>&1; then _fuse_pkg="$_p"; break; fi
+                 done ;;
+        dnf|yum) _fuse_pkg="fuse3-libs" ;;
+        pacman)  _fuse_pkg="fuse3" ;;
+    esac
+    if [ -z "$_fuse_pkg" ]; then
+        warn "no libfuse3 package found for $_PKG_MGR — ring_fs unavailable; wspr-recorder and meteor-scatter write real WAVs instead"
+    else
+        info "Installing $_fuse_pkg (libfuse3 for ring_fs)…"
+        if _pkg_install "$_fuse_pkg"; then
+            ok "libfuse3: installed ($_fuse_pkg)"
+        else
+            warn "$_fuse_pkg could not be installed via $_PKG_MGR — ring_fs unavailable; wspr-recorder and meteor-scatter write real WAVs instead"
+        fi
+    fi
+    unset _fuse_pkg _p
+fi
+
 # ─── health-check prerequisites (sqlite3, lsof, bc) ──────────────────────────
 # These are shelled out to by watchdogs and maintenance scripts.  Each one is
 # absent from a minimal Debian image and was present on our older hosts only by
@@ -1471,20 +1516,24 @@ try:
     from sigmond.catalog import load_catalog
     for n, e in load_catalog().items():
         if e.repo and not Path('/opt/git/sigmond') .joinpath(n).exists():
-            print(f"{n}\t{e.repo}")
+            print(f"{n}\t{e.repo}\t{e.branch or ''}")
 except Exception as exc:
     sys.stderr.write(f"catalog read failed: {exc}\n")
 PY
 )
 if [[ -n "$to_clone" ]]; then
-    while IFS=$'\t' read -r name url; do
+    while IFS=$'\t' read -r name url branch; do
         [[ -z "$name" || -z "$url" ]] && continue
+        # The branch the catalog names, else the remote's default.  frc-contesting
+        # lives on dashboard-integration; its main has no units, so a clone of
+        # main could never be enabled (K9TRV, 2026-12-28).
+        at=(); [[ -n "$branch" ]] && at=(--branch "$branch")
         # Use $SUDO: on a greenfield first-run the invoking user's freshly
         # granted `sigmond` group membership is not yet active in this
         # session, so an unprivileged clone into the setgid, sigmond-owned
         # /opt/git/sigmond fails with EACCES.  Clone as root (mirrors the
         # ka9q-python clone above); the $SUDO chown below restores ownership.
-        if $SUDO git clone --quiet "$url" "/opt/git/sigmond/$name" 2>/dev/null; then
+        if $SUDO git clone --quiet ${at[@]+"${at[@]}"} "$url" "/opt/git/sigmond/$name" 2>/dev/null; then
             ok "  cloned $name"
         else
             warn "  $name: git clone $url failed (non-fatal)"

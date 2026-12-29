@@ -302,6 +302,30 @@ class EachLever(Base):
         self.lever(["psk-recorder"])
         self.assertEqual(env_of(f)["PSK_DELIVERY_PIPELINES"], "server-raw")
 
+    def test_psk_server_merge_keeps_its_marks_while_the_carrier_is_held(self):
+        """K9TRV, 2026-12-28: a held install lowered psk-recorder, so its spots
+        lost forward_to_pskreporter and never reached PSKReporter."""
+        for text in ("PSK_DELIVERY_PIPELINES=server-merge\n", ""):
+            with self.subTest(text=text):
+                self.inst["psk-recorder"].clear()
+                f = self.instance("psk-recorder", PSK_A, text)
+                plan, res = self.lever(["psk-recorder", "wspr-recorder"])
+                self.assertEqual(f.read_text(), text)
+                self.assertEqual((res.changed, res.restarted, res.failures),
+                                 ([], [], []))
+                self.assertEqual(L.verify_levers(plan, systemctl=self.sc), [])
+
+    def test_psk_that_sends_itself_is_lowered_with_the_carrier_held(self):
+        for text in ("PSK_DELIVERY_PIPELINES=direct\n",
+                     "PSK_DELIVERY_PIPELINES=direct,server-merge\n",
+                     "PSK_DELIVERY_MODE=both\n"):
+            with self.subTest(text=text):
+                self.inst["psk-recorder"].clear()
+                f = self.instance("psk-recorder", PSK_A, text)
+                plan, _ = self.lever(["psk-recorder", "wspr-recorder"])
+                self.assertEqual(env_of(f)["PSK_DELIVERY_PIPELINES"], "server-raw")
+                self.assertEqual(L.verify_levers(plan, systemctl=self.sc), [])
+
     def test_psk_legacy_mode(self):
         f = self.instance("psk-recorder", PSK_A, "PSK_DELIVERY_MODE=both\n")
         self.lever(["psk-recorder"])
@@ -496,8 +520,10 @@ class OnlyTouched(Base):
                     "mag-recorder"])
         verbs = self.sc.verbs()
         self.assertEqual(verbs, [["disable", "--now", UPLOADER],
-                                 ["restart", PSK_A], ["restart", PSK_B],
+                                 ["restart", PSK_A],
                                  ["restart", MS_A], ["restart", WSPR_A]])
+        # server-merge with the carrier held: not touched
+        self.assertEqual(env_of(self.p2)["PSK_DELIVERY_PIPELINES"], "server-merge")
         flat = [w for c in self.sc.calls for w in c]
         self.assertFalse(any(w.startswith("radiod") and c[0] != "show"
                              for c in self.sc.calls for w in c))
@@ -511,7 +537,7 @@ class OnlyTouched(Base):
 
         def at_restart(unit):
             if not seen:
-                seen.append((env_of(self.p2)["PSK_DELIVERY_PIPELINES"],
+                seen.append((env_of(self.p1)["PSK_DELIVERY_PIPELINES"],
                              env_of(self.w1)["WSPR_USE_HS_UPLOADER"],
                              tomllib.loads(self.cfg.read_text())["uploader"]["enabled"]))
         self.sc.on_restart = at_restart

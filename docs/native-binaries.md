@@ -91,10 +91,12 @@ provenance moves out of the (un-ownable) upstream repo and into sigmond:
 `_UBERSDR_COMMIT` its 668cfd2: madpsy main 1ff0079 plus `wsprd -I DIR` and
 `jt9 --carrier-dir DIR` (carrier IQ wavs).  madpsy merged that work as
 e8c2c52 (#8), so the pin moved back to madpsy's main, 3bfa5e8.
-From v3.101 (Rob, 2026-12-24) the pin is 706fe92: 3bfa5e8 plus `jt9 --fst4w` sizing its
-sample buffer to the file's period instead of 30 minutes (about 41 MB less
-per jt9, identical decodes), proposed to madpsy as PR #9.  Like 668cfd2,
-706fe92 is fetched by sha from madpsy's URL until madpsy merges it.  3bfa5e8
+From v3.101 the pin is madpsy main 88e8f6a.  madpsy merged Rob's PR #9 on
+2026-12-24 as e9f01498: `jt9 --fst4w` sizes its sample buffer to the file's
+period instead of 30 minutes (about 41 MB less per jt9, identical decodes).
+88e8f6a adds two madpsy commits: a bound for periods under 15 s, and a
+build.sh that builds in Ubuntu 24.04 Docker, which sigmond's own cmake build
+does not use.  3bfa5e8
 holds everything 668cfd2 held, plus `jt9 -s` honouring `--nn`, the rjtty
 JTTY receiver and the WebAssembly builds.  None of those changes what our
 clients run.

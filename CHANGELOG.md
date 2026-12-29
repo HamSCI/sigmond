@@ -10,7 +10,7 @@ what has run on real hardware.  A release that no station has yet installed says
 
 ---
 
-## sigmond v3.102 (draft)
+## Next: station sign-in, version not set (draft)
 
 ### What moves, and why
 
@@ -28,7 +28,7 @@ what has run on real hardware.  A release that no station has yet installed says
     removal.
   - The wizard's `10-sigmond-operator.conf` lists the new path; on an older VM the command adds
     it, checks with `sshd -t`, and puts the file back if sshd refuses.
-  - pm-align carries the command to stations set up before v3.102.
+  - pm-align carries the command to stations set up before this release.
 - **The wizard's summary and the operator docs name the station's own password.**  The
   appliance image no longer ships a shared root password (sigmond-proxmox, same release).
 - **Recording the station password takes typing it back, and HamSCI can reset a forgotten one.**
@@ -44,43 +44,171 @@ what has run on real hardware.  A release that no station has yet installed says
 Not yet run on a station: the B4 trial and Rob's review come first, and the image half needs
 the B3 install test.
 
-## sigmond v3.101 (draft)
+## sigmond v3.103 (draft)
 
 ### What moves, and why
 
-- **jt9 takes about 41 MB less per FST4W decode** (ubersdr_wsprd 3bfa5e8 → 706fe92, Rob's
-  fix, offered to madpsy as PR #9; Rob's call, 2026-12-24, to pin it before madpsy merges).
-  `jt9 --fst4w` held a 30-minute sample buffer for every file; it now sizes the buffer to the
-  file's period.  706fe92 is madpsy main 3bfa5e8 plus that one commit, fetched by its sha from
-  madpsy's URL until madpsy merges it.  Live on AI6VN-1 since 2026-12-24 03:01:58Z, peak RSS
+- **The FRC contesting dashboard comes with every station that shows pages and records FT8
+  spots.**  It draws band openings from the station's own spots.  Open it at `/frc/` on the address you
+  already use for the station's pages, port 8000.  A new install includes it.  On an existing
+  station `smd align --apply` installs it, enables it and starts it.  To keep it off, run
+  `smd disable frc-contesting` or `smd remove frc-contesting`; align then leaves it off.
+- **nginx now answers on port 8000** where the dashboard runs, and passes the station's pages
+  through from station-web on 127.0.0.1:8001.  Addresses don't change, and the live viewers work
+  as before.  `smd remove frc-contesting` gives the port back to station-web.
+- **AC0G-ND and W2NAF** ran the dashboard from a hand-made install.  Align takes it over, keeps
+  its spots and its settings, and keeps port 80 answering there.
+- **The magnetometer page has a menu entry.**  Where a station runs one, **Magnetometer** stands
+  beside Contesting in the top bar.  Until now only a card on the Station page led there
+  (station-web PR #2).
+- **station-web now lives at github.com/HamSCI/station-web,** beside hamsci-physics, which moved
+  earlier.  `smd align --apply` points each station's copies at the new addresses.  The old ones
+  still work.
+- **hf-timestd reads WWVB's time from every second of the minute, not one.**  Over six hours on
+  AC0G-B4 and SIGMA it named the right minute 271 and 285 times out of 286, where the old decoder
+  managed 164 and 197.  Its times scatter by 72 to 79 microseconds.  WWVB still feeds nothing into the
+  station's clock; `feed_fusion` stays off (hf-timestd PR #59).
+- **`smd watch chirp` works again.**  It looked for a folder that chirp-recorder doesn't write on most
+  stations, and stopped with "no data directory".  It now shows the echoes themselves: every 30
+  seconds, how many it heard on each sweep and how strong.  Add a number to list that many echoes
+  of each sweep, or `-v` for all of them.
+- **`smd watch uploads` and `smd watch verifier` show something again.**  Both listened to the
+  recorders, which stopped uploading for themselves when hs-uploader took over.  `watch uploads` now
+  prints each send as hs-uploader makes it: what, how much, to which server, and any failure.
+  `watch verifier` shows what the servers answered when hs-uploader asked, once a day, which files
+  they hold.
+- **ka9q-python 3.33.0** (7dba4cb → dd8507b) adds `ka9q listen`, which plays a radiod channel from
+  the command line, and gives `ka9q tui` the same keys as ka9q-radio's `control`.  Past 3.33.0 it also
+  adds `ka9q monitor`, which plays many streams at once, each with its own mute, volume and pan
+  (ka9q-python PR #15).
+- **hfdl-recorder falls back to F32 when radiod sends no F16** (3bef552 → 7df0a63).  v3.101
+  made hfdl-recorder ask radiod for F16 IQ.  radiod has F16 only if its compiler has
+  `_Float16`, which x86 gcc gained in version 12, so a radiod built on Ubuntu 22.04 (gcc 11)
+  has none.  It accepts the F16 request anyway, never sends the channel, and queues its output
+  for ever.  On KJ6MKI on 2026-12-26, radiod grew 8.7 MB/s and the kernel's OOM killer took it
+  every 17 minutes, 65 times, and HFDL got no samples.  Now hfdl-recorder notices when no band
+  has had a sample 90 s after it asked for F16, says why, and runs itself again with F32.  The
+  F16 channels it leaves expire in radiod about 2 minutes later.  **v3.101 and v3.102 ship
+  without this**: a gcc 11 station on either needs `HFDL_IQ_ENCODING=f32` in a drop-in for its
+  hfdl-recorder unit until it takes v3.103.
+- **meteor-scatter keeps recordings only during a Meteor Scatter QSO Party** (64053de → 43e55bb).
+  It kept the recording of every decoded slot all year.  Spots still go out all year.  The release
+  knows the next party, the Quadrantids, January 3 to 5, 2027 UTC, and none after it: add a later one
+  with `parties` in the `[msqp]` settings.  Recordings already kept stay until the 90-day and size
+  limits remove them.
+- **A radiod restart no longer upsets a station's clock** (hf-timestd PRs #62, #63 and #64,
+  hamsci-dsp PR #4).  radiod starts a new sample counter each time it starts.  hf-timestd could
+  pair T6's old reference with the new counter: on B2 on 2026-12-28 it published a time 5 h 45 min
+  wrong, and two recorders labelled their slots with it.  Now hf-timestd withdraws the reference as
+  soon as the counter changes, and the recorders refuse any correction larger than 30 s.  Its core
+  recorder also used to hang when radiod restarted, until its watchdog killed it 3 minutes later.
+  It now keeps running, and asks radiod again for T6's and WWVB's channels when they fall silent.
+- **The text interface no longer reaches out to git.**  `smd tui` offered to pull new sigmond code when
+  it started, and its Install screen fetched every component.  Stations take their code from a release:
+  `smd align` shows what it holds.  The text interface gets no other changes; a web console will
+  replace it (`tasks/plan-station-console.md`, PR #125).
+
+### How it was proven
+
+Draft: no image has been built and no station has run it yet.
+hf-timestd's radiod-restart fixes: on B2, 2026-12-28 11:53Z, B1's radiod restarted; the same
+recorder process ran on, T6 and WWVB had samples again within 20 s, and T6 locked again after 48 s.
+hfdl-recorder 7df0a63: on KJ6MKI (gcc 11 radiod), 2026-12-26 22:18-22:23Z, F16 settled, no
+samples, fallback at 90 s, F32 samples 9 s later, radiod freed 1.8 GB and grew no more;
+hfdl-recorder's tests, 682 passed (8 new).
+
+---
+
+## sigmond v3.102 — blessed 2026-12-28
+
+### What moves, and why
+
+- **radiod moves onto Phil's current main** (HamSCI ka9q-radio 72920d2a → fae43a0e).  The fork
+  now carries one patch of ours: the TS-1 pilot detector, PR #268, which Phil has not merged.
+  Everything else we sent him he has merged; the RX888 serial fallback arrived as his #367.  The
+  move brings 98 upstream commits, among them a CTCSS notch for FM, finer tuning steps (WFM's
+  frequency offset), a FOBOS stall watchdog and a new status field for client programs.  Rob's
+  six test radiod hosts have run the same code, as 9dc69b18, since 2026-12-24 19:53Z.  fae43a0e adds
+  no code: it records v3.101's build as a parent, so that `smd align` sees a step forward.  The
+  first update test, on 2026-12-26, refused 9dc69b18 as diverged.
+- **ka9q-python follows radiod** (d4b4917 → 7dba4cb).  Upstream added a digital-voice encoding,
+  VOCODER_FRAMES = 12, so the unused sentinel after it moved from 12 to 13.  No client of ours
+  reads either value.  The sweep-epoch status tags (216, 217) now come from upstream, at the
+  same numbers.
+- **align's builds give way to radiod.**  While align builds, the old radiod keeps recording.
+  On KPH2 on 2026-12-24 the builds cost it 15 FFT blocks.  `smd align --apply` now runs its
+  builds at nice 19, at low I/O priority, and on the services' CPUs alone, never radiod's.
+  The new line `builds: …` in align's output says which CPUs they use.
+- **A station whose radiod was built with gcc older than 12 needs one setting for HFDL.**  Ubuntu
+  22.04 has gcc 11, for example.  Since v3.101 hfdl-recorder asks radiod for F16 IQ.  Such a radiod
+  accepts the request, never sends the channel, and grows until the kernel's OOM killer stops it.
+  Set `HFDL_IQ_ENCODING=f32` in a drop-in for the hfdl-recorder unit.  v3.103 makes hfdl-recorder
+  switch to F32 by itself.  The appliance image builds radiod with gcc 14 and needs nothing.
+- **sigmond-mdns makes sure before it restarts radiod.**  On KPH2 on 2026-12-25, one failed
+  lookup of `KPH2-status.local` restarted a healthy radiod, and 28 s later sigmond-mdns called
+  its repair failed while the name resolved again.  Now a name that does not resolve, while
+  avahi runs, gets a second look 60 s later, and only a second miss leads to a repair.  After
+  restarting avahi it checks the names again before it restarts radiod.  A restarted radiod
+  gets 120 s to publish its names before the repair counts as failed.
+
+### How it was proven
+
+- The image builder passed the release (sigmond 8048a0ad, sigmond-proxmox 05792c9) on 2026-12-26.
+  Its nested test installed v3.102 from scratch, its update test carried a v3.101 station forward
+  and back, and a fresh Debian machine installed it from the bare-metal guide.
+- After the step back to v3.101, one new file stayed behind in the ka9q-radio folder:
+  `src/ka9q-radio.pc`, which the build writes.  v3.101 doesn't know it, so `smd doctor` reports it as
+  untracked.  It does no harm.
+- sigmond's full test suite ran on this commit on 2026-12-27: 10,836 passed and 3 failed.  The three
+  test the text interface's screens and need a real terminal, which that run lacked.  A second run
+  failed on different ones.
+- Two stations ran the release before the bless, AC0G-SIGMA on bare metal and AC0G-B4 under
+  Proxmox.  Both aligned at 21:21Z on 2026-12-26.  We checked both at 00:47Z on 2026-12-28.  B4 had
+  run 27 hours and SIGMA 12 hours since its receiver came back.  Neither showed a failed unit, a
+  process killed for memory, a failed USB transfer or a late FFT in that time.  Both held T6, the
+  best clock tier, and both sent WSPR and FT8 spots in the last hour.  SIGMA's network port dropped
+  271,915 incoming packets in 14 events.  We have not found the cause; it dropped packets before
+  v3.102 too, and its own receiver does not use that port.
+- SIGMA lost its receiver from 09:08Z to 12:34Z on 2026-12-27.  The USB hub it hangs from dropped off
+  the bus more than 9,000 times.  The same hub had dropped five times before v3.102 arrived.  Michael
+  replugged it, and every recorder came back by itself.  SIGMA's clean run counts from 12:39Z.
+- Rob's six test radiod hosts have run the same radiod code since 2026-12-24.
+
+**Known faults:**
+
+- HFDL on a station whose radiod came from gcc older than 12: see above.  v3.101 has it too.
+- After radiod restarts, psk-recorder can misread some channels until someone restarts it.
+- hf-timestd records the first radiod it finds on the network when its own does not answer.  Only a
+  site with more than one radiod can meet this.
+
+## sigmond v3.101 — blessed 2026-12-26
+
+### What moves, and why
+
+- **jt9 takes about 41 MB less per FST4W decode** (ubersdr_wsprd 3bfa5e8 → 88e8f6a, madpsy
+  main).  Rob's fix: madpsy merged it as PR #9 on 2026-12-24.  `jt9 --fst4w` held a 30-minute
+  sample buffer for every file; it now sizes the buffer to the file's period.  madpsy main
+  also bounds a period under 15 s and changes build.sh, which sigmond's build does not run.
+  Rob's 706fe92, live on AI6VN-1 since 2026-12-24 03:01:58Z, peak RSS
   per jt9: 120 s 73 → 32 MB, 300 s 105 → 64 MB, 900 s 175 → 134 MB, 1800 s 337 → 296 MB, with
   no jt9 errors and spots at the usual rate.  The next align rebuilds each station's decoders.
-- **Client channel fragments now go to the radiod that reads them, and align retires the
-  phantom radiod they made.**  coordination.toml names a radiod by its status name, such as
-  `AC0G-ND-status.local`.  `smd apply` used that name as the radiod's unit name, so it wrote
-  fragments to `/etc/radio/radiod@AC0G-ND-status.local.conf.d/`, a directory no radiod reads.
-  sigmond then counted that directory as a radiod of its own.  On KV0S-B4 a bring-up enabled and
-  started `radiod@KV0S-B4-status.local`, which found no `[global]` section and crash-looped
-  with exit 78.  AC0G-ND and AB4EJ carry the same directory.
-  - `smd apply` now finds the local radiod whose `[global] status` names that radiod, and
-    writes the fragment there.  The match ignores case and a trailing `.local` on either side.
-    A radiod on another host gets no fragment, and one line says so.  When this host runs
-    radiods but none of their status names matches, `smd apply` warns, names their status
-    values, and writes no fragment.
-  - sigmond no longer counts a `radiod@<x>.conf.d` as a radiod unless one of its files holds a
-    `[global]` section.  Phil's split layout (KFS-OMNI) still counts, and so does a file sigmond
-    cannot read.
-  - `smd align --apply` stops and disables `radiod@<x>.service` and its park timer when they run
-    or start at boot, and clears the unit's failed record.  It then renames the directory
-    `radiod@<x>.conf.d.retired-<date>`; it deletes nothing.  A second run finds nothing to do.
-    No real radiod restarts.  Without `--apply`, align names what it would do.
-  - Under `--no-restart`, align leaves a phantom that still runs or starts at boot, names its
-    units, and exits 1.  The next plain `smd align --apply` retires it.
-  - align does not move the fragments out of the retired directory.  The next `smd apply`
-    writes fresh ones to the real radiod's `.conf.d`.
-  - radiod reads `radiod@<x>.conf` alone whenever that file exists, and ignores
-    `radiod@<x>.conf.d/` beside it.  On such a station a fragment still takes no effect, and
-    `smd apply` says so once when it writes one.
+- **Carried from v3.100.2**, for a station that comes from v3.100 or v3.100.1; the v3.100.2
+  section below has the details.
+  - Client channel fragments go to the radiod that reads them.  A `.conf.d` of fragments alone
+    no longer counts as a radiod, and `smd align --apply` retires the phantom radiod such a
+    directory made: it stops and disables the unit, and renames the directory
+    `.retired-<date>`.  v3.100.2 retired the ones on AC0G-SIGMA and AC0G-ND; KPH2 still
+    carries one.
+  - Align's CPU step brings an isolation file sigmond already wrote
+    (`/etc/default/grub.d/sigmond-cpu-isolation.cfg`) up to date with the current CPU plan,
+    and runs update-grub.  It never creates one.
+  - Align's installs make the links that `smd install` makes (27ca3479).
+- **Align runs its CPU step on every `--apply`.**  In v3.100.2 the CPU step (service CPU
+  drop-ins, and the isolation file above) ran only in bring-up, and align skips bring-up when
+  it finds nothing else to do.  On AC0G-SIGMA, 2026-12-24, an align that moved sigmond alone
+  took that path, so the isolation fix it carried did not run until someone ran
+  `smd admin diag cpu-affinity --apply --services` by hand.  The `--apply` that finds nothing to
+  do now runs the step too.  It writes only what differs from the plan and restarts nothing.
 - **Every station gets the CPU and memory tuning the four test systems proved** (Rob,
   77931d25).  On those systems the full set left zero garbled FFT blocks; single settings did
   not.  Three pieces still lived in hand-made files there:
@@ -98,7 +226,10 @@ the B3 install test.
   manifest, uploads, `smd doctor`) into `/run/sigmond/status-slow.json`.  The tick reads that
   file and starts no subprocess.  Each block says how old it is.  Each tick also queues one
   `sigmondb.station_status` row for upload, kept one day.  `smd align` enables both timers; the
-  tick first fires two minutes after boot.
+  tick first fires two minutes after boot.  hs-uploader (ca2da9d → bd752cd) carries those rows
+  in the wsprdaemon tar, never acknowledges rows of a table its build cannot map, and keeps a
+  transiently failed upload queued until it goes through.  Once each station sends these rows,
+  the old heartbeat (`hamsci-hb`) retires one station at a time.
 
 - **wspr-recorder needs about 346 MB less on a 17-band station** (048a1a4 → 53a22d5).
   - Each band's ring now holds its longest decode period plus 120 s, or plus 600 s when that
@@ -112,25 +243,102 @@ the B3 install test.
     `WSPR_DECODE_LONG_MIN_PERIOD`, `WSPR_JT9_MAX_CONCURRENT`).  A 512 MB Pi Zero ran 18 h
     without running out of memory on it.
 - **chirp-recorder's `agree` check stops failing a dechirped channel that agrees**
-  (b22d957 → 656b15d).  Each arrival row carries the UTC second its echo arrived in.  A
+  (b22d957 → 5534017).  Each arrival row carries the UTC second its echo arrived in.  A
   dechirped interval opens part way into a second, so one interval's rows carry two seconds,
   and `agree` read each interval as two.  It now groups arrivals by capture interval.  AC0G-B4
   dechirped against AC0G-SIGMA raw, 2026-12-23: pass, with arrivals found again one interval
   later 72 % of the time, a median offset of 0.05 and 0.43 µs, and no slips.
+- **chirp-recorder stops getting killed while radiod falls behind** (same move).  Its watchdog
+  waited for a delivered interval.  On AC0G-SIGMA, 2026-12-22, radiod's FFT ran late for
+  minutes, every interval was discarded, and systemd killed a working process three times.  An
+  interval the source discards now counts as a sign of life, unless it dropped on a full queue,
+  which means a stuck worker.  One warning and a status line report the spell.
 - **hfdl-recorder asks radiod for half-precision IQ** (01d3790 → 3bef552).  F16 halves the
   bytes, and so the packets, that the receive thread handles.  On AC0G-B4 it cut that thread
   from 0.46 to 0.31 cores and cost no decodes against AC1SN on F32.  dumphfdl still reads
   32-bit complex samples.  `HFDL_IQ_ENCODING=f32` in a station's environment brings F32 back.
   Each band moves to a new SSRC once, at the first restart.
 
+- **hf-timestd's archive stops dropping samples at its 10-minute seams** (hf-timestd
+  0ea3638a → 3266ea52).  The archive laid out each chunk from the timing estimate, and that
+  mapping moved a little from one chunk to the next, so a seam dropped samples or left a hole
+  at a chunk's start.  On AC0G-B4, in the 24 h before the fix, 446 of 864 chunks had dropped
+  samples.  Now seams follow radiod's sample counter, each chunk records `seam_label_offset_ns`,
+  and the archive warns when the label drifts past 50 ms and moves the seam to match.  AC0G-B4
+  has run it since 2026-12-23 15:53Z, and no chunk has dropped a sample since.
+- **Stations keep the global ionosphere maps, and physics uses them as a TEC anchor**
+  (hamsci-dsp 22639a2 → 40b677d, 0.21.1; hamsci-physics 0a7826b → e993d39; the same
+  hf-timestd move).
+  - hf-timestd fetches today's and tomorrow's CODE forecast maps every 3 h, plus the best map
+    of the last three days, from the wd30 mirror first.  A failed fetch never fails the unit.
+  - hamsci-physics anchors each path's dTEC on calibrated GNSS VTEC where the station has it,
+    and otherwise on the map's VTEC at the path's midpoint (`ANCHORED_GIM`).  So a station
+    without GNSS now gets an absolute anchor.  A new 10-minute product,
+    `L2_iono_tec_check`, sets the delay model's profile TEC beside the map's.
+  - hamsci-dsp fixes the IONEX parser: it honours `EXPONENT`, reads 9999 as missing, and no
+    longer mirrors latitudes north to south.
+  - No timing delay changes.  On wd30, wsprdaemon-server eae4d40 mirrors the CODE maps; it
+    deploys by Rob's process, and until then the stations' CODE requests return 404 and skip.
+
+- **The chirp cutover moves a station that declares its one receiver under its own id.**
+  KPH2's site profile names one receiver, `KPH2`, and its codar-sounder still ran from the
+  shared config.  The cutover first renames such an instance to the receiver's id, and that
+  step refused: "one receiver … carries the station's own id: nothing to split".  So
+  codar-sounder kept running and chirp-recorder never started.  The cutover's rename now goes
+  ahead when the one receiver carries the station's id and the shared config names only that
+  receiver's radiod.  A plain `smd admin instance split` still refuses it, and a second radiod
+  still stops it.
+
+- **chirp-recorder's golden tests skip while their captures are missing** (4ed6d1a).  The
+  night of K3LR and W2NAF captures those tests read was deleted on 2026-12-24, and no copy
+  survives.  With no `CHIRP_GOLDEN_DIR` set and the default folder gone, the eight tests now
+  skip and give that reason.  A `CHIRP_GOLDEN_DIR` that names a missing folder still fails them.
+  A new capture night brings them back.  Stations run no differently.
+- **Twelve components move only to add a SECURITY.md:** callhash, codar-sounder,
+  gpsdo-monitor, hf-tec, igmp-querier, ka9q-python, live-publisher, mag-recorder,
+  meteor-scatter, sigmond-rac, station-web and superdarn-sounder.  It says how to report a
+  vulnerability privately.  wspr-recorder 5d30ec1 changes only a test.  sigmond-proxmox
+  12da3a5 adds the same file, and its install docs name the v3.100 image.
+- **ka9q-web stays at da8a898.**  Wayne's main has moved 47 commits, through releases 2.93 and
+  2.94.  They bring a new Makefile install, a changed service unit and Debian packaging.
+  v3.101 leaves them out, so the release changes one thing less.  A later version takes them
+  after its own canary.
+- **install.sh installs libfuse3** (Rob, c78159ad and 1ca91ad4).  wspr-recorder and
+  meteor-scatter can later serve their decode WAVs from their rings through a read-only FUSE
+  file system, opt-in per unit; neither turns it on in v3.101.  install.sh installs only the
+  library, not the fuse3 package, so no station gains the setuid fusermount3.  When no library
+  package can be found or installed, install.sh warns and goes on.
+- **radiod stays at the HamSCI fork's 72920d2a.**  The next version rebases the fork onto
+  ka9q/main plus our open #268 and two of our branches.
+
 ### How it was proven
 
-Rob's tuning: its own tests, and the four test systems.  The station heartbeat: its tests, and
-the review before PR #123 merged.  The fragment work:
+- The image builder passed candidate 2 (sigmond ba3e7d97, sigmond-proxmox 12da3a5) on
+  2026-12-24.  Its nested test installed v3.101 from scratch, its update test carried a v3.100
+  station forward and back, and a fresh Debian machine installed it from the bare-metal guide.
+  sigmond's full test suite passed: 10,826 tests, no failures.
+- Two stations ran the release before the bless, AC0G-SIGMA on bare metal and AC0G-B4 under
+  Proxmox.  Both aligned between 23:03Z and 23:34Z on 2026-12-24.  Over the next 20 hours no
+  service failed, the kernel killed nothing for want of memory, radiod logged no late FFT, and
+  T6 kept timing authority.
+- **The archive seams hold.**  In the 24 h before the fix, SIGMA dropped samples in 402 of 864
+  chunks and left holes in 448.  In 20 h of v3.101, SIGMA and B4 did neither in 720 chunks each.
+- A power cut ended the watch at 19:54Z on 2026-12-25.  B4 came back at 01:26Z with nobody
+  touching it, and ran clean for the next six hours.  SIGMA's receiver stayed off the USB bus
+  until Michael unplugged it and moved it to another hub at 07:30Z.
+- The image builder went down in the same cut, in the middle of another test, so the nested test
+  ran once more on the same image on 2026-12-26.
+- Rob's tuning rests on its own tests and the four test systems.  The work carried from v3.100.2
+  was proven there.
 
-Unit tests cover the fragment target, the discovery rule and align's retirement, with a fake
-systemctl.  One test drives `smd align --apply --no-restart` through its own code.  No station
-has installed it yet.
+**Known faults, none new in v3.101:**
+
+- After radiod restarts, psk-recorder can misread some channels until someone restarts it.  On
+  SIGMA, 5 FT8 and FT4 channels broke on every packet for about three minutes.
+- hf-timestd records the first radiod it finds on the network when its own does not answer.
+  SIGMA archived a neighbouring receiver's signal under its own name for 11 hours.  Only a site
+  with more than one radiod can meet this.
+- A station that still holds a retired codar-sounder checkout reports itself INVALID.
 
 ## sigmond v3.100.2
 

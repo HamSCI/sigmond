@@ -616,6 +616,7 @@ def _migrate(lowered: Optional[frozenset], why: str = "", *, apply: bool):
     return uniform_routing.migrate_routing(
         load_topology(roots.topology), lowered=lowered, apply=apply,
         etc=roots.etc, undecided_why=why,
+        instance_units=ips._instance_units,      # looked up now, not at import
         show=lambda unit: ips._systemctl_show(unit, run=sc),
         restart=lambda units: sink_levers.restart_units(units, systemctl=sc),
         unit_state=lambda unit: uniform_routing.unit_state(unit, systemctl=sc),

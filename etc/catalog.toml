@@ -82,7 +82,8 @@ start_priority  = 50                                  # timing authority: start 
 [client.hamsci-physics]
 kind            = "client"
 description     = "Ionospheric science products (TEC/dTEC, TID, GRAPE/PSWS) from hf-timestd observations"
-repo            = "https://github.com/mijahauan/hamsci-physics"  # staging: transfers to HamSCI/
+repo            = "https://github.com/HamSCI/hamsci-physics"
+replaces        = ["https://github.com/mijahauan/hamsci-physics"]  # moved earlier; smd align repoints old clones
                                                       # (GitHub redirects this URL after the move)
 uses            = []
 requires        = ["hf-timestd", "hamsci-dsp", "hs-uploader"]  # reads hf-timestd's products; sibling pkgs for uv editable install
@@ -99,7 +100,8 @@ start_priority  = 60                                  # after the timing core (5
 [client.station-web]
 kind            = "client"
 description     = "Station status, documentation and data reports; timing and science pages where hf-timestd runs"
-repo            = "https://github.com/mijahauan/station-web"   # staging: transfers to HamSCI/
+repo            = "https://github.com/HamSCI/station-web"
+replaces        = ["https://github.com/mijahauan/station-web"]  # moved 2026-12-27; smd align repoints old clones
 uses            = []
 # The core needs nothing scientific, so `requires` is empty and station-web
 # installs on every kind of station.  Where hf-timestd runs, hamsci-physics's
@@ -116,6 +118,26 @@ start_priority  = 220
 # §16.3.1 meta-client: no radiod, no data root of its own, no writes.  kind is
 # "client" because in this catalog "server" has meant not-contract-conformant
 # (see test_server_entry_has_no_contract_or_install_script).
+
+[client.frc-contesting]
+kind            = "client"
+description     = "FRC contesting and DXing dashboard: band openings from this station's spots, at /frc/"
+repo            = "https://github.com/HamSCI/frc_contesting"
+# `main` stays Nathaniel's standalone dashboard, without deploy.toml or
+# scripts/install.sh (Michael, 2026-12-26).
+branch          = "dashboard-integration"
+# AC0G-ND and W2NAF were set up by hand from the fork (2026-12-24).
+replaces        = ["https://github.com/mijahauan/frc_contesting"]
+# Standard on every station that shows pages and records spots (Michael,
+# 2026-12-26); topology `enabled = false` keeps it off.
+standard_with   = ["station-web", "psk-recorder"]
+uses            = ["ka9q-python"]
+# Reads the shared sink psk-recorder and wspr-recorder write, and answers on
+# station-web's port through nginx (smd admin web-front).
+requires        = ["station-web"]
+contract        = "0.8"
+install_script  = "/opt/git/sigmond/frc-contesting/scripts/install.sh"
+start_priority  = 230
 
 [client.mag-recorder]
 kind            = "client"
@@ -397,7 +419,7 @@ description        = "DASI2 grant core station (GRAPE + WSPR + PSK + magnetomete
 # 2026-12-21; [deprecated.codar-sounder] above).
 # They ran on stations whose topology never listed them, which held their
 # uploads at `fill` with nothing saying why (K3LR, UACNJ, W2NAF, WB6CXC).
-clients            = ["hf-timestd", "wspr-recorder", "psk-recorder", "mag-recorder", "gmag-webui", "meteor-scatter", "hamsci-physics", "hfdl-recorder", "chirp-recorder", "station-web"]
+clients            = ["hf-timestd", "wspr-recorder", "psk-recorder", "mag-recorder", "gmag-webui", "meteor-scatter", "hamsci-physics", "hfdl-recorder", "chirp-recorder", "station-web", "frc-contesting"]
 local_radiod_infra = ["igmp-querier", "gpsdo-monitor", "ka9q-web"]
 # Discretionary HF-science clients: NOT installed by default.  `smd bringup
 # dasi2 --with-optional` adds them; `smd install <name>` installs+enables one
@@ -431,7 +453,7 @@ optional           = ["gpsdo-monitor"]
 
 [profile.client]
 description        = "Decode-only station — clients against a REMOTE radiod (no local ka9q-radio/web)"
-clients            = ["hf-timestd", "wspr-recorder", "psk-recorder", "hfdl-recorder", "chirp-recorder", "station-web"]
+clients            = ["hf-timestd", "wspr-recorder", "psk-recorder", "hfdl-recorder", "chirp-recorder", "station-web", "frc-contesting"]
 local_radiod_infra = []
 optional           = ["mag-recorder", "hf-tec", "superdarn-sounder"]
 

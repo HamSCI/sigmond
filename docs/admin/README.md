@@ -226,7 +226,7 @@ these steps; `--apply` does them.  `--no-restart` holds every start and stop.
   for its own sake, leaves a marker that `smd doctor` reports, finishes the
   rest of the alignment and exits 1.
 - *Native rebuilds that are due.*  align runs the UberSDR decoder build (pin
-  706fe92, madpsy's 3bfa5e8 plus the jt9 id2 fix of PR #9, fetched from
+  88e8f6a, madpsy main with the jt9 id2 fix of PR #9, fetched from
   madpsy/ubersdr_wsprd; the build repoints a checkout whose
   origin names Rob's old fork back to madpsy first), the
   onion build (pin 124c28c) and the wsjtx build when each falls due.  The onion build rebuilds ka9q-web, so align then restarts ka9q-web.

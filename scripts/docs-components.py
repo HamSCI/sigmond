@@ -43,7 +43,7 @@ UPSTREAM = {"ka9q-radio", "ka9q-web", "ubersdr_wsprd", "wsjtx", "ft8_lib"}
 
 # Our components whose repository has no docs/INDEX.md yet (checked against
 # GitHub 2026-11-21).  Every other one of ours links its INDEX.
-NO_INDEX = {"gmag-webui"}
+NO_INDEX = {"gmag-webui", "frc-contesting"}
 # Ours, with no INDEX yet but a design doc to link instead: {name: (label, path)}.
 OTHER_DOC = {"live-publisher": ("DESIGN", "docs/DESIGN.md")}
 

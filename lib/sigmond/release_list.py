@@ -19,7 +19,8 @@ from sigmond.doctor import (RETIRED_CHECKOUTS, _parse_manifest_components,
                             _sha_equal)
 
 ROWS = (
-    "callhash", "chirp-recorder", "codar-sounder", "ft8_lib", "gmag-webui", "gpsdo-monitor",
+    "callhash", "chirp-recorder", "codar-sounder", "frc-contesting",
+    "ft8_lib", "gmag-webui", "gpsdo-monitor",
     "hamsci-dsp", "hamsci-physics", "hf-tec", "hf-timestd", "hfdl-recorder",
     "hs-uploader", "igmp-querier", "ka9q-python", "ka9q-radio", "ka9q-web",
     "live-publisher",
