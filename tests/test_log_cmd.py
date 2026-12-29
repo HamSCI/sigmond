@@ -141,23 +141,80 @@ class TestGetInventoryLogPaths:
         assert get_inventory_log_paths('fake') is None
 
 
+def _status(tmp_path, pid, mask):
+    d = tmp_path / str(pid)
+    d.mkdir()
+    (d / 'status').write_text(f'Name:\tx\nSigIgn:\tffffffffffffffff\nSigCgt:\t{mask}\n')
+
+
+class TestCatchesSighup:
+    def test_the_lowest_bit_decides(self, tmp_path):
+        from sigmond.log_cmd import catches_sighup
+        _status(tmp_path, 10, '0000000000004003')   # HUP, INT, TERM
+        _status(tmp_path, 11, '0000000000004002')   # INT, TERM: HUP kills it
+        assert catches_sighup(10, tmp_path) is True
+        assert catches_sighup(11, tmp_path) is False
+
+    def test_unreadable_counts_as_no(self, tmp_path):
+        from sigmond.log_cmd import catches_sighup
+        assert catches_sighup(12, tmp_path) is False
+        _status(tmp_path, 13, 'junk')
+        assert catches_sighup(13, tmp_path) is False
+
+
 class TestSendSighup:
-    def test_success(self, monkeypatch):
+    """units: name -> (MainPID, catches SIGHUP, exit code of the kill)"""
+
+    def _run(self, monkeypatch, units):
         import sigmond.log_cmd as mod
-        calls = []
+        kills = []
+
         def fake_run(cmd, **kw):
-            calls.append(cmd)
-            return mock.Mock(returncode=0)
+            pid, _, rc = units[cmd[-1]]
+            if cmd[1] == 'show':
+                return mock.Mock(returncode=0, stdout=f'{pid}\n')
+            kills.append(cmd)
+            return mock.Mock(returncode=rc)
+
         monkeypatch.setattr(mod.subprocess, 'run', fake_run)
-        failed = send_sighup(['foo.service', 'bar.service'])
+        monkeypatch.setattr(mod, 'catches_sighup',
+                            lambda pid: {p: c for p, c, _ in units.values()}[pid])
+        return send_sighup(list(units)), kills
+
+    def test_only_the_main_process_is_signalled(self, monkeypatch):
+        failed, kills = self._run(monkeypatch, {'foo.service': (10, True, 0)})
         assert failed == []
-        assert len(calls) == 2
+        assert kills == [['systemctl', 'kill', '--kill-who=main',
+                          '--signal=HUP', 'foo.service']]
+
+    def test_a_service_without_a_handler_is_left_alone(self, monkeypatch):
+        failed, kills = self._run(monkeypatch, {
+            'timestd-fusion.service': (11, False, 0),
+            'foo.service': (10, True, 0)})
+        assert failed == []
+        assert [k[-1] for k in kills] == ['foo.service']
+
+    def test_a_stopped_service_is_left_alone(self, monkeypatch):
+        failed, kills = self._run(monkeypatch, {'off.service': (0, True, 0)})
+        assert failed == [] and kills == []
 
     def test_partial_failure(self, monkeypatch):
-        import sigmond.log_cmd as mod
-        def fake_run(cmd, **kw):
-            unit = cmd[-1]
-            return mock.Mock(returncode=1 if 'bad' in unit else 0)
-        monkeypatch.setattr(mod.subprocess, 'run', fake_run)
-        failed = send_sighup(['good.service', 'bad.service'])
+        failed, _ = self._run(monkeypatch, {
+            'good.service': (10, True, 0), 'bad.service': (12, True, 1)})
         assert failed == ['bad.service']
+
+    def test_a_real_process_without_a_handler_survives(self, monkeypatch):
+        """No fake /proc: a Python child with the default SIGHUP action."""
+        import subprocess as sp
+        import sys
+        from sigmond.log_cmd import catches_sighup
+        wait = 'import signal,sys;{}print("up",flush=True);sys.stdin.read()'
+        for setup, want in (('', False),
+                            ('signal.signal(signal.SIGHUP,lambda *a:None);', True)):
+            p = sp.Popen([sys.executable, '-c', wait.format(setup)],
+                         stdin=sp.PIPE, stdout=sp.PIPE, text=True)
+            try:
+                assert p.stdout.readline() == 'up\n'
+                assert catches_sighup(p.pid) is want
+            finally:
+                p.communicate('')

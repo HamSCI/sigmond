@@ -54,7 +54,7 @@ instance) narrows the scope.
 | Command | Description |
 |---------|-------------|
 | `smd watch <target>` | Live tail for `wspr`, `psk`, `hfdl`, `chirp`, `codar`, `hf-tec`, `mag`, `meteor`, `superdarn`, `ka9q`, `radiod`, `uploads`, `verifier`, `usb`, `gpsdo` |
-| `smd admin log [<client>] [--files] [--level L]` | Follow journal (or `--files` for file logs); `--level` sets the client's level via `coordination.env` + SIGHUP |
+| `smd admin log [<client>] [--files] [--level L]` | Follow journal (or `--files` for file logs); `--level` records the client's level in `coordination.env`; the client takes it when it next starts |
 | `smd admin diag [net\|cpu-affinity\|cpu-freq]` | Network / CPU diagnostics; `cpu-freq --radiod-max-mhz N --other-max-mhz N --save` keeps the caps across reboots |
 | `smd admin web-front` | nginx on port 8000 in front of station-web, so the FRC dashboard answers at `/frc/`: `on`, `off`, `status` |
 | `smd admin validate` | Cross-client harmonization rules |
@@ -99,22 +99,29 @@ smd admin log psk-recorder --files
 
 ### Runtime log level
 
-Change a client's verbosity without restarting:
+Record the level you want, then restart the client so it takes it:
 
 ```bash
-smd admin log psk-recorder --level DEBUG
+sudo smd admin log psk-recorder --level DEBUG
+sudo smd restart psk-recorder
 ```
 
-This writes `PSK_RECORDER_LOG_LEVEL=DEBUG` to `/etc/sigmond/coordination.env`
-and sends SIGHUP to the client's systemd units.  The client re-reads the
-environment and adjusts its logger.  A raised level lasts 24 hours unless
-`--for DURATION` says otherwise; sigmond then restores the routine level.
+The first command writes `PSK_RECORDER_LOG_LEVEL=DEBUG` to
+`/etc/sigmond/coordination.env`, which the client's services read when they
+start.  DEBUG lasts 24 hours unless `--for DURATION` says otherwise; sigmond
+then writes the routine level back, and the client takes that at its next
+restart.
 
-To set a default level for all clients (no SIGHUP — restart or SIGHUP each
-client to apply):
+The restart interrupts the client's recording for a moment.
+
+hf-timestd's timing services don't read this setting.  Its own
+[debugging page](https://github.com/HamSCI/hf-timestd/blob/main/docs/DEBUGGING.md#27-log-verbosity)
+says how to change theirs.
+
+To set a default level for all clients:
 
 ```bash
-smd admin log --level WARNING
+sudo smd admin log --level WARNING
 ```
 
 ## Debugging
