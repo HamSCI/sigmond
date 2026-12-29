@@ -13,7 +13,7 @@ alike for Python, bash, C and unit files.
 Where names can't show the connection, the code says it, in a comment anywhere
 in the file (a page, with a heading if you like; several, with commas):
 
-    # Docs: docs/operator/troubleshooting.md#what-a-restart-touches
+    # Docs: docs/operator/troubleshooting.md#uploads-pending-and-growing
 
 `check` tests that the page and the heading exist.  `affected` lists such a page
 whenever that file changes.
