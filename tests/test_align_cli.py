@@ -687,6 +687,10 @@ def _quiet_live_stages():
         smd,
         _align_refresh_image_files=lambda tag, **kw: [],
         _align_bringup=lambda **kw: [],
+        # Lists the host's units.  On a busy machine systemctl was slow enough
+        # for subprocess to poll with time.sleep, which a test that counts
+        # sleeps saw (2026-12-29).
+        _align_warn_unit_load=lambda: None,
         # The unit moves read topology, checkouts and systemctl.
         _align_unit_moves=lambda *a, **kw: [],
         # The routing step runs a child smd as root (uniform routing).
