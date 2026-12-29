@@ -96,6 +96,7 @@ def align(smd, monkeypatch, tmp_path):
         'frc-contesting': NS(standard_with=('station-web', 'psk-recorder'), description='d'),
         'hf-tec': NS(standard_with=(), description='')})
     (tmp_path / 'suite/frc-contesting/.git').mkdir(parents=True)
+    (tmp_path / 'suite/frc-contesting/deploy.toml').write_text('x')
     wf.FRC_SNIPPET.write_text('x')
     wf.STATION_WEB_CONFIG.write_text('x')
     smd.topo = lambda **on: smd.TOPOLOGY_PATH.write_text(''.join(
@@ -144,6 +145,25 @@ def test_no_checkout_yet_enables_nothing(align, tmp_path):
     align.topo(station_web=True, psk_recorder=True)
     assert align.go(base=tmp_path / 'elsewhere') is False
     assert align.ran == []
+
+
+def test_a_checkout_without_units_is_left_off(align, tmp_path, capsys):
+    """K9TRV, 2026-12-28: frc-contesting stood on main, which has no
+    deploy.toml; align ran `systemctl enable` with no unit."""
+    (tmp_path / 'suite/frc-contesting/deploy.toml').unlink()
+    align.topo(station_web=True, psk_recorder=True)
+    assert align.go() is False
+    assert align.ran == [] and align.calls == []
+    assert not load_topology(align.TOPOLOGY_PATH).is_enabled('frc-contesting')
+    assert 'no deploy.toml' in capsys.readouterr().out
+
+
+def test_a_client_that_names_no_services_never_reaches_systemctl(align, monkeypatch, capsys):
+    monkeypatch.setattr(align, '_align_services', lambda: {})
+    align.topo(station_web=True, psk_recorder=True)
+    assert align.go() is True
+    assert align.ran == []
+    assert 'names no services' in capsys.readouterr().out
 
 
 @pytest.mark.parametrize('what', ['units', 'page'])

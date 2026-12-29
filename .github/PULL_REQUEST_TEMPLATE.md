@@ -7,4 +7,5 @@
 ## Docs travel with behavior ([sigmond CONTRIBUTING §14](https://github.com/HamSCI/sigmond/blob/main/CONTRIBUTING.md#14-docs-travel-with-behavior))
 - [ ] canonical page(s) updated: <!-- path(s) --> and their `Verified against:` bumped
 - [ ] **or** no doc impact (CLI surface, config keys, units, paths, wizard prompts, observable behavior unchanged)
+- [ ] the pages `docs-check` lists under "Pages to reread" were read: corrected, or still true
 - [ ] `docs-check` is green (link check; `Verified against` freshness)

@@ -251,7 +251,8 @@ class TestKa9qWebFootprint(unittest.TestCase):
 
     NAMES = ("SYSTEMD_SYSTEM", "GIT_BASE", "ETC_BASE", "VAR_LIB", "VAR_LOG",
              "USR_LOCAL_BIN", "WEB_ENV_DIR", "NGINX_SITE", "NGINX_LINK",
-             "NGINX_LEGACY_LINK", "NGINX_MARKER")
+             "NGINX_LEGACY_LINK", "NGINX_MAKE_SITE", "NGINX_MAKE_LINK",
+             "NGINX_MARKER")
 
     def setUp(self):
         import shutil
@@ -275,6 +276,8 @@ class TestKa9qWebFootprint(unittest.TestCase):
                     VAR_LOG=d / "var-log", USR_LOCAL_BIN=d / "bin",
                     WEB_ENV_DIR=self.env, NGINX_SITE=self.site,
                     NGINX_LINK=self.link, NGINX_LEGACY_LINK=self.legacy_link,
+                    NGINX_MAKE_SITE=self.site.with_name("nginx-ka9q-web.conf"),
+                    NGINX_MAKE_LINK=self.link.with_name("nginx-ka9q-web.conf"),
                     NGINX_MARKER=self.marker)
         self.saved = {n: getattr(uninstall, n, None) for n in self.NAMES}
         for n, v in vals.items():
@@ -364,6 +367,16 @@ class TestKa9qWebFootprint(unittest.TestCase):
         self.assertEqual(sorted(p.name for p in self.sysd.iterdir()),
                          ["other.service"])
         self.assertFalse(self.legacy_link.is_symlink())
+
+    def test_uninstall_removes_the_site_make_install_wrote(self):
+        self._lay_out()
+        site = self.site.with_name("nginx-ka9q-web.conf")
+        link = self.link.with_name("nginx-ka9q-web.conf")
+        site.write_text("server { listen 8081; }\n")
+        link.symlink_to(site)
+        self._run()
+        self.assertFalse(site.exists())
+        self.assertFalse(link.is_symlink())
 
     def test_keep_config_keeps_the_web_env_dir(self):
         # The env files hold each page's real port (final review C1): a

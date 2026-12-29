@@ -210,3 +210,68 @@ def test_install_keeps_modemmanager_off_the_switch():
     assert 'ENV{ID_MM_DEVICE_IGNORE}="1"' in rule and "ea60" in rule
     sh = (repo / "install.sh").read_text()
     assert "/etc/udev/rules.d/92-sigmond-vbus-switch.rules" in sh
+
+
+# ─── TAPR's own name and tools (github.com/TAPR/usb_power_switch) ────────────
+
+STOCK = ("/dev/serial/by-id/usb-Silicon_Labs_CP2104_USB_to_UART_Bridge_"
+         "Controller_02EBDC4F-if00-port0")
+RENAMED = "/dev/serial/by-id/usb-Silicon_Labs_TAPR_USB_Power_Switch_02EBDC4F-if00-port0"
+SWITCH = vs.Candidate(RENAMED, "02EBDC4F", "3-1", True)
+OTHER = vs.Candidate("/dev/ttyUSB1", "0ABC", "3-2")
+
+
+def test_taprs_name_marks_the_switch(tmp_path):
+    dev = tmp_path / "3-1"
+    (dev / "3-1:1.0" / "ttyUSB0").mkdir(parents=True)
+    for name, text in (("idVendor", "10c4"), ("idProduct", "ea60"),
+                       ("serial", "02EBDC4F"), ("product", "TAPR USB Power Switch")):
+        (dev / name).write_text(text + "\n")
+    (c,) = vs.candidates(tmp_path, tmp_path / "none")
+    assert (c.serial, c.named) == ("02EBDC4F", True)
+
+
+def test_a_declared_switch_is_found_after_it_is_renamed():
+    cfg = {"vbus_switch": {"0009002B03C4142E": STOCK}}
+    got = vs.pairing_for(cfg, "0009002B03C4142E", 2, found=[OTHER, SWITCH])
+    assert got == vs.Pairing(RENAMED, "declared")
+    assert vs.pairing_for(cfg, None, 0, found=[SWITCH]).tty == RENAMED
+
+
+def test_a_declared_switch_that_is_absent_is_not_swapped_for_another():
+    cfg = {"vbus_switch": {"0009002B03C4142E": STOCK}}
+    assert vs.pairing_for(cfg, "0009002B03C4142E", 1, found=[OTHER]).tty == STOCK
+
+
+def test_a_renamed_switch_declared_for_one_card_is_not_adopted_for_another():
+    cfg = {"vbus_switch": {"AAAA": STOCK}}
+    assert vs.pairing_for(cfg, "BBBB", 1, found=[SWITCH]) is None
+
+
+def test_the_named_switch_is_picked_out_among_other_cp2104s():
+    assert vs.pairing_for({}, "X", 1, found=[OTHER, SWITCH]) == vs.Pairing(RENAMED, "adopted")
+    twin = vs.Candidate("/dev/ttyUSB2", "0DEF", "3-3", True)
+    assert vs.pairing_for({}, "X", 1, found=[SWITCH, twin]) is None
+    assert vs.pairing_for({}, "X", 1, found=[OTHER, SWITCH], rejected=[RENAMED]).tty \
+        == OTHER.tty
+
+
+def test_our_open_and_usbps_ctl_lock_each_other_out():
+    """usbps_ctl.py opens with pyserial's exclusive=True, which is this flock."""
+    import fcntl
+    import os
+    import pty
+    master, slave = pty.openpty()
+    path = os.ttyname(slave)
+    try:
+        fcntl.flock(slave, fcntl.LOCK_EX | fcntl.LOCK_NB)    # theirs holds it
+        with pytest.raises(vs.SwitchError):
+            vs._open(path, vs._Tty())
+        fcntl.flock(slave, fcntl.LOCK_UN)
+        fd = vs._open(path, vs._Tty())                       # ours holds it
+        with pytest.raises(BlockingIOError):
+            fcntl.flock(slave, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        os.close(fd)
+    finally:
+        os.close(slave)
+        os.close(master)

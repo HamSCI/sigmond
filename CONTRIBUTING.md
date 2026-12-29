@@ -494,6 +494,15 @@ and PR to `main` — link check plus the (warn-only) `Verified against`
 freshness check, and in sigmond itself the doc pytest files too.
 `docs-conventions.md` §8 says the same thing from the docs side.
 
+To find the pages your change touches, ask the code: it lists each page that
+names something you changed, and where
+([docs-conventions.md §8a](docs/contributor/docs-conventions.md#8a-which-pages-does-this-change-touch)).
+Read those pages, and correct what is no longer true.
+
+```bash
+python3 scripts/docs-code-links.py affected
+```
+
 The one-command habit, from the repo root, before you open the PR:
 
 ```bash
