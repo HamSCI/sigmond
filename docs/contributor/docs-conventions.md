@@ -165,6 +165,49 @@ one-command habit that checks it live in
 — the PR template's checklist and the `docs-check` CI workflow now back
 it with a checked step, not just a convention.
 
+### 8a. Which pages does this change touch?
+
+`scripts/docs-code-links.py` connects pages to code by the names both use:
+commands, files, systemd units, settings and paths.  Run it before you open a
+pull request:
+
+```bash
+python3 scripts/docs-code-links.py affected     # pages to reread after your change
+python3 scripts/docs-code-links.py check        # names on a page that don't exist
+```
+
+Read each page that `affected` lists, at the lines it gives.  Correct it, or
+satisfy yourself that it still tells the truth.  No program can do that part: a
+sentence can be false though every name in it is real.  For instance, our
+troubleshooting page said for months that restarting one recorder restarts the
+radio.
+
+Names alone miss some connections.  Say those in the code, in a comment near the
+top of the file, in whatever comment style the language has:
+
+```text
+# Docs: docs/operator/troubleshooting.md#no-spots-on-wsprnet
+```
+
+Use a `Docs:` line where a page explains what the program is for, how to repair
+it, how to keep it secure, or how to write another like it.  One line per
+program is usually enough.  `check` fails when the page or the heading goes.
+
+When a page names something that isn't here on purpose, such as a retired
+command, put `<!-- docs-code: ignore smd log -->` on that line or the line above.
+
+The shared code graph carries the same links, so `graphify explain` on a program
+lists its pages, and on a page's heading, its code.
+
+Before each release, read the programs that no page mentions, and add a `Docs:`
+line or a page where one is missing.  Many need neither:
+
+```bash
+python3 scripts/docs-code-links.py unlinked
+```
+
+Both checks only warn for now.
+
 ## 9. Checking links and freshness
 
 From the sigmond repo root:

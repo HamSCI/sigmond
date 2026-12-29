@@ -34,6 +34,7 @@ A row marked ``local = 1`` is never shipped by any source (hs-uploader
 ``_local_rows``), so it keeps the age trim.
 """
 
+# Docs: docs/operator/troubleshooting.md#uploads-pending-and-growing
 from __future__ import annotations
 
 import sqlite3
