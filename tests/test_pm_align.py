@@ -3334,7 +3334,7 @@ def test_the_real_wizard_carries_the_console_menu():
 # With the station sign-in work the wizard writes sigmond-add-key; pm-align carries it to a
 # station set up before that, so its console menu item has a command to run.
 
-WIZ_V3102 = WIZ + """cat > /usr/local/sbin/sigmond-add-key <<'ADDKEYEOF'
+WIZ_SIGN_IN = WIZ + """cat > /usr/local/sbin/sigmond-add-key <<'ADDKEYEOF'
 #!/usr/bin/python3
 print("add key")
 ADDKEYEOF
@@ -3342,7 +3342,7 @@ ADDKEYEOF
 
 
 def test_desired_files_carries_add_key_when_the_wizard_has_it():
-    src = pm_align.Sources(FB_FULL, pm_align.render_wizard(WIZ_V3102, 100), {"pm-heartbeat.py": b"hb"})
+    src = pm_align.Sources(FB_FULL, pm_align.render_wizard(WIZ_SIGN_IN, 100), {"pm-heartbeat.py": b"hb"})
     files = {f.path: f for f in pm_align.desired_files(src, 100)}
     assert files["/usr/local/sbin/sigmond-add-key"].mode == 0o755
     assert files["/usr/local/sbin/sigmond-add-key"].content == b'#!/usr/bin/python3\nprint("add key")\n'
