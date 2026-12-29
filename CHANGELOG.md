@@ -10,7 +10,7 @@ what has run on real hardware.  A release that no station has yet installed says
 
 ---
 
-## sigmond v3.103 — blessed FILL-DATE
+## sigmond v3.103 — blessed 2026-12-29
 
 ### What moves, and why
 
