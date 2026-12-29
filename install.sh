@@ -29,6 +29,7 @@
 #      /etc/sigmond/catalog.toml holds host-specific overrides only)
 #  10. Builds /opt/git/sigmond/sigmond/venv with sigmond[tui] (Textual + Rich)
 #  11. Symlinks bin/smd into /usr/local/bin/smd (on every user's PATH)
+#      and the venv's ka9q (ka9q-python) into /usr/local/bin/ka9q
 #
 # After this script completes, bring the station up with one command:
 #   smd bringup dasi2 --callsign <CALL> --grid <GRID> --reporter <ID>
@@ -1405,6 +1406,22 @@ info "Installing smd → $INSTALL_SMD"
 $SUDO chmod a+x "$SMD_BIN"
 $SUDO ln -sf "$SMD_BIN" "$INSTALL_SMD"
 ok "smd installed at $INSTALL_SMD"
+
+# ka9q: ka9q-python's control program (`ka9q tui` does what ka9q-radio's
+# `control` does), out of sigmond's own venv, on every user's PATH.
+# A `ka9q` someone else put there stays theirs; ours, or a dangling link, is
+# replaced.  Never fails the install.
+KA9Q_BIN="$VENV_DIR/bin/ka9q"
+INSTALL_KA9Q="/usr/local/bin/ka9q"
+if [[ ! -x "$KA9Q_BIN" ]]; then
+    warn "no $KA9Q_BIN: 'ka9q' stays off the PATH"
+elif [[ -e "$INSTALL_KA9Q" && "$(readlink "$INSTALL_KA9Q" || true)" != "$KA9Q_BIN" ]]; then
+    warn "$INSTALL_KA9Q is not sigmond's; left alone (ours: $KA9Q_BIN)"
+elif $SUDO ln -sfn "$KA9Q_BIN" "$INSTALL_KA9Q"; then
+    ok "ka9q (control program: ka9q tui) installed at $INSTALL_KA9Q"
+else
+    warn "could not link $INSTALL_KA9Q"
+fi
 
 # Older installs put smd in /usr/local/sbin (root-only PATH on Debian).  Clean
 # that up so we don't leave two symlinks pointing at the same target — and so

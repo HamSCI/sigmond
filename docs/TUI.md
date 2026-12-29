@@ -149,7 +149,9 @@ to open it:
 - **SDR inventory**: opens the device editor.
 - **GPSDO live**: opens the device's detail view.
 - **ka9q-radio live**: suspends the TUI and runs ka9q-python's own
-  `ka9q tui <status> --ssrc <N>` on that channel.
+  `ka9q tui <status> --ssrc <N>` on that channel.  You can also type `ka9q tui`
+  in any shell and pick the radiod and the channel from its lists; it does the
+  job of ka9q-radio's `control`.
 
 ## 4. How the TUI runs a change
 
