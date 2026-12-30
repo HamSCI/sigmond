@@ -467,6 +467,9 @@ class _NginxHost:
         self.default.write_text("default site\n")
         monkeypatch.setattr(smd, "_NGINX_MARKER", self.marker)
         monkeypatch.setattr(smd, "_NGINX_DEFAULT_SITE", self.default)
+        # The retries stay; only their waits (40 s a package) go.
+        monkeypatch.setattr(smd, "_APT_INSTALL_WAITS",
+                            tuple(0 for _ in smd._APT_INSTALL_WAITS))
         monkeypatch.setattr(smd, "_run", self.run)
         monkeypatch.setattr(smd.shutil, "which",
                             lambda name, *a, **k:

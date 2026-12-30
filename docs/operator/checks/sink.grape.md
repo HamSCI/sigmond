@@ -49,6 +49,11 @@ The service crashes or does not exist. Tell the fleet admin.
 **`...; it starts once the SDR is plugged in`**
 See the bring-up check page.
 
+**WAIT: `... waits on dormant radiod`**
+The radio receiver was not plugged in, so sigmond has not started the radio.
+Plug the RX888 in, run `smd status`, then `smd adopt <name>` for the name it
+lists as adoptable.
+
 ## What to do
 
 Follow the line.

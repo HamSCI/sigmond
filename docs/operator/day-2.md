@@ -2,7 +2,7 @@
 
 > **Audience:** operator
 > **Status:** current
-> **Verified against:** sigmond 127fab9 on 2026-11-19 — storage ledger, F16 raw IQ, `smd archive add --upgrade` and dormant components checked against `smd <verb> --help`, commands/archive.py, hf-timestd's README and its ledger gate (b4fed24e); the dated 2026-08 sample outputs were not re-run. Earlier: sigmond 5554c6e on 2026-11-13 — verbs and flags against `smd <verb> --help`, archive section against commands/archive.py and hf-timestd b7f5a56 (archiver and prune timers), update section against bin/smd and update.py; sample outputs dated 2026-08 not re-run. Routing passages: sigmond 0d9e879 on 2026-11-13 — every spot goes to wsprdaemon.org, checked against uniform_routing.py, uploader_manifest.apply_proxying, upload.py, bin/smd `watch uploads` and wspr-recorder's hs_uploader_shim.py. Earlier: sigmond 913bfed on 2026-10-23 — sink words checked against commands/sink.py and commands/config.py (sink control step 2b part 2); earlier, at 007bf72 on 2026-10-10: remote-access words, the addresses the host relays and the keyboard note checked against commands/remote.py, the wizard's switch and the appliance's console panel and split console; held packages against sink_doors.py
+> **Verified against:** sigmond 1fa3fb2 on 2026-12-29 — the passages the documentation review of that day found wrong, checked against the code; no station contacted. Earlier: sigmond 127fab9 on 2026-11-19 — storage ledger, F16 raw IQ, `smd archive add --upgrade` and dormant components checked against `smd <verb> --help`, commands/archive.py, hf-timestd's README and its ledger gate (b4fed24e); the dated 2026-08 sample outputs were not re-run. Earlier: sigmond 5554c6e on 2026-11-13 — verbs and flags against `smd <verb> --help`, archive section against commands/archive.py and hf-timestd b7f5a56 (archiver and prune timers), update section against bin/smd and update.py; sample outputs dated 2026-08 not re-run. Routing passages: sigmond 0d9e879 on 2026-11-13 — every spot goes to wsprdaemon.org, checked against uniform_routing.py, uploader_manifest.apply_proxying, upload.py, bin/smd `watch uploads` and wspr-recorder's hs_uploader_shim.py. Earlier: sigmond 913bfed on 2026-10-23 — sink words checked against commands/sink.py and commands/config.py (sink control step 2b part 2); earlier, at 007bf72 on 2026-10-10: remote-access words, the addresses the host relays and the keyboard note checked against commands/remote.py, the wizard's switch and the appliance's console panel and split console; held packages against sink_doors.py
 > **Canonical for:** day-2 operation — what healthy looks like, the weekly check, updates, power loss
 
 The station is meant to be boring. It runs itself, it restarts itself after a
@@ -18,8 +18,8 @@ This page is that five minutes. Words you don't recognise are in the
 
 ## The four windows
 
-Four web pages, from any computer on the same network as the station. None
-need a login except Proxmox. You do not have to look at all four every week —
+The station's web pages, from any computer on the same network as the station. None
+need a login except Proxmox. You do not have to look at them all every week —
 step 1 of [the weekly check](#the-weekly-five-minute-check) covers most of it —
 but these are where "is it actually working?" is answered with your own eyes. The
 console panel prints these addresses for your station.
@@ -27,7 +27,8 @@ console panel prints these addresses for your station.
 | Window | Address | What "good" looks like |
 |---|---|---|
 | **Live receiver** (ka9q-web) | `http://<host address>:8081` | A waterfall with **signals in it** — bright horizontal traces, not a flat empty wash. This is the one page that proves the antenna, the [RX888](glossary.md) and [radiod](glossary.md) are all doing their jobs ([INSTALL.md §9](https://github.com/HamSCI/sigmond-proxmox/blob/main/INSTALL.md#9-fifteen-minutes-later--check-its-alive)). |
-| **Timing dashboard** (hf-timestd) | `http://<host address>:8000` | The page loads and its health/metrology panels show **recent** timestamps and a current timing tier — the same tier `smd status` prints. (`hf-timestd/docs/REQUIREMENTS.md` `HFT-F-050`: a FastAPI dashboard on port 8000 serving station/health/metrology/stability/propagation routes.) |
+| **Station pages** (station-web) | `http://<host address>:8000` | The front page says how the station is doing. **Check** lists each thing that should work, and what to do if it doesn't. The timing page shows the current timing tier, the same one `smd status` prints. |
+| **Contesting** (frc-contesting) — where installed | `http://<host address>:8000/frc/` | Band openings, drawn from the spots your own station hears. Useful for contesting and DXing. To turn it off: `smd disable frc-contesting`. |
 | **Magnetometer dashboard** (gmag-webui) — only if you have an RM3100 | `http://<host address>:8082` | A trace that **moves**. Geomagnetic field readings always wiggle; a dead-flat unchanging line is a stuck sensor, not a quiet day. Report it. (Port: `lib/sigmond/gmag_webui.py`, `PORT = 8082`.) |
 | **Proxmox** (the `[host]`) | `https://<host address>:8006` | Your one [decoder VM](glossary.md) — the one named after your [designator](glossary.md) — shows **running**. That is all you ever need Proxmox for. |
 
@@ -69,7 +70,8 @@ read-only and harmless to run weekly, it just prints the same housekeeping
 findings every time on a healthy station. `[VM]`:
 
 ```bash
-smd status                      # step 1
+smd check                       # step 1 — one line per thing that should work
+smd status                      # step 1 — every unit, if a line above needs a closer look
 #                                 step 2: look yourself up on wsprnet / pskreporter
 df -h /                         # step 3
 smd doctor                      # step 4 — read-only; never add --fix
@@ -77,13 +79,19 @@ smd doctor                      # step 4 — read-only; never add --fix
 
 ### 1. `smd status` — is everything running?
 
-This is the one command to know. It walks every installed client, prints each
+Start with `smd check`. It prints one line for each thing that should work.
+`ok` needs nothing, `wait` needs time, and `FAIL` says what to do. Each line has
+[its own page](checks/README.md). If every line reads `ok`, you can go on to
+step 2.
+
+`smd status` shows the detail. It walks every enabled client, prints each
 systemd unit with a ✓ or ✗, then adds the CPU-affinity summary, the timing
 judge, and the network check.
 
 **A few ✗ and ⚠ are normal.** Here is real, lightly trimmed output from
 **AC0G/B4** — a healthy production station, and one of the two
-[canary](glossary.md) stations — captured 2026-08-23:
+[canary](glossary.md) stations — captured 2026-08-23. A newer
+station prints more: see the list after the sample.
 
 ```text
 sudo: a password is required
@@ -116,14 +124,14 @@ sudo: a password is required
     ✓  mag-recorder.service: active
 
   meteor-scatter:
-    ✓  meteor-scatter@AC0G=B4.service: active
+    ✓  meteor-scatter@AC0G-B4.service: active
     ✓  meteor-scatter@my-rx888.service: active [orphaned]
 
   psk-recorder:
-    ✓  psk-recorder@AC0G=B4.service: active
+    ✓  psk-recorder@AC0G-B4.service: active
 
   wspr-recorder:
-    ✓  wspr-recorder@AC0G=B4.service: active
+    ✓  wspr-recorder@AC0G-B4.service: active
 
   ...  (1 more client block: igmp-querier — ✓)
 
@@ -153,6 +161,14 @@ sudo: a password is required
             finish:  smd config hf-timestd edit   (records locally regardless)
   ...  (1 more: the same ⚠ for mag-recorder)
 ```
+
+Since that capture, `smd status` also prints:
+
+- the release the station runs;
+- **action needed** — do what each line says;
+- **adoptable** — a component that waits for you to start it with `smd adopt`,
+  usually after you plug in its hardware;
+- how often services restarted, and any the kernel stopped for lack of memory.
 
 A station with fewer optional parts prints a few lines b4 does not. Here are
 the ones dasi002 — a testbed with no magnetometer, no dual-frequency GNSS and no
@@ -195,8 +211,9 @@ meteor-scatter, psk-recorder, wspr-recorder); dasi002 printed 7 blocks and
 **2** (hf-timestd, mag-recorder). The glyph rules below apply only to clients
 that print one.
 
-**Every ✗ and ⚠ in either output is normal today** — except `mag-recorder`'s
-`failed`, which is the one genuine finding on that station. Here is why, line by
+**Every ✗ and ⚠ in either output was normal** — except `mag-recorder`'s
+`failed`. A current station with no magnetometer shows `inactive` there, and
+`failed` means a real fault. Here is why, line by
 line:
 
 | Line | Normal? | Why |
@@ -236,9 +253,8 @@ line:
 
    **Where to chase a `failed` unit: start with that client's own section.**
    `mag-recorder` → [troubleshooting.md → *Magnetometer flat line, or mag-recorder says failed*](troubleshooting.md#magnetometer-flat-line-or-mag-recorder-says-failed),
-   which separates "this station has no sensor" (normal, nothing to do) from "the
-   sensor died" in one command. dasi002's `✗ mag-recorder.service: failed` is the
-   first of those. Any **other** client showing `failed` — and any client at all
+   which tells a station that never had a sensor (`inactive`, normal) from one
+   whose sensor stopped answering (`failed`). Any **other** client showing `failed` — and any client at all
    if the machine has just lost power — goes to
    [troubleshooting.md → *After a power cut everything is back except one client*](troubleshooting.md#after-a-power-cut-everything-is-back-except-one-client),
    which is the general "one unit is down" tree despite its name.
@@ -424,12 +440,12 @@ explanation sits in the closing blockquote of
 ### 3. Disk — `df -h /`
 
 The one number that can quietly destroy data. Two layers watch it. Sigmond's
-*storage ledger* (`sigmond-storage.timer`, every two minutes) measures each
+*storage ledger* (`sigmond-storage.timer`, every ten minutes) measures each
 store, shares the space between clients, and asks each one to trim when a store
-fills. `smd storage status` shows what it sees and what it asked. While a fresh
-ledger manages hf-timestd, the ledger decides retention, and hf-timestd's
-percentage rules below step aside, except the 95 % emergency rule. On a station
-without the ledger, hf-timestd's rules decide everything. hf-timestd records
+fills. `smd storage status` shows what it sees and what it asked. While the
+ledger runs, it decides what to keep. It reaches its last stage at 95 %, and
+hf-timestd stops writing at 98 %. On a station without the ledger, hf-timestd's
+own rules in the table below decide everything. hf-timestd records
 raw IQ continuously and manages its own eviction, with percentage-based safety
 nets for when *something else* fills the disk
 (`hf-timestd/src/hf_timestd/core/resource_guardian.py`):
@@ -437,8 +453,8 @@ nets for when *something else* fills the disk
 | `Use%` on `/` | What happens |
 |---|---|
 | under 80% | Normal. Nothing to do. |
-| **80%** | hf-timestd logs a warning (`DISK_WARN_PERCENT = 80.0`). Worth mentioning to your fleet admin. |
-| **95%** | Hard stop: hf-timestd **pauses all writes and alerts immediately** (`DISK_HARD_STOP_PERCENT = 95.0`) — *no data is deleted at this point*. Only if the disk is **still** ≥95% ten minutes later (`EVICT_GRACE_SEC = 600.0`) does it begin **deleting your oldest recordings** — smallest regenerable unit first — until the disk is back under 90% (`EVICT_LOW_WATER_PERCENT = 90.0`). See the note below the table: the ten-minute grace is new as of 2026-08-22. |
+| **80%** | Tell your fleet admin. |
+| **95%** without the ledger, **98%** with it | Hard stop: hf-timestd **pauses all writes and alerts immediately** (`DISK_HARD_STOP_PERCENT = 95.0`) — *no data is deleted at this point*. Only if the disk is **still** ≥95% ten minutes later (`EVICT_GRACE_SEC = 600.0`) does it begin **deleting your oldest recordings** — smallest regenerable unit first — until the disk is back under 90% (`EVICT_LOW_WATER_PERCENT = 90.0`). See the note below the table: the ten-minute grace is new as of 2026-08-22. |
 
 **The ten-minute grace period is new.** Before 2026-08-22 the guardian evicted
 **on the crossing**, immediately — which is why you may hear that DASI002 lost an
@@ -500,10 +516,10 @@ size a drive.
 
 The raw IQ holds everything the station heard, at full 24 kHz bandwidth. When a
 solar flare, an eruption or a travelling disturbance comes along, that record
-lets you go back and look. The station keeps it only briefly, though. A daily
-timer (`timestd-prune.timer`, 03:00 UTC plus a random delay of up to 30 minutes) runs
-`hf-timestd/scripts/prune-old-data.sh`, and in practice B4 and ND each held only
-yesterday and today (measured 2026-10-31). The 10-08 and 10-10 M6 flares showed
+lets you go back and look. The station keeps it only briefly, though. Every hour
+(`sigmond-storage-expire.timer`) sigmond asks hf-timestd to drop its oldest raw
+IQ. Before that timer took over, B4 and ND each held only yesterday and today
+(measured 2026-10-31). The 10-08 and 10-10 M6 flares showed
 up plainly in every product, but by the time anyone looked, their IQ had gone.
 Only the 10 Hz GRAPE copy survived, on PSWS.
 
@@ -695,7 +711,7 @@ then names the held components and moves none of them. A line such as
 does not mean everything runs the newest code. Your fleet admin releases a hold
 with `smd update --unpin`, so leave that flag alone too.
 
-**What differs from the release.** `smd check` ends with a `drift` line. A
+**What differs from the release.** `smd check` prints a `drift` line. A
 daily timer writes the station's drift report, and the line reads it. It shows
 `ok` when nothing needs action, and `FAIL` with the first fault and its fix when
 something does. Run `smd align` with no flags to see every difference, each with
@@ -862,9 +878,11 @@ restarts the recorders itself. Full steps:
 > **On hold.** Since v3.84 (2026-10-29) the setup wizard no longer asks about
 > the heartbeat, and it switches off both heartbeat timers, in the VM and on
 > the host. A station installed since then sends no heartbeat. An older
-> station keeps sending one until someone reruns its wizard. HamSCI plans a
-> new way to report station status, over the same upload path that already
-> carries the data; it has not shipped. The rest of this section describes a
+> station keeps sending one until someone reruns its wizard. A station with the
+> heartbeat on also sends a status row by the path the spots take. Every
+> station with the daily drift timer on reports once a day how its software
+> differs from the release; `smd config station --participate off` keeps that
+> report at home. The rest of this section describes a
 > station that still sends a heartbeat.
 
 Every **5 minutes**, your station assembles a small status record and ships it
@@ -956,11 +974,12 @@ hand; pressing Enter at the PSWS station ID skips PSWS.
 
 ## When it goes wrong
 
-Send your fleet admin these four outputs plus your designator and grid square
+Send your fleet admin these five outputs plus your designator and grid square
 — the same set the [operator front page](README.md#getting-help--what-to-send)
 asks for. `[VM]`:
 
 ```bash
+smd check
 smd doctor
 smd status
 smd version

@@ -52,13 +52,19 @@ hand; sigmond keeps it. The parity part appears only when the build's check
 against WSJT-X did not pass. Nothing to do unless that choice was not yours
 ([day-2.md, "Holding a decoder build by hand"](../day-2.md#holding-a-decoder-build-by-hand)).
 
+**WAIT: `... waits on dormant radiod`**
+The radio receiver was not plugged in, so sigmond has not started the radio.
+Plug the RX888 in, run `smd status`, then `smd adopt <name>` for the name it
+lists as adoptable.
+
 ## What to do
 
 Follow the line.
 
 ## Where to look closer
 
-Run `smd watch wspr` in the VM. It shows each upload batch to WSPRnet.
+Run `smd watch wspr` in the VM. It shows the spots decoded in each
+two-minute cycle. For uploads run `smd watch uploads`.
 
 ## Two further FAIL lines
 

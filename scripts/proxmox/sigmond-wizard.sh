@@ -4938,7 +4938,7 @@ gexec 20 "H=\$(getent passwd sigmond | cut -d: -f6); [ -n \"\$H\" ] || H=/home/s
 # gpsdo: operator CLI probes (gpsdo-monitor status / smd gpsdo) open
 # /dev/hidraw* directly (hamsci lacked it on b4, 2026-08-13 — bench
 # probes needed sudo)
-gexec 30 "for u in hamsci sigmond; do for g in sigmond timestd pskrec wsprrec radio gpsdo; do getent group \$g >/dev/null && usermod -aG \$g \$u; done; done; true" \
+gexec 30 "for u in hamsci sigmond; do for g in sigmond timestd pskrec wsprrec chirprec radio gpsdo; do getent group \$g >/dev/null && usermod -aG \$g \$u; done; done; true" \
     || say "WARN: could not add operator accounts to service groups"
 HASH=$(getent shadow root | cut -d: -f2)
 if [ -n "$HASH" ] && [ "$HASH" != "*" ] && [ "$HASH" != "!" ]; then

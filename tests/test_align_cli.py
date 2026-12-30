@@ -686,7 +686,12 @@ def _quiet_live_stages():
     return mock.patch.multiple(
         smd,
         _align_refresh_image_files=lambda tag, **kw: [],
+        _align_grant_operator_groups=lambda **kw: None,
         _align_bringup=lambda **kw: [],
+        # Lists the host's units.  On a busy machine systemctl was slow enough
+        # for subprocess to poll with time.sleep, which a test that counts
+        # sleeps saw (2026-12-29).
+        _align_warn_unit_load=lambda: None,
         # The unit moves read topology, checkouts and systemctl.
         _align_unit_moves=lambda *a, **kw: [],
         # The routing step runs a child smd as root (uniform routing).
@@ -2626,6 +2631,7 @@ class AlignMakeLiveApplyTests(unittest.TestCase):
             m_record, m_history = _apply_patches(
                 st, rel=APPLY_REL, live=LIVE_ALIGNED,
                 _align_refresh_image_files=m_images, _align_bringup=m_bringup,
+                _align_grant_operator_groups=mock.MagicMock(),
                 _align_restart=m_restart, _align_fast_checks=m_checks,
                 _align_services=mock.Mock(return_value=services or {"hf-timestd": ["hf-a.service"]}),
                 _align_staleness=mock.Mock(return_value=staleness or _staleness(
