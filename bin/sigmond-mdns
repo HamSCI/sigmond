@@ -16,6 +16,8 @@ So, on a timer:
 A registered-but-stopped instance publishes nothing, so its name must not be
 expected: on AI6VN-PM (2026-10-31) a second RX888 pinned to a stopped instance
 made this watchdog restart the running radiod every 20 minutes.
+The names are asked of avahi itself, so a station with a poor internet link is
+not mistaken for one that lost its records (KPH1, 2026-12-29).
 A name that does not resolve while avahi runs gets a second look
 CONFIRM_WAIT_S later before anything restarts: one getent miss once restarted
 a healthy radiod on KPH2 (2026-12-25).
@@ -45,6 +47,7 @@ import importlib.machinery
 import importlib.util
 import json
 import re
+import shutil
 import subprocess
 import sys
 import time
@@ -170,9 +173,40 @@ def declared_names() -> List[str]:
     return names
 
 
+def _getent_finds(name: str) -> bool:
+    return _run(["getent", "hosts", name], timeout=10).returncode == 0
+
+
+def _avahi_finds(name: str) -> bool:
+    """Ask avahi itself, twice at most.  The tool exits 0 even when it finds
+    nothing, so only a printed address counts."""
+    for _ in range(2):
+        r = _run(["avahi-resolve-host-name", "-4", name], timeout=10)
+        if r.returncode == 0 and len(r.stdout.split()) == 2:
+            return True
+    return False
+
+
 def unresolved(names: Sequence[str]) -> List[str]:
-    return [n for n in names
-            if _run(["getent", "hosts", n], timeout=10).returncode != 0]
+    """The names avahi does not have.  Not getent: nss-mdns first sends a DNS
+    query for ``local.`` upstream, so a lost packet or a dead uplink looked like
+    lost records and restarted a healthy radiod (KPH1, 2026-12-29).  getent
+    only where avahi-utils is not installed."""
+    finds = _avahi_finds if shutil.which("avahi-resolve-host-name") else _getent_finds
+    return [n for n in names if not finds(n)]
+
+
+def note_getent(names: Sequence[str], st: dict) -> None:
+    """The recorders look names up the getent way.  When avahi has a name and
+    getent does not find it, restarting radiod cannot help: say so once, and
+    once when it ends."""
+    failing = [n for n in names if not _getent_finds(n)]
+    if failing and not st.get("getent_failing"):
+        _log(f"WARNING: avahi has {' '.join(failing)} but getent does not find it, so a recorder "
+             f"starting now may not either — check this host's DNS; radiod is left running")
+    elif not failing and st.get("getent_failing"):
+        _log("getent finds every radiod status name again")
+    st["getent_failing"] = failing
 
 
 def active_radiod_units() -> List[str]:
@@ -315,6 +349,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         if st.get("unhealthy_since"):
             _log(f"recovered: {d.reason}")
         st["unhealthy_since"] = None
+        if not missing:
+            note_getent(names, st)
         save_state(st)
         if args.report or args.dry_run:
             _log(d.reason)
