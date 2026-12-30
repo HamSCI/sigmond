@@ -7393,6 +7393,8 @@ _PRELOAD_MODULES = {
               # _align_follow_devices: readiness and the seen-before
               # evidence, and hardware's own lazy imports
               'sigmond.drift.devices', 'sigmond.hardware',
+              # check's missing-magnetometer line asks devices.seen_before
+              'sigmond.drift.publish', 'sigmond.hamsci_sink',
               'sigmond.archive_health', 'sigmond.commands.check',
               'sigmond.radiod_publish', 'sigmond.radiod_rename',
               'sigmond.sdr_map', 'sigmond.station_role',
