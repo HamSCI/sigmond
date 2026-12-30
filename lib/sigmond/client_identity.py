@@ -1255,10 +1255,27 @@ class Drift:
                     or self.station_notes)
 
 
+#: A coordinate in a sentence: 38.93, -92.123456.
+_COORDINATE = re.compile(r'(?<![\w.])-?\d{1,3}\.\d{2,}(?![\w.])')
+
+
+def without_position(text: str) -> str:
+    return _COORDINATE.sub('(hidden)', text)
+
+
+def _changed(c) -> str:
+    if c.role in ('lat', 'lon'):
+        return f'{c.key} is not the station\'s'
+    return f'{c.key} {_fmt(c.old)} -> {_fmt(c.new)}'
+
+
 def drift(root: Path = Path('/'), base: Optional[Path] = None) -> Drift:
-    """Read-only: which clients disagree with the station, and placeholders."""
+    """Read-only: which clients disagree with the station, and placeholders.
+
+    `smd validate` prints these lines and the station's web page shows them to
+    anyone, so no position appears here.  `smd config reconcile` prints one."""
     pl = plan(root, base)
-    d = Drift(station_notes=list(pl.notes))
+    d = Drift(station_notes=[without_position(n) for n in pl.notes])
     for f in pl.files:
         if f.unreadable:
             d.unreadable.append(f.shown)
@@ -1269,11 +1286,10 @@ def drift(root: Path = Path('/'), base: Optional[Path] = None) -> Drift:
         if f.changes:
             d.files_out_of_step += 1
             d.items.append(f'{f.component} {f.shown}: '
-                           + ', '.join(f'{c.key} {_fmt(c.old)} -> {_fmt(c.new)}'
-                                       for c in f.changes))
+                           + ', '.join(_changed(c) for c in f.changes))
         for n in f.notes:
             if n not in ('absent',) and 'seed for a new instance' not in n:
-                d.notes.append(f'{f.component} {f.shown}: {n}')
+                d.notes.append(f'{f.component} {f.shown}: {without_position(n)}')
     return d
 
 

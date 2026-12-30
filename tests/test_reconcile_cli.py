@@ -520,3 +520,16 @@ def test_review7_metrology_restarts_only_when_the_envs_changed():
     s = SITE_TIMING
     gen = s.index('case "$GEN" in')
     assert 'RESTART_METROLOGY=1' in s[gen:s.index('esac', gen)]
+
+
+def test_validate_rule_never_prints_the_position(tmp_path):
+    """The station's web page shows this message to anyone (AC0G-B4,
+    2026-12-30); `smd config reconcile` still shows the numbers."""
+    root = n0ax_station(tmp_path)
+    (root / 'etc/sigmond/coordination.toml').write_text(
+        '[host]\ncall = "N0AX"\ngrid = "EM47jw"\nlat = 41.3912345\nlon = -75.6612345\n')
+    d = ci.drift(root=root)
+    said = ' '.join(d.items + d.placeholders + d.notes + d.station_notes)
+    assert 'lat' in said                     # it still says which keys are wrong
+    import re
+    assert not re.search(r'[1-9]\d?\.\d\d', said), said
