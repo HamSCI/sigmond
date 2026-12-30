@@ -3015,14 +3015,15 @@ class AlignMakeLiveApplyTests(unittest.TestCase):
     # and for ka9q-web, which runs from a .socket: neither has a .service unit, and "no
     # units" counted as down for ever. ---
 
-    def _carry_failed(self, component, services, enabled, active):
+    def _carry_failed(self, component, services, enabled, active, disabled=()):
         def fake_run(argv, **kw):
             if argv[:2] == ["systemctl", "is-active"]:
                 up = argv[-1] in active
                 return subprocess.CompletedProcess(argv, 0 if up else 3,
                                                    "active\n" if up else "inactive\n", "")
             if argv[:2] == ["systemctl", "show"]:
-                return subprocess.CompletedProcess(argv, 0, "UnitFileState=enabled\nConditionResult=yes\n", "")
+                state = "disabled" if argv[2] in disabled else "enabled"
+                return subprocess.CompletedProcess(argv, 0, f"UnitFileState={state}\nConditionResult=yes\n", "")
             return subprocess.CompletedProcess(argv, 0, "", "")
         prior = dict(_LIVE_PASSED, restarted=[], failed=[component])
         return self._quiet_run(prior, extra_patches=[
@@ -3047,6 +3048,24 @@ class AlignMakeLiveApplyTests(unittest.TestCase):
                                         {"ka9q-web"}, set())
         self.assertEqual(m["record_live"].call_args[0][1]["failed"], ["ka9q-web"])
         self.assertEqual(rc, 1)
+
+    def test_a_socket_the_operator_disabled_does_not_hold_the_failure(self):
+        two = {"ka9q-web": ["ka9q-web-x.socket", "ka9q-web-y.socket"]}
+        rc, out, m = self._carry_failed("ka9q-web", two, {"ka9q-web"}, {"ka9q-web-x.socket"},
+                                        disabled={"ka9q-web-y.socket"})
+        self.assertEqual(m["record_live"].call_args[0][1]["failed"], [])
+
+    def test_with_every_socket_disabled_nothing_listens_and_the_failure_stays(self):
+        rc, out, m = self._carry_failed("ka9q-web", {"ka9q-web": ["ka9q-web-x.socket"]}, {"ka9q-web"},
+                                        set(), disabled={"ka9q-web-x.socket"})
+        self.assertEqual(m["record_live"].call_args[0][1]["failed"], ["ka9q-web"])
+
+    def test_an_empty_topology_file_switches_nothing_off(self):
+        with tempfile.TemporaryDirectory() as d:
+            topo = Path(d) / "topology.toml"
+            topo.write_text("")
+            with mock.patch.object(smd, "TOPOLOGY_PATH", topo):
+                self.assertIsNone(smd._align_enabled_names())
 
     def test_a_carried_failure_of_an_enabled_component_without_units_stays(self):
         rc, out, m = self._carry_failed("psk-recorder", {}, {"psk-recorder"}, set())
