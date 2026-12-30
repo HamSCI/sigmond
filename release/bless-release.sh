@@ -1015,25 +1015,15 @@ _tag_plan(){ # _tag_plan <label> <repo> <commit>: what --apply does with that re
         echo "$1: cut annotated tag $VERSION at ${3:0:12} and push it to origin"
     fi
 }
-if [ $APPLY -eq 0 ]; then
-    say "DRY RUN -- would tag: $(_tag_plan sigmond "$SIGMOND_REPO" "$SIG_COMMIT"); $(_tag_plan 'image repo' "$PX_REPO" "$PX_COMMIT")"
-    say "DRY RUN -- would create Release $VERSION on $GH_REPO${MIRROR_SLUG:+ and on $MIRROR_SLUG (--mirror)} attaching:"
-    say "  $(basename "$MANIFEST")"
-    say "  $(basename "$SHAFILE")"
-    say "DRY RUN -- would also publish $(basename "$INSTR_MD"), $(basename "$INSTR_HTML") and $(basename "$CL_PUB") beside the image at every publish target (from origin/main)"
-    say "DRY RUN -- the release notes would open with CHANGELOG.md's $VERSION section, under \"What's new\""
-    if [ -n "$FLASHER" ]; then say "DRY RUN -- and sigmond-flash-latest.sh from image commit $FLASHER_AT (sha256 $FLASHER_SHA), under its fixed name"; else say "DRY RUN -- ${FLASHER_NOTE:-no flasher}"; fi
-    say "Re-run with --apply to publish. Creating a public Release is outward-facing and requires explicit human authorization."
-    exit 0
-fi
-
-# ---- --apply: build notes, self-check, confirm, tag, publish
+# ---- build the notes and check them for leaks, on a dry run too: v3.103's dry run
+# passed on 2026-12-29, and its --apply then refused over an address in the notes.
+# Then, with --apply only: confirm, tag, publish.
 # HamSCI/sigmond and the image repo are PUBLIC. Release notes reference the
 # image by filename and sha256 only -- never a host, path, IP, or username.
 
 # The publish step sources publish-lib.sh from the image repo.  Find out now,
 # before anything is tagged, rather than after the Release exists.
-if [ ! -r "$PUBLISH_LIB" ]; then
+if [ $APPLY -eq 1 ] && [ ! -r "$PUBLISH_LIB" ]; then
     say "FATAL: no publish library at $PUBLISH_LIB (set PUBLISH_LIB or PROXMOX_REPO) -- refusing before anything is tagged or published"
     exit 1
 fi
@@ -1406,6 +1396,18 @@ else
     say "leakage self-check clean (commits and CHANGELOG.md section: no hard-stop or flagged shapes matched)"
 fi
 rm -f "$CHANGELOG_FILE"
+
+if [ $APPLY -eq 0 ]; then
+    say "DRY RUN -- would tag: $(_tag_plan sigmond "$SIGMOND_REPO" "$SIG_COMMIT"); $(_tag_plan 'image repo' "$PX_REPO" "$PX_COMMIT")"
+    say "DRY RUN -- would create Release $VERSION on $GH_REPO${MIRROR_SLUG:+ and on $MIRROR_SLUG (--mirror)} attaching:"
+    say "  $(basename "$MANIFEST")"
+    say "  $(basename "$SHAFILE")"
+    say "DRY RUN -- would also publish $(basename "$INSTR_MD"), $(basename "$INSTR_HTML") and $(basename "$CL_PUB") beside the image at every publish target (from origin/main)"
+    say "DRY RUN -- the release notes would open with CHANGELOG.md's $VERSION section, under \"What's new\""
+    if [ -n "$FLASHER" ]; then say "DRY RUN -- and sigmond-flash-latest.sh from image commit $FLASHER_AT (sha256 $FLASHER_SHA), under its fixed name"; else say "DRY RUN -- ${FLASHER_NOTE:-no flasher}"; fi
+    say "Re-run with --apply to publish. Creating a public Release is outward-facing and requires explicit human authorization."
+    exit 0
+fi
 
 # Human confirmation -- the only backstop that covers what the shapes above
 # cannot (see "Known gaps" in the comment above). Read from /dev/tty
