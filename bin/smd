@@ -9104,6 +9104,36 @@ def _align_component_units(component, services) -> list:
     return _align_service_units(units or [])
 
 
+def _align_enabled_names():
+    """The components this station's topology enables, or None when it cannot
+    be read, there is none (the loader would answer with defaults), or it
+    enables nothing: a truncated file parses too, and no station runs nothing."""
+    if not TOPOLOGY_PATH.exists():
+        return None
+    try:
+        return set(_enabled_components(_load_topology(TOPOLOGY_PATH))) or None
+    except (OSError, ValueError):
+        return None
+
+
+def _align_unitless_is_fine(component, services) -> bool:
+    """True when a component whose restart failed on an earlier run has no
+    `.service` unit now for a good reason: the station has since switched it
+    off, or it runs from `.socket` units, at least one listens, and the operator
+    disabled any that does not.
+
+    K3LR, 2026-12-29: codar-sounder, retired, and ka9q-web, now socket-only,
+    were carried as down on every later run.  Each align exited 1, and never
+    reached the step that turns on the FRC dashboard."""
+    enabled = _align_enabled_names()
+    if enabled is not None and component not in enabled:
+        return True
+    sockets = [u for u in services.get(component) or [] if str(u).endswith('.socket')]
+    listening = [u for u in sockets if _align_is_active(u, run=subprocess.run)]
+    return bool(listening) and all(
+        _align_idle_by_design(u, run=subprocess.run) for u in sockets if u not in listening)
+
+
 def _align_recheck_units(components, services) -> list:
     """The `.service` units, active now, of ``components`` — a previous live
     block's ``restarted`` list, whose checks never finished or failed
@@ -11977,8 +12007,9 @@ def _align_make_live(args, rel, move_steps, *, base, catalog, now,
     # ``restarted`` + ``failed`` lists with any resolved unit still not
     # active now is a failure of THIS run, loud, so no later run calls the
     # station aligned while it is down.  A component with no resolvable
-    # unit at all (e.g. an uninstalled checkout) counts as down too — there
-    # is nothing here to confirm it recovered.
+    # `.service` at all (e.g. an uninstalled checkout) counts as down too —
+    # there is nothing here to confirm it recovered — unless it is switched
+    # off now, or runs from a socket that listens (_align_unitless_is_fine).
     still_down = []
     carryforward_notes = []
     if prior_live is not None and not _align_live_passed(prior_live):
@@ -11990,7 +12021,7 @@ def _align_make_live(args, rel, move_steps, *, base, catalog, now,
             units = _align_component_units(c, services)
             down_units = [u for u in units if not _align_is_active(u, run=subprocess.run)
                           and not _align_idle_by_design(u, run=subprocess.run)]
-            if not units or down_units:
+            if down_units or (not units and not _align_unitless_is_fine(c, services)):
                 still_down.append(c)
             for u in down_units:
                 carryforward_notes.append(
