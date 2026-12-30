@@ -511,6 +511,10 @@ python3 scripts/docs-linkcheck.py docs README.md CONTRIBUTING.md CLAUDE.md && \
   .venv/bin/pytest tests/test_docs_links.py tests/test_docs_cli_table.py tests/test_docs_freshness.py -q
 ```
 
+To have git do this before every push, install the hook from hamsci-ops: `bin/docs-prepush install`.
+It stops a push that carries a broken link or a command with no row in `docs/COMMANDS.md`, and lists the
+pages to reread.  `git push --no-verify` goes around it.
+
 Zero broken links and all three test files green is the bar. See
 [`docs/contributor/docs-conventions.md`](docs/contributor/docs-conventions.md)
 §2–§4 for what "canonical page" and "pointer file" mean, and
