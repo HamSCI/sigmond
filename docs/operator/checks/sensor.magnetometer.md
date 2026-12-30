@@ -39,6 +39,13 @@ adapter. Nothing runs, and the magnetometer page line does not appear. After
 you plug in a sensor, `smd status` offers it under "adoptable", and
 `smd adopt mag-recorder` starts it.
 
+**FAIL: `the magnetometer is missing; mag-recorder has recorded from it before.  Check its USB cable. ...`**
+The service stands switched off and no adapter shows, yet samples were recorded
+here and the station's topology still lists the magnetometer. Check its USB
+cable. After it returns, `smd adopt mag-recorder` starts it. If you took it away for good, run the
+command at the end of the line, `smd disable mag-recorder`, and the check
+reads `dormant` again.
+
 **FAIL: `no magnetometer adapter at /dev/ttyMAG0.  Check its USB cable.  Fix: sudo systemctl restart mag-recorder`**
 The adapter does not show at that path, yet this station once recorded
 samples or its site profile names a magnetometer. Do what the line says: check

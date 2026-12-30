@@ -164,6 +164,8 @@ class Env:
     mag_psws_id: Callable[[], str] = None                              # residual R2
     # True/False when the topology switches mag-recorder on or not; None unread
     mag_switched_on: Callable[[], Optional[bool]] = None
+    # sigmond's sighting record and past output: outlives the 7-day spool
+    mag_seen_before: Callable[[], bool] = None
     drift: Callable[[], Any] = None                                    # topology drift
     # the decoder build the operator holds (decoder_choice.override_note)
     decoder_note: Callable[[], Optional[str]] = None                   # WWV-2 override
@@ -216,7 +218,8 @@ def default_env() -> Env:
                coordination=_coordination, coordination_age_s=_switch_age_s,
                backlog=read_backlog, http=http_status, bringup=bringup_state,
                mag_psws_id=lambda: read_mag_psws_id(reader),
-               mag_switched_on=_mag_switched_on, drift=_drift,
+               mag_switched_on=_mag_switched_on, mag_seen_before=_mag_seen_before,
+               drift=_drift,
                decoder_note=_decoder_note,
                radiod_diagnose=_radiod_diagnose, radiod_serials=_radiod_serials,
                present_serials=_present_serials, radiod_status=_radiod_status,
@@ -950,7 +953,8 @@ def mag_line(env: Env, mag_dir: Path = MAG_DIR, device: str = MAG_DEVICE) -> Lin
         # One that recorded here before and is still switched on has gone
         # missing: the drift line calls that a fault, and so must this one.
         if (env.mag_switched_on and env.mag_switched_on()
-                and has_mag_history(env.reader, mag_dir)):
+                and (has_mag_history(env.reader, mag_dir)
+                     or (env.mag_seen_before and env.mag_seen_before()))):
             return Line(FAIL, label, 'the magnetometer is missing; mag-recorder has recorded from it '
                                      'before.  Check its USB cable.  If it is gone for good:  '
                                      'smd disable mag-recorder')
@@ -1547,6 +1551,11 @@ def _mag_switched_on() -> Optional[bool]:
         return bool(comp and comp.enabled)
     except Exception:                                  # noqa: BLE001 -- unread is not off
         return None
+
+
+def _mag_seen_before() -> bool:
+    from ..drift.devices import seen_before
+    return seen_before('mag-recorder')
 
 
 def topology_line(env: Env) -> Optional[Line]:
