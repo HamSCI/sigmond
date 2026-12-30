@@ -20,6 +20,7 @@ whenever that file changes.
 
 What `check` can't see: a sentence that is false though every name in it is
 real.  `affected` exists for those; somebody must read the pages it lists.
+Dated records (a date in the file or folder name) are left out everywhere.
 
 `check` reports on commands, `Docs:` lines and this repo's own file paths.  With
 --workspace (a folder of sibling checkouts) it also reports units and settings
@@ -57,6 +58,9 @@ _spec.loader.exec_module(linkcheck)
 
 SKIP_PARTS = {"archive", "superpowers", "node_modules", "venv", ".venv", "tasks",
               "vendor", "dev-history", "graphify-out"}
+# A dated page, or one in a dated folder, records what was true that day.  Nobody
+# should correct it to match later code.
+DATED_RE = re.compile(r"(?<!\d)20\d\d(-?)[01]\d\1[0-3]\d(?!\d)")
 UNIT_RE = re.compile(r"\b([a-z][\w.-]*@?(?:[\w%<>-]*)\.(?:service|timer|socket|target))\b")
 SETTING_RE = re.compile(r"(?<![\w/$])([A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+)(?![\w])")
 ABS_RE = re.compile(r"(?<![\w.~])(/(?:etc|var/lib|run|usr/local|opt)/[\w./@-]*[\w@-])")
@@ -89,7 +93,7 @@ def tracked(root: Path) -> list[str]:
 def is_page(rel: str) -> bool:
     p = Path(rel)
     return (p.suffix == ".md" and not SKIP_PARTS & set(p.parts)
-            and p.name != "CHANGELOG.md" and (p.parts[0] == "docs" or len(p.parts) == 1))
+            and not DATED_RE.search(rel) and p.name != "CHANGELOG.md" and (p.parts[0] == "docs" or len(p.parts) == 1))
 
 
 def is_code(rel: str) -> bool:

@@ -182,6 +182,10 @@ sentence can be false though every name in it is real.  For instance, our
 troubleshooting page said for months that restarting one recorder restarts the
 radio.
 
+`affected` leaves out dated records, meaning a page with a date in its file or
+folder name, because they say what was true that day.  It also reads only this
+repo's pages.  For a page in another repo, ask the shared graph.
+
 Names alone miss some connections.  Say those in the code, in a comment near the
 top of the file, in whatever comment style the language has:
 
