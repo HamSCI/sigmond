@@ -175,6 +175,16 @@ def test_a_change_to_tests_alone_points_nowhere(co, commands):
     assert _pages(co.commit(files={"tests/test_x.py": "KEEP_HOURS = 2\n"}), commands) == {}
 
 
+@pytest.mark.parametrize("record", ["docs/audit/2026-08-12-alignment/x.md", "docs/reviews-2026-12-29/x.md",
+                                    "docs/ROOT-CAUSE-2026-08-10.md", "docs/trial-20261230/x.md"])
+def test_a_dated_record_is_not_a_page_to_correct(co, commands, record):
+    # Rob, 2026-12-29: one dated audit made up 47 of the 102 pages listed in ka9q-python.
+    co.commit(files={"systemd/t.timer": "a\n", record: "`t.timer`", "docs/a.md": "`t.timer`"})
+    repo = co.commit(files={"systemd/t.timer": "b\n"})
+    assert set(_pages(repo, commands)) == {"docs/a.md"}
+    assert {d["page"] for d in dcl.links(repo)} == {"docs/a.md"}
+
+
 # ---- links, and this repo
 
 def test_links_say_which_page_and_which_file(co):
