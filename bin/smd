@@ -1573,7 +1573,7 @@ def _git_head(repo: Path) -> str:
 # purpose (provenance.PINNED_ON_PURPOSE).
 _COMPONENT_PINS_FILE = Path('/etc/sigmond/component-pins.toml')
 _SHA_RE = re.compile(r'^[0-9a-f]{40}$')
-_REMOTE_HEADS: dict = {}          # url -> sha, one ls-remote per url per run
+_REMOTE_HEADS: dict = {}          # (url, branch) -> sha, one ls-remote per url per run
 
 
 def _track_main() -> bool:
@@ -1583,19 +1583,21 @@ def _track_main() -> bool:
     return os.environ.get('SIGMOND_TRACK_MAIN', '') == '1'
 
 
-def _remote_head(url: str) -> str:
-    """The newest commit of `url`'s default branch (`git ls-remote url
-    HEAD`), '' when unreachable.  Cached per run so a build and its checks
+def _remote_head(url: str, branch: str = '') -> str:
+    """The newest commit of `url`'s ``branch``, or of its default branch
+    (`git ls-remote url HEAD`), '' when unreachable.  Cached per run so a build and its checks
     see one answer."""
-    if url in _REMOTE_HEADS:
-        return _REMOTE_HEADS[url]
-    r = _run(['git', 'ls-remote', url, 'HEAD'])
+    key = (url, branch)
+    if key in _REMOTE_HEADS:
+        return _REMOTE_HEADS[key]
+    r = _run(['git', 'ls-remote', url,
+              f'refs/heads/{branch}' if branch else 'HEAD'])
     sha = ''
     if r.returncode == 0:
         first = (r.stdout or '').split()
         if first and _SHA_RE.match(first[0]):
             sha = first[0]
-    _REMOTE_HEADS[url] = sha
+    _REMOTE_HEADS[key] = sha
     return sha
 
 
@@ -6817,8 +6819,10 @@ def cmd_admin_release_list(args) -> int:
             return fail('--write needs --version vN')
         try:
             smd_text = Path(__file__).read_text(encoding='utf-8')
+            catalog = load_catalog()
             rl = rlm.compute_list(
-                args.version, urls=rlm.repo_urls(load_catalog()),
+                args.version, urls=rlm.repo_urls(catalog),
+                branches=rlm.repo_branches(catalog),
                 smd_text=smd_text, remote_head=_remote_head,
                 fetch_file=_release_raw_file)
             text = rlm.format_list(rl)

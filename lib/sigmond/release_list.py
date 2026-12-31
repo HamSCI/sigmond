@@ -202,15 +202,25 @@ def repo_urls(catalog: dict) -> dict:
     return out
 
 
+def repo_branches(catalog: dict) -> dict:
+    """The branch of each row whose catalog entry names one.  A row without
+    one comes from the remote's default branch.  frc-contesting needs it: its
+    main is another program, and v4.0's first list took that main's head."""
+    return {n: catalog[n].branch for n in ROWS
+            if n in catalog and getattr(catalog[n], "branch", None)}
+
+
 def compute_list(version: str, *, urls: dict, smd_text: str,
-                 remote_head: Callable[[str], str],
-                 fetch_file: Callable[[str, str, str], str]) -> ReleaseList:
+                 remote_head: Callable[..., str],
+                 fetch_file: Callable[[str, str, str], str],
+                 branches: Optional[dict] = None) -> ReleaseList:
     """Build the list: heads from the remote, native pins from their owners."""
     if not RELEASE_TAG_RE.match(version or ""):
         raise ReleaseListError(f"version {version!r} is not a release tag like v3.94")
     comps = {}
     for name, url in urls.items():
-        sha = remote_head(url)
+        branch = (branches or {}).get(name)
+        sha = remote_head(url, branch) if branch else remote_head(url)
         if not sha:
             raise ReleaseListError(f"{name}: no head from {url}")
         comps[name] = sha
