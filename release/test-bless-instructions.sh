@@ -849,6 +849,20 @@ chk "[rob] subheadings and blank lines survive" "$(cat "$T/cl_bytes/remote/gdriv
 
 Full changelog: https://github.com/Scratch/sigmond/blob/main/CHANGELOG.md"
 
+echo "dry run: the same leak shows before anyone types --apply (v3.103, 2026-12-29)"
+g8ok; SC_CL="$(cl_doc "$(cl_sec v3.70)
+- Uploads now go to 192.168.1.14 first.")"; mkscene cl_dryleak; run_bless cl_dryleak 0
+chk   "dry run with a leak exits 1"    "$RC" "1"
+has   "dry run: FATAL names the leak"  "$OUT" "hard-stop leak shape"
+has   "dry run: the hit line is shown" "$OUT" "Uploads now go to 192.168.1.14 first."
+lacks "dry run: no offer to publish"   "$OUT" "Re-run with --apply to publish"
+chk   "dry run: no temp files left"    "$(leftover cl_dryleak)" "0"
+g8ok; SC_CL="$(cl_doc "$(cl_sec v3.70)
+- Uploads go first.")"; mkscene cl_cleandry; run_bless cl_cleandry 0
+chk   "clean dry run exits 0"          "$RC" "0"
+has   "clean dry run says it looked"   "$OUT" "self-check"
+has   "clean dry run offers --apply"   "$OUT" "Re-run with --apply to publish"
+chk   "clean dry run creates nothing"  "$(grep -cE 'release create|^(rclone|ssh|scp) ' "$T/cl_cleandry/calls")" "0"
 echo "--apply: a hard-stop leak in the changelog section refuses the bless"
 g8ok; SC_CL="$(cl_doc "$(cl_sec v3.70)
 - Uploads now go to 192.168.1.14 first.")"; mkscene cl_leakip; run_bless cl_leakip 1
@@ -902,7 +916,7 @@ chk   "user@hostname is no placeholder: the bless exits 1" "$RC" "1"
 g8ok; SC_CL="$(cl_doc "$(cl_sec v3.70)
 - Reach it as user@host.lan now.")"; mkscene cl_namedom; run_bless cl_namedom 1
 chk   "user@host.lan is no placeholder: the bless exits 1" "$RC" "1"
-# The leak check must not fire when the dry run passes: gate 8 itself does not scan.
+# Gate 8 itself does not scan: the leak check after the gates refuses, dry run or not.
 g8ok; SC_CL="$(cl_doc "$(cl_sec v3.70)
 - Uploads now go to 192.168.1.14 first.")"; mkscene cl_leakdry; run_bless cl_leakdry 0
 has   "dry run: gate 8 passes a section the --apply leak check will refuse" "$(g8)" " PASS "

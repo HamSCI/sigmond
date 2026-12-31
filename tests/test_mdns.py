@@ -213,3 +213,73 @@ class TestRepairSteps(unittest.TestCase):
         self.assertEqual(still, ["KPH2-status.local"])
         self.assertGreaterEqual(sum(f.sleeps), m.REPUBLISH_WAIT_S)
         self.assertGreaterEqual(m.REPUBLISH_WAIT_S, 90)
+
+
+class TestAskAvahiDirectly(unittest.TestCase):
+    """KPH1, 2026-12-29/30: getent sends a DNS query for `local.` upstream before
+    it asks avahi, so a lost packet or a dead uplink read as "records lost" and
+    restarted a healthy radiod.  avahi itself had the records all along."""
+
+    NAME = "KPH1-status.local"
+    FOUND = "KPH1-status.local\t239.1.2.3\n"
+
+    def _ask(self, avahi, getent=(124, ""), have_tool=True):
+        """unresolved() with each tool's answers scripted: (returncode, stdout)."""
+        calls, avahi = [], list(avahi)
+
+        def run(cmd, timeout=60):
+            calls.append(cmd[0])
+            rc, out = avahi.pop(0) if cmd[0] == "avahi-resolve-host-name" else getent
+            return m.subprocess.CompletedProcess(cmd, rc, out, "")
+        old = m._run, m.shutil.which
+        m._run = run
+        m.shutil.which = lambda tool: f"/usr/bin/{tool}" if have_tool else None
+        try:
+            return m.unresolved([self.NAME]), calls
+        finally:
+            m._run, m.shutil.which = old
+
+    def test_a_dead_uplink_does_not_make_a_published_name_missing(self):
+        missing, calls = self._ask([(0, self.FOUND)])
+        self.assertEqual(missing, [])
+        self.assertNotIn("getent", calls)
+
+    def test_one_slow_answer_is_asked_again(self):
+        self.assertEqual(self._ask([(124, ""), (0, self.FOUND)])[0], [])
+
+    def test_a_lost_record_is_missing_although_the_tool_exits_0(self):
+        """avahi-resolve-host-name says "Timeout reached" on stderr and exits 0."""
+        self.assertEqual(self._ask([(0, ""), (0, "")])[0], [self.NAME])
+
+    def test_without_the_tool_getent_answers(self):
+        self.assertEqual(self._ask([], getent=(0, "239.1.2.3 x\n"), have_tool=False)[0], [])
+        self.assertEqual(self._ask([], getent=(2, ""), have_tool=False)[0], [self.NAME])
+
+
+class TestSlowSystemLookup(unittest.TestCase):
+    """avahi has the name but getent, which the recorders use, does not find it.
+    Restarting radiod cannot mend that; say so once, and once when it ends."""
+
+    def _run_main(self, state, getent_rc):
+        said = []
+        with _Fixture(misses=[[]]) as f:
+            m.load_state = lambda: dict(state)
+            m._run = lambda cmd, timeout=60: m.subprocess.CompletedProcess(cmd, getent_rc, "", "")
+            old, m._log = m._log, said.append
+            try:
+                rc = m.main([])
+            finally:
+                m._log = old
+        return rc, f, said
+
+    def test_says_it_once_and_restarts_nothing(self):
+        rc, f, said = self._run_main({}, 2)
+        self.assertEqual((rc, f.restarted), (0, []))
+        self.assertEqual(len([s for s in said if "getent" in s]), 1)
+        rc, f, said = self._run_main(f.saved, 2)
+        self.assertEqual((rc, said), (0, []))
+
+    def test_says_when_it_ends(self):
+        _rc, f, said = self._run_main({"getent_failing": ["KPH2-status.local"]}, 0)
+        self.assertEqual(len(said), 1)
+        self.assertEqual(f.saved["getent_failing"], [])

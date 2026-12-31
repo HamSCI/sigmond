@@ -19,7 +19,8 @@ The work happens when someone looks, and not otherwise:
   `page` request while someone views a page and its snapshots are over
   90 s old; sigmond-snapshot-request.path then runs
   `smd admin snapshot write --request`, which writes them all, check
-  first.  "Check now" drops `check-now`, which writes the check alone.
+  first.  "Check now" drops `check-now`, which writes the check alone; the
+  Setup and Data path pages drop `setup` and `path`, which write those alone.
   Requests are answered at most once per 30 s.
 
 Until 2026-12-18 a timer wrote all eleven every 5 minutes whether anyone
@@ -71,6 +72,10 @@ SNAPSHOT_COMMANDS: Dict[str, List[str]] = {
     # The storage ledger's last tick (sigmond-storage.timer, every 2 min): stores, clients,
     # alarms.  Reads the status file the tick wrote; runs no measurement.
     "storage": ["storage", "status", "--json"],
+    # The four steps of a first install (sigmond.setup_status).
+    "setup": ["setup", "status", "--json"],
+    # Each client's data, step by step (sigmond.data_path).
+    "path": ["path", "--json"],
 }
 
 #: Written at boot, after install or update, and every 6 h.
@@ -78,6 +83,9 @@ STATIC_NAMES = ("catalog", "docs", "cli-reference")
 #: Written when station-web's page asks; check first, so "Check now" and
 #: the verdict land soonest.
 DEMAND_NAMES = tuple(n for n in SNAPSHOT_COMMANDS if n not in STATIC_NAMES)
+#: What a `page` request writes.  `path` costs 3 s of CPU on AC0G-B4 and only
+#: its own page and each client's page show it, so those ask for it by name.
+PAGE_NAMES = tuple(n for n in DEMAND_NAMES if n != "path")
 #: What `--static` (the timer and install.sh) writes: the static items, and
 #: the viewer list, which station-web's viewer proxy reads for ka9q-web's
 #: port whether or not anyone has opened a status page.
@@ -86,6 +94,13 @@ TIMER_NAMES = STATIC_NAMES + ("viewers",)
 #: check-now request.
 PAGE_REQUEST = "page"
 CHECK_REQUEST = "check-now"
+#: Dropped by the open Setup page: the setup snapshot alone, so an operator
+#: who moves an antenna sees the line change without the full refresh.
+SETUP_REQUEST = "setup"
+#: Dropped by the open Data path page: that snapshot alone.
+PATH_REQUEST = "path"
+#: Requests that name one snapshot.
+ONE_REQUESTS = (SETUP_REQUEST, PATH_REQUEST)
 
 OUT_DIR = Path("/run/sigmond/snapshot")
 REQUEST_DIR = Path("/run/sigmond/snapshot-request")
@@ -361,8 +376,8 @@ def write_requested(req_dir: Path, out_dir: Path,
                     min_interval_s: float = MIN_REQUEST_INTERVAL_S,
                     names_out: Optional[List[str]] = None,
                     ) -> Optional[Dict[str, dict]]:
-    """Answer station-web's refresh requests: the DEMAND_NAMES when a
-    `page` request waited, else the check snapshot alone.
+    """Answer station-web's refresh requests: the PAGE_NAMES when a
+    `page` request waited, else what the other requests name.
 
     It consumes every waiting request first, so a burst collapses into one
     refresh.  No request is ever dropped: when the last requested refresh
@@ -381,7 +396,12 @@ def write_requested(req_dir: Path, out_dir: Path,
     asked = _consume_requests(req_dir)
     if not asked:
         return None
-    names = list(DEMAND_NAMES) if PAGE_REQUEST in asked else ["check"]
+    if PAGE_REQUEST in asked:
+        names = list(PAGE_NAMES) + (["path"] if PATH_REQUEST in asked else [])
+    else:
+        names = [n for n in ONE_REQUESTS if n in asked]
+        if set(asked) - set(ONE_REQUESTS):
+            names.insert(0, "check")
     if names_out is not None:
         names_out.extend(names)
     last = _last_request(out_dir)

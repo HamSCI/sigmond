@@ -162,6 +162,10 @@ class Env:
     bringup: Callable[[], Any] = None                                  # final review I3
     bringup_marker: Path = Path('/var/lib/sigmond/.firstrun-bringup-done')  # residual R3
     mag_psws_id: Callable[[], str] = None                              # residual R2
+    # True/False when the topology switches mag-recorder on or not; None unread
+    mag_switched_on: Callable[[], Optional[bool]] = None
+    # sigmond's sighting record and past output: outlives the 7-day spool
+    mag_seen_before: Callable[[], bool] = None
     drift: Callable[[], Any] = None                                    # topology drift
     # the decoder build the operator holds (decoder_choice.override_note)
     decoder_note: Callable[[], Optional[str]] = None                   # WWV-2 override
@@ -213,7 +217,9 @@ def default_env() -> Env:
                timestd_config=lambda: read_timestd_config(reader),
                coordination=_coordination, coordination_age_s=_switch_age_s,
                backlog=read_backlog, http=http_status, bringup=bringup_state,
-               mag_psws_id=lambda: read_mag_psws_id(reader), drift=_drift,
+               mag_psws_id=lambda: read_mag_psws_id(reader),
+               mag_switched_on=_mag_switched_on, mag_seen_before=_mag_seen_before,
+               drift=_drift,
                decoder_note=_decoder_note,
                radiod_diagnose=_radiod_diagnose, radiod_serials=_radiod_serials,
                present_serials=_present_serials, radiod_status=_radiod_status,
@@ -717,14 +723,16 @@ def _spot_time(line: str) -> Optional[float]:
 def count_psk_spots(reader, log_dir: Path, now: float,
                     window_s: float = PSK_WINDOW_S) -> dict:
     """{'ft8': n, 'ft4': n}: spot lines stamped (UTC) inside the window, summed
-    over every receiver's `<radiod_id>-ft8.log` and `-ft4.log`."""
+    over every receiver's `<radiod_id>-ft8.log` and `-ft4.log`.  psk-recorder
+    starts a new file each UTC day, so the newest old one (`.log.1`) counts
+    too: just after midnight it holds most of the window."""
     counts = {'ft8': 0, 'ft4': 0}
     names = reader.listdir(log_dir)
     if names is None:
         return counts
     for name in names:
         for mode in counts:
-            if not name.endswith(f'-{mode}.log'):
+            if not name.endswith((f'-{mode}.log', f'-{mode}.log.1')):
                 continue
             text = reader.tail(log_dir / name, PSK_TAIL_BYTES) or ''
             for line in text.splitlines():
@@ -944,6 +952,14 @@ def mag_line(env: Env, mag_dir: Path = MAG_DIR, device: str = MAG_DEVICE) -> Lin
     if not svc.enabled and not env.exists(device):
         # Bring-up installs it DORMANT (not enabled) when no sensor is on the
         # bus; with no unit enabled and no adapter there is nothing to run.
+        # One that recorded here before and is still switched on has gone
+        # missing: the drift line calls that a fault, and so must this one.
+        if (env.mag_switched_on and env.mag_switched_on()
+                and (has_mag_history(env.reader, mag_dir)
+                     or (env.mag_seen_before and env.mag_seen_before()))):
+            return Line(FAIL, label, 'the magnetometer is missing; mag-recorder has recorded from it '
+                                     'before.  Check its USB cable.  If it is gone for good:  '
+                                     'smd disable mag-recorder')
         return Line(OK, label, 'no magnetometer; dormant')
     if svc.enabled and not env.exists(device):
         if no_magnetometer(env, mag_dir, device):
@@ -1283,7 +1299,7 @@ def services_line(env: Env) -> Line:
 # ---------------------------------------------------------------------------
 
 UPLOAD_ACK_S = 30 * 60
-NEW_STATION = 'new station'
+NEW_STATION = 'new station:'     # the wizard's reason, and setup_status.CONFIRMED_REASON
 # The heartbeat ships through hs-uploader too, every five minutes, whatever
 # the site sink switch says.  Its cursor proves nothing about spots or data.
 HEARTBEAT_TABLE = 'station.heartbeat'
@@ -1326,22 +1342,33 @@ def _parse_ts(ts) -> Optional[float]:
 FIRST_INSTALL_HOLD = 'first install from the repos: held until checks pass'
 
 
+def is_new_station(reason: str) -> bool:
+    """True for the reasons an install writes.  The carry-over appends to
+    them, so the start decides."""
+    return reason.startswith((NEW_STATION, FIRST_INSTALL_HOLD))
+
+
 def uploads_line(env: Env) -> Line:
     label = 'uploads'
     up = env.coordination().uploads
     reason = (up.reason or '').strip()
     if up.mode == 'discard':
         if reason.startswith(NEW_STATION):
-            return Line(WAIT, label, f'off, new station: check the lines above, then '
-                                     f'{RUN}smd sink upload')
+            return Line(WAIT, label, f'off, new station: it stores no spots until you confirm '
+                                     f'its name and place; {RUN}smd setup confirm')
         return Line(FAIL, label, f'off ({reason or "no reason given"}).  '
                                  f'Ask the fleet admin.')
     if up.mode == 'hold':
         # The first install's own hold waits while radiod sits dormant: the
         # checks it waits on cannot pass before the SDR (controller's ruling,
         # bare-metal v3.94 run 2).  Any other hold keeps its FAIL.
-        if reason == FIRST_INSTALL_HOLD and radiod_dormant(env):
+        if reason.startswith(FIRST_INSTALL_HOLD) and radiod_dormant(env):
             return Line(WAIT, label, f'hold ({reason}); {RADIOD_DORMANT}')
+        # A new station that stores and sends nothing waits for its operator.
+        # A broken radio still fails, on its own lines.
+        if is_new_station(reason):
+            return Line(WAIT, label, f'storing and sending nothing, new station; '
+                                     f'for the next step, {RUN}smd setup')
         return Line(FAIL, label, f'hold ({reason or "no reason given"}).  Ask the fleet admin.')
     backlog = env.backlog()
     if not backlog.get('readable'):
@@ -1526,6 +1553,22 @@ def _drift():
     from ..topology import load_topology
     from ..topology_drift import topology_drift
     return topology_drift(load_topology())
+
+
+def _mag_switched_on() -> Optional[bool]:
+    from ..topology import TOPOLOGY_PATH, load_topology
+    try:
+        if not Path(TOPOLOGY_PATH).exists():
+            return None
+        comp = load_topology().components.get('mag-recorder')
+        return bool(comp and comp.enabled)
+    except Exception:                                  # noqa: BLE001 -- unread is not off
+        return None
+
+
+def _mag_seen_before() -> bool:
+    from ..drift.devices import seen_before
+    return seen_before('mag-recorder')
 
 
 def topology_line(env: Env) -> Optional[Line]:

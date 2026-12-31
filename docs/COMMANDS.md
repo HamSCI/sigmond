@@ -1,8 +1,8 @@
 # smd commands, monitoring and debugging
 
 > **Audience:** operator, contributor
-> **Status:** current (moved from the root README 2026-11-21, not re-verified)
-> **Verified against:** sigmond 4006b0a on 2026-11-21 — docs (text moved verbatim from README.md)
+> **Status:** current
+> **Verified against:** sigmond d894d02 on 2026-12-30 — every top-level command in `smd --help` has a row (`tests/test_docs_cli_table.py` holds that); the other rows, monitoring and debugging moved from the root README 2026-11-21 and were not re-verified
 > **Canonical for:** the smd command reference for operators and administrators
 
 This page held the root README's command reference, monitoring and
@@ -45,7 +45,15 @@ instance) narrows the scope.
 | `smd config init\|edit <client>` | Run a client's first-run wizard or edit flow |
 | `smd update [--apply] [--latest]` | Plan an update (dry run by default); `--apply` performs it.  `--latest` takes every component to the tip of its main branch and pins the station there; it serves test stations |
 | `smd version` | Each component's commit, against the image and upstream |
+| `smd versions` | The same as `smd version` |
+| `smd align [--apply]` | How this station differs from its release (dry run by default); `--apply` moves it to the release and restarts what still runs old code |
+| `smd psws status\|enroll\|verify\|save-keys\|restore-keys` | This station's PSWS key: show it, test the login, carry it across a reinstall |
+| `smd archive status\|add\|test\|eject\|remove` | An external drive for raw recordings; `add` erases a drive that isn't already an archive drive |
+| `smd radionet status\|apply` | Join this station's decoder VM to a radio network shared by several stations |
+| `smd path [CLIENT]` | Follow each client's data: received, decoded, stored, sent, arrived.  The first NO in a row shows where it stopped.  With a client's name it prints the evidence for each step.  Exits 1 when any step reads NO |
+| `smd setup status\|confirm` | A new station's four steps: its name and place, its sensors, the data it stores, and whether to send it.  `confirm` says the name and grid square are right; the station then starts storing its spots and still sends nothing |
 | `smd sink status\|upload\|fill\|off` | The station sink switch: whether this station sends its data |
+| `smd upload status\|on\|hold\|discard` | Older words for the same switch |
 | `smd config reporters [--uploader-call NAME]` | The name this machine uploads under |
 | `smd remote status\|on\|off` | Remote access for the fleet admin |
 
@@ -53,6 +61,12 @@ instance) narrows the scope.
 
 | Command | Description |
 |---------|-------------|
+| `smd check` | Does this station work?  One line for each job, then PASS, WAIT or FAIL |
+| `smd doctor [loss]` | Is the installed software in order?  `--fix` repairs file ownership; `loss` lists lost radio samples and their causes |
+| `smd timing` | The station's time source, its offset and its uncertainty, in one line |
+| `smd storage status` | How full each disk is, and what each client holds.  `share`, `directive`, `expire` and `compact` change that |
+| `smd notify status\|list\|test` | Fault notices waiting to go out |
+| `smd fleet status\|doctor\|roster\|update\|pubkeys` | The same questions, asked of many stations at once |
 | `smd watch <target>` | Live tail for `wspr`, `psk`, `hfdl`, `chirp`, `codar`, `hf-tec`, `mag`, `meteor`, `superdarn`, `ka9q`, `radiod`, `uploads`, `verifier`, `usb`, `gpsdo` |
 | `smd admin log [<client>] [--files] [--level L]` | Follow journal (or `--files` for file logs); `--level` records the client's level in `coordination.env`; the client takes it when it next starts |
 | `smd admin diag [net\|cpu-affinity\|cpu-freq]` | Network / CPU diagnostics; `cpu-freq --radiod-max-mhz N --other-max-mhz N --save` keeps the caps across reboots |

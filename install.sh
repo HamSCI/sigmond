@@ -1396,6 +1396,11 @@ $SUDO systemctl enable --now --no-reload sigmond-storage.timer 2>/dev/null \
 $SUDO systemctl enable --now --no-reload sigmond-storage-expire.timer 2>/dev/null \
     && ok "sigmond-storage-expire.timer enabled + started (hourly)" \
     || warn "could not enable sigmond-storage-expire.timer"
+# The hourly tally `smd path` compares a quiet hour with.  Greenfield-safe:
+# without a sink it writes nothing.
+$SUDO systemctl enable --now --no-reload sigmond-path-tally.timer 2>/dev/null \
+    && ok "sigmond-path-tally.timer enabled + started (hourly)" \
+    || warn "could not enable sigmond-path-tally.timer"
 # Every enable above passes --no-reload: a plain `enable` reloads systemd each
 # time, even for a unit already enabled, and nothing starts while it reloads.
 # This one reload tells systemd about all of them.

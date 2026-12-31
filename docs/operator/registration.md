@@ -403,7 +403,8 @@ Registration is done when all of these show data. The waits are typical, not
 guarantees — propagation may simply be poor, and a band with nothing on it
 produces no spots no matter how healthy your station is. Each wait starts when
 the station sink switch reads `upload`: a new station sends no data until someone
-runs `smd sink upload`, and the end of this section explains the switch.
+runs `smd sink upload`. `smd setup` shows the steps that lead there, and the end of
+this section explains the switch.
 
 | Product | Where to look | Typically appears |
 |---|---|---|
@@ -531,8 +532,8 @@ hand. It keeps your remote-access number, your PSWS key registration and the
 station sink switch. The wizard restarts the recorders itself, so you restart
 nothing. Then check the identity in the `[VM]` with
 `grep -E 'reporter_id|callsign|grid' /etc/sigmond/site-profile.toml`. If
-`smd sink status` says `site sink: off` with the reason `new station: …`, run
-`smd sink upload`. For any other reason, ask your fleet admin. Check wsprnet
+`smd sink status` says `site sink: off` with the reason `new station: …`, follow
+the four steps of `smd setup`, then run `smd sink upload`. For any other reason, ask your fleet admin. Check wsprnet
 about fifteen minutes later
 ([INSTALL.md §12](https://github.com/HamSCI/sigmond-proxmox/blob/main/INSTALL.md#12-moving-a-station-staged-in-one-place-deployed-in-another)).
 

@@ -10,7 +10,7 @@ what has run on real hardware.  A release that no station has yet installed says
 
 ---
 
-## Next: station sign-in, version not set (draft)
+## sigmond v4.0 (draft)
 
 ### What moves, and why
 
@@ -47,12 +47,9 @@ what has run on real hardware.  A release that no station has yet installed says
   the nested install test checks that it is gone.  A station installed earlier keeps the account
   until someone removes it.
 
-Not yet run on a station: the B4 trial and Rob's review come first, and the image half needs
-the B3 install test.
-
 ---
 
-## sigmond v3.103.1 (draft)
+## sigmond v3.103.1 — blessed 2026-12-30
 
 ### What moves, and why
 
@@ -78,7 +75,14 @@ One part moves: hf-timestd (2b5ac966 → cebf75ac).  There is no new image.  Sta
 
 ### How it was proven
 
-FILL-CANARY-RESULT.  hf-timestd's full test suite on cebf75ac plus one later change: 6,203 passed and
+Two stations ran it, SIGMA from 2026-12-29 18:36 UTC and AC0G-B4 from 2026-12-30 12:23 UTC.  Four
+hours after each update, none of the detection-attempt rows from the last two hours repeated an earlier
+minute, on any of the six channels.  Before the update, 204 of 238 rows repeated at 15 MHz on AC0G-B4,
+and 115 of 119 at 20 MHz.  Only hf-timestd restarted, and WSPR and FT8 spots kept arriving at
+wsprdaemon.org.  AC0G-B4's most precise timing source dropped out once, for 29 seconds.  It had done the
+same four times in the two days before the update.
+
+hf-timestd's full test suite on cebf75ac plus one later change: 6,203 passed and
 49 failed.  The same 49 fail on hf-timestd's main on that machine, which lacks one of the libraries they
 need.
 

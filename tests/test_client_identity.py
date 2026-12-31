@@ -704,6 +704,31 @@ def test_review2_typed_grid_never_moves_a_numeric_position(tmp_path):
     assert any('outside' in n and 'EM38ww' in n for n in f.notes)
 
 
+@pytest.mark.parametrize('chars', [4, 6])
+def test_a_position_an_earlier_grid_wrote_follows_the_new_grid(tmp_path, chars):
+    """A mistyped grid was written as its square's centre.  Correcting the
+    grid moves it (fresh-install trial, 2026-12-31)."""
+    lat, lon = ci.grid_centre('FN20aa'[:chars])
+    _w(tmp_path, '/etc/sigmond/site-profile.toml',
+       '[station]\ncallsign="AC0G"\ngrid_square="EM38ww"\n')
+    _w(tmp_path, '/etc/hf-timestd/timestd-config.toml',
+       f'[station]\ncallsign="AC0G"\ngrid_square="FN20aa"\n'
+       f'latitude = {lat:.6f}\nlongitude = {lon:.6f}\n')
+    (f,) = ci.plan(root=tmp_path, components=['hf-timestd']).files
+    new = {c.role: c.new for c in f.changes}
+    assert new['grid'] == 'EM38ww'
+    assert (new['lat'], new['lon']) == pytest.approx(ci.grid_centre('EM38ww'), abs=1e-5)
+    assert not any('outside' in n for n in f.notes)
+
+
+def test_is_grid_centre():
+    lat, lon = ci.grid_centre('EM38ww')
+    assert ci.is_grid_centre(round(lat, 6), round(lon, 6))
+    assert not ci.is_grid_centre(lat + 0.0001, lon)
+    assert not ci.is_grid_centre(lat, lon - 0.0001)
+    assert not ci.is_grid_centre(None, lon) and not ci.is_grid_centre('x', lon)
+
+
 def test_review2_precise_station_moves_lat_and_lon_together(tmp_path):
     root = n0ax_station(tmp_path)
     _w(root, '/etc/sigmond/site-profile.toml', '''

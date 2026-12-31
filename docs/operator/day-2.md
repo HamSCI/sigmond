@@ -427,7 +427,7 @@ smd sink status
 If it answers `⚠ site sink: off` and the reason reads `new station: …`, nobody has
 raised the switch since the install: finish
 [INSTALL.md §9](https://github.com/HamSCI/sigmond-proxmox/blob/main/INSTALL.md#9-fifteen-minutes-later--check-its-alive)
-and run `smd sink upload`. It refuses while GRAPE or the magnetometer packages a
+and follow the four steps of `smd setup`, the last of which is `smd sink upload`. It refuses while GRAPE or the magnetometer packages a
 day (about 01:00 to 05:00 UTC); run it again when that finishes. Any other
 `⚠ site sink: off`, `⚠ site sink: fill` or `⚠ site sink: hold (legacy)`
 means somebody set it on purpose: **expect zero spots and report nothing**, and do not
@@ -436,6 +436,28 @@ change it yourself. `smd upload hold` and `smd upload discard` still work; they 
 that `smd sink status` reports as `hold (legacy)` and `off`. The full
 explanation sits in the closing blockquote of
 [registration.md §6 — Confirming everything flows](registration.md#6-confirming-everything-flows).
+
+#### Where did my data stop? `smd path`
+
+When spots or files stop appearing, `smd path` shows which step they reached. Each
+client has a row, and each step a column. Read a row from the left: the first `NO`
+shows where the data stopped, and a line below the table says why.
+
+| Step | What it means |
+|---|---|
+| received | the client got the samples it asked the radio for |
+| decoded | it turned them into spots, measurements or files |
+| stored | the results reached this station's disk |
+| sent | the uploader handed them over without an error |
+| arrived | they stand whole in your PSWS upload directory, or the wsprdaemon.org gateway logged them |
+
+`not known` means that nobody counts that step yet; it is neither good nor bad.
+`not used` means that you switched it off, or that the data stays on the station.
+Nobody tells a station what the archives behind PSWS and wsprdaemon.org hold.
+
+`smd path psk-recorder` prints one client's evidence. After the station's first full
+day it also compares the last hour with the same hour on earlier days, because a
+quiet band and a fault can look alike. The **Data path** page shows the same table.
 
 ### 3. Disk — `df -h /`
 

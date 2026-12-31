@@ -185,7 +185,7 @@ def test_main_cli(tmp_path, capsys):
 # The judge over the real check lines of bare-metal v3.94 run 2 (no SDR):
 # GRAPE with no hf-timestd config and the first-install upload hold both
 # wait on the dormant radiod, so the run passes; a radiod that failed
-# instead makes them, and so the run, FAIL.
+# instead makes GRAPE, and so the run, FAIL.
 
 def _run2_doc(radiod_state):
     from sigmond.bringup import UPLOAD_HOLD_REASON
@@ -213,4 +213,6 @@ def test_judge_still_fails_run2_when_radiod_failed():
     ok, why = bmd.judge_check(_run2_doc('failed'))
     assert not ok
     assert any(w.startswith('GRAPE: FAIL') for w in why)
-    assert any(w.startswith('uploads: FAIL') for w in why)
+    # The hold is bring-up's own and waits (2026-12-31); the radio's fault
+    # shows on the radio's lines.
+    assert not any(w.startswith('uploads:') for w in why)
