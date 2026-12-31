@@ -81,6 +81,10 @@ class SetupEnv:
     newest: Callable[[Path, str], Optional[float]]
     mag_samples: Callable[[], List[dict]]
     grape_gaps: Callable[[], Optional[dict]]
+    # The oldest rows of a table: what a corrected name left behind.
+    oldest: Callable[[str, str], Optional[List[tuple]]] = lambda db, table: None
+    # sinks/site.toml once hs-uploader obeys it (a sink_mirror.SiteRead), else None.
+    site: Callable[[], Any] = lambda: None
     appliance: Callable[[], bool] = lambda: False   # installed from our image
 
 
@@ -108,8 +112,9 @@ def _epoch(text) -> Optional[float]:
 
 
 def tail_rows(db_path: Optional[str], target_db: str, table: str,
-              limit: int = TAIL_ROWS) -> Optional[List[tuple]]:
-    """The newest rows of one sink table, newest first, as (epoch, payload).
+              limit: int = TAIL_ROWS, oldest: bool = False) -> Optional[List[tuple]]:
+    """The newest rows of one sink table, newest first, as (epoch, payload);
+    or with `oldest` the oldest, oldest first.
     None when there is no store to read; [] when the table holds nothing."""
     if not db_path or not os.path.exists(db_path):
         return None
@@ -117,7 +122,7 @@ def tail_rows(db_path: Optional[str], target_db: str, table: str,
     try:
         got = conn.execute(
             'SELECT queued_at, payload_json FROM pending_uploads WHERE target_db = ? '
-            'AND target_table = ? ORDER BY id DESC LIMIT ?', (target_db, table, limit)).fetchall()
+            f'AND target_table = ? ORDER BY id {"ASC" if oldest else "DESC"} LIMIT ?', (target_db, table, limit)).fetchall()
     finally:
         conn.close()
     out = []
@@ -137,9 +142,12 @@ def newest_under(root: Path, pattern: str) -> Optional[float]:
     try:
         for p in root.glob(pattern):
             try:
-                m = p.stat().st_mtime
+                st = p.stat()
             except OSError:
                 continue
+            if not st.st_size:      # a daily rotation empties the live file
+                continue
+            m = st.st_mtime
             best = m if best is None else max(best, m)
     except OSError:
         return None
@@ -169,33 +177,44 @@ def _authority(path: Path = AUTHORITY) -> Optional[dict]:
 SENDERS = ('chirp-recorder', 'codar-sounder', 'hamsci-physics', 'hf-tec', 'hf-timestd',
            'hfdl-recorder', 'mag-recorder', 'meteor-scatter', 'psk-recorder',
            'superdarn-sounder', 'wspr-recorder')
-IDENTITY_ROLES = ('call', 'grid', 'lat', 'lon', 'reporter')
+IDENTITY_ROLES = ('call', 'grid', 'lat', 'lon', 'reporter_id')     # client_identity.ROLES
 
 
 def misfits(plan, enabled: Sequence[str]) -> List[str]:
     """What the running senders' settings get wrong about who and where this
-    station is, one sentence a program.  No position appears."""
-    out = {}
+    station is, one sentence a program.  No position appears, so a note of
+    the plan's own is never quoted."""
+    out, other = {}, {}
     for f in plan.files:
         if f.component not in SENDERS or f.component not in enabled or not f.live:
             continue
+        if f.unreadable:
+            other[f'{f.component}: this login cannot read its settings.'] = None
+        if any(n.startswith('not valid TOML') for n in f.notes):
+            other[f'{f.component}: its settings file is damaged.  See: smd config reconcile'] = None
+        if f.instance and f.instance.upper() not in plan.station.reporters:
+            other[f'{f.component} is set up for {f.instance}, which is not this station.  '
+                  f'See: smd config reconcile'] = None
         for c in f.changes:
             if c.role in IDENTITY_ROLES:
                 what = 'position' if c.role in ('lat', 'lon') else \
                     f'{c.key} = {str(c.old) or "nothing"}'
                 out.setdefault(f.component, {})[what] = None
     return [f'{comp} has the wrong {", ".join(whats)}.  See: smd config reconcile'
-            for comp, whats in sorted(out.items())]
+            for comp, whats in sorted(out.items())] + sorted(other)
 
 
 def grape_gaps(env: check.Env) -> Optional[dict]:
     """Missing samples in each channel's newest finished file, from the note
-    hf-timestd writes beside it: {'channels', 'missing', 'expected'}."""
+    hf-timestd writes beside it: {'channels', 'of', 'missing', 'expected'}.
+    `samples_written` is the highest position written, so the holes below it
+    count apart, and so does the gap fill."""
     cfg = env.timestd_config()
     if not cfg:
         return None
     channels, missing, expected = 0, 0, 0
-    for ch in check.grape_channels(cfg):
+    names = check.grape_channels(cfg)
+    for ch in names:
         for root in check.grape_roots(cfg):
             days = [root / ch / datetime.fromtimestamp(env.now - b * 86400, tz=timezone.utc)
                     .strftime('%Y%m%d') for b in (0, 1)]
@@ -206,15 +225,17 @@ def grape_gaps(env: check.Env) -> Optional[dict]:
             try:
                 doc = json.loads(env.reader.tail(notes[-1], 1024 * 1024) or '')
                 want, have = int(doc['samples_expected']), int(doc['samples_written'])
-                gone = int(doc.get('gap_samples') or 0) + max(0, want - have)
+                gone = (int(doc.get('gap_samples') or 0) + int(doc.get('hole_samples') or 0)
+                        + max(0, want - have))
             except (ValueError, KeyError, TypeError):
                 continue
             channels, missing, expected = channels + 1, missing + gone, expected + want
-    return {'channels': channels, 'missing': missing, 'expected': expected} if channels else None
+    return {'channels': channels, 'of': len(names), 'missing': missing,
+            'expected': expected} if channels else None
 
 
 def default_env() -> SetupEnv:
-    from . import client_identity, hardware, psws
+    from . import client_identity, hardware, psws, sink_mirror, sink_state
     from .hamsci_sink import writer as sink_writer
     from .provenance import is_appliance_install
     from .site_profile import SITE_PROFILE_PATH, load_site_profile
@@ -236,13 +257,24 @@ def default_env() -> SetupEnv:
     def rows(db, table):
         return tail_rows(sink_writer.sink_path(), db, table)
 
+    def oldest(db, table):
+        return tail_rows(sink_writer.sink_path(), db, table, oldest=True)
+
+    def site():
+        from .commands.uploader import _step_roots
+        roots = _step_roots()
+        if not sink_state.marker_stands(roots.marker):
+            return None
+        return sink_mirror.read_site(Path(roots.sinks) / 'site.toml')
+
     return SetupEnv(
         check=env, profile=profile, identity=client_identity.station_identity,
         misfits=wrong, psws=psws_state, confirmed=read_confirmed,
         usb=usb_devices, gpsdo=hardware._gpsdo_reports, authority=_authority, rows=rows,
         local_radiod=lambda: env.installed('ka9q-radio'), newest=newest_under,
         mag_samples=lambda: check.last_mag_samples(env.reader, check.MAG_DIR, env.now),
-        grape_gaps=lambda: grape_gaps(env), appliance=is_appliance_install)
+        grape_gaps=lambda: grape_gaps(env), oldest=oldest, site=site,
+        appliance=is_appliance_install)
 
 
 # ------------------------------------------------------------------ step 1
@@ -299,7 +331,9 @@ def configure(env: SetupEnv) -> dict:
         problems.append(f'The name or grid square changed since someone confirmed '
                         f'{was.get("reports_as")} in {was.get("grid")}.  Confirm again.')
     return {'facts': facts, 'redo_on_host': bool(redo), 'problems': problems, 'identity': now,
-            'confirmed': was if current else None}
+            # The login that confirmed stays in setup.json: anyone on the
+            # network can read this document.
+            'confirmed': {k: v for k, v in was.items() if k != 'by'} if current else None}
 
 
 # ------------------------------------------------------------------ step 2
@@ -327,7 +361,8 @@ def receiver_line(env: SetupEnv) -> Line:
     lost = [ln for ln in ce.journal([check.RADIOD_UNITS], 5) if any(m in ln for m in check._LOSS)]
     if lost:
         return Line(FAIL, label, 'found, but samples went missing in the last 5 minutes')
-    return Line(OK, label, 'found' + (', on a fast USB port' if rx else '')
+    fast = bool(rx) and all(_number(d['speed']) is not None for d in rx)
+    return Line(OK, label, 'found' + (', on a fast USB port' if fast else '')
                 + '; no loss reported in the last 5 minutes')
 
 
@@ -442,29 +477,40 @@ def _known_names(env: SetupEnv) -> set:
                                                 else set())
 
 
-def misnamed(env: SetupEnv, rows: Sequence[tuple]) -> list:
+def _spot_names(p: dict, wspr: bool) -> set:
+    """The names a stored spot would carry out.  hs-uploader sends a WSPR spot
+    under its `rx_call`; in an FT8 row that key holds the station being
+    called, and `host_call` the bare callsign, so neither counts there."""
+    from .client_identity import _display_id
+    got = (p.get('reporter_id'), p.get('rx_call') if wspr else None)
+    return {_display_id(str(g)).upper() for g in got if g}
+
+
+def misnamed(env: SetupEnv, rows: Sequence[tuple], wspr: bool = False) -> list:
     """Names and grid squares on stored spots that this station does not carry."""
     names, grid = _known_names(env), (env.identity().grid or '').upper()[:6]
     bad = set()
     for _t, p in rows:
-        who = str(p.get('reporter_id') or p.get('host_call') or '').upper()
         where = str(p.get('host_grid') or p.get('rx_grid') or '').upper()[:6]
-        if who and who not in names:
-            bad.add(who)
+        bad |= _spot_names(p, wspr) - names
         if where and grid and not (grid.startswith(where) or where.startswith(grid)):
             bad.add(where)
     return sorted(bad)
 
 
-def spots_line(env: SetupEnv, label: str, client: str, table_db: str, storing: bool) -> Line:
+def spots_line(env: SetupEnv, label: str, client: str, table_db: str, storing: bool,
+               waiting: bool = False) -> Line:
+    """`waiting`: nothing has left yet, so the oldest rows would go out too."""
     if not env.check.installed(client):
         return Line(ABSENT, label, 'not on this station')
     rows = env.rows(table_db, 'spots')
     if rows is None:
         return Line(WAIT, label, 'the store does not exist yet')
-    if table_db == 'psk':
-        rows = [r for r in rows if str(r[1].get('mode', '')).lower() in ('ft8', 'ft4')]
-    bad = misnamed(env, rows)
+    wspr, old = table_db == 'wspr', (env.oldest(table_db, 'spots') or []) if waiting else []
+    if not wspr:
+        rows, old = ([r for r in some if str(r[1].get('mode', '')).lower() in ('ft8', 'ft4')]
+                     for some in (rows, old))
+    bad = misnamed(env, [*rows, *old], wspr)
     if bad:
         return Line(FAIL, label, f'stored spots carry {", ".join(bad)}, which is not this '
                                  f'station\'s name and grid square')
@@ -474,8 +520,10 @@ def spots_line(env: SetupEnv, label: str, client: str, table_db: str, storing: b
     if recent:
         age = max(0.0, env.check.now - rows[0][0])
         when = 'less than a minute' if age < 60 else check.plural(check.minutes(age), 'minute')
-        return Line(OK, label, f'{_atleast(len(recent))} stored in the last 15 minutes; the '
-                               f'newest {when} ago, under this station\'s name')
+        named = all(_spot_names(p, wspr) for p in recent)
+        return Line(OK if named else WAIT, label,
+                    f'{_atleast(len(recent))} stored in the last 15 minutes; the newest {when} ago, '
+                    + ('under this station\'s name' if named else 'but some carry no station name'))
     return Line(WAIT, label, 'none stored in the last 15 minutes.  A quiet band can do that')
 
 
@@ -487,6 +535,9 @@ def grape_line(env: SetupEnv) -> Line:
         text = text.replace('11 min', '11 minutes')
         if gaps is None:
             text += '; missing samples not counted'
+        elif gaps['channels'] < gaps['of']:
+            text += (f'; {gaps["missing"]:,} samples missing in the newest of '
+                     f'{gaps["channels"]} channels; {gaps["of"] - gaps["channels"]} not counted')
         elif gaps['missing']:
             text += f'; {gaps["missing"]:,} of {gaps["expected"]:,} samples missing in the newest'
         else:
@@ -586,13 +637,40 @@ def _docs(lines: Sequence[Line]) -> list:
     return out
 
 
-def build(env: SetupEnv) -> dict:
+def _no_configure(exc: Exception) -> dict:
+    """Step 1 when it cannot be read: a problem, so nothing reads as ready.
+    The exception's own text stays out; it can hold a position."""
+    return {'facts': [], 'redo_on_host': False, 'identity': {}, 'confirmed': None,
+            'problems': [f'This station\'s settings cannot be read ({type(exc).__name__}).  '
+                         f'See: smd config show']}
+
+
+def switch(env: SetupEnv) -> tuple:
+    """(state, reason, new station, problem).  `[uploads]` mirrors site.toml,
+    and hs-uploader obeys site.toml, so the two must agree."""
     up = env.check.coordination().uploads
     state = {'discard': 'off', 'hold': 'fill'}.get(up.mode, 'upload')
     reason = (up.reason or '').strip()
-    new = state != 'upload' and (reason.startswith(check.NEW_STATION)
-                                 or reason.startswith(check.FIRST_INSTALL_HOLD))
-    one = configure(env)
+    new = state != 'upload' and check.is_new_station(reason)
+    site = env.site()
+    if site is None or site.state == state:
+        return state, reason, new, None
+    if new and state == 'fill' and site.state == 'off' and check.is_new_station(site.reason or ''):
+        return 'off', reason, new, None         # a confirm that stopped halfway
+    return state, reason, new, ('The two records of the upload switch disagree: '
+                                f'{state} and {site.state}.  See: smd sink status')
+
+
+def build(env: SetupEnv) -> dict:
+    state, reason, new, trouble = switch(env)
+    try:
+        one = configure(env)
+    except Exception as exc:  # noqa: BLE001
+        one = _no_configure(exc)
+    if trouble:
+        one['problems'].append(trouble)
+    if new and state == 'off':
+        one['confirmed'] = None         # confirming is what starts the storing
     sensors = (_guard('Receiver', lambda: receiver_line(env))
                + _guard('Antenna', lambda: antenna_line(env))
                + _guard('GPS clock', lambda: gps_lines(env))
@@ -601,8 +679,9 @@ def build(env: SetupEnv) -> dict:
     sensors.append(mag)
     storing = state != 'off'
     data = (_guard('FT8 and FT4', lambda: spots_line(env, 'FT8 and FT4', 'psk-recorder', 'psk',
-                                                     storing))
-            + _guard('WSPR', lambda: spots_line(env, 'WSPR', 'wspr-recorder', 'wspr', storing))
+                                                     storing, new))
+            + _guard('WSPR', lambda: spots_line(env, 'WSPR', 'wspr-recorder', 'wspr', storing,
+                                                new))
             + _guard('Time stations (GRAPE)', lambda: grape_line(env))
             + _guard('Magnetometer', lambda: magnetometer_data_line(env, mag))
             + _guard('CODAR', lambda: heard_line(env, 'CODAR', 'chirp-recorder', CHIRP_DIR,
@@ -616,6 +695,11 @@ def build(env: SetupEnv) -> dict:
                 if ln.mark == FAIL and ln.text.startswith('stored spots carry')]
     doubts = [ln.label for ln in sensors + data if ln.mark in (FAIL, WAIT)]
     absent = {'mag-recorder'} if mag.mark == ABSENT else set()
+    try:
+        places = destinations(env, state, absent)
+    except Exception as exc:  # noqa: BLE001
+        places = []
+        blocked.append(f'Where the data would go cannot be read ({type(exc).__name__}).')
     return {
         'schema': SCHEMA, 'new_station': new,
         'switch': {'state': state, 'reason': reason or None},
@@ -626,12 +710,12 @@ def build(env: SetupEnv) -> dict:
         'data': {'state': _worst(data), 'lines': _docs(data)},
         'uploads': {'state': OK if state == 'upload' else WAIT, 'blocked': blocked,
                     'doubts': list(dict.fromkeys(doubts)),
-                    'destinations': destinations(env, state, absent),
+                    'destinations': places,
                     'command': None if state == 'upload' else 'smd sink upload'},
     }
 
 
-def record_confirmation(identity: dict, who: str, path: Path = SETUP_FILE,
+def record_confirmation(identity: dict, who: str, path: Path,
                         now: Optional[float] = None) -> dict:
     from .safe_write import write_owned
     at = datetime.fromtimestamp(time.time() if now is None else now, tz=timezone.utc)

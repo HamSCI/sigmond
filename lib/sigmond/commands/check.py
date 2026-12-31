@@ -1297,7 +1297,7 @@ def services_line(env: Env) -> Line:
 # ---------------------------------------------------------------------------
 
 UPLOAD_ACK_S = 30 * 60
-NEW_STATION = 'new station'
+NEW_STATION = 'new station:'     # the wizard's reason, and setup_status.CONFIRMED_REASON
 # The heartbeat ships through hs-uploader too, every five minutes, whatever
 # the site sink switch says.  Its cursor proves nothing about spots or data.
 HEARTBEAT_TABLE = 'station.heartbeat'
@@ -1340,6 +1340,12 @@ def _parse_ts(ts) -> Optional[float]:
 FIRST_INSTALL_HOLD = 'first install from the repos: held until checks pass'
 
 
+def is_new_station(reason: str) -> bool:
+    """True for the reasons an install writes.  The carry-over appends to
+    them, so the start decides."""
+    return reason.startswith((NEW_STATION, FIRST_INSTALL_HOLD))
+
+
 def uploads_line(env: Env) -> Line:
     label = 'uploads'
     up = env.coordination().uploads
@@ -1354,11 +1360,11 @@ def uploads_line(env: Env) -> Line:
         # The first install's own hold waits while radiod sits dormant: the
         # checks it waits on cannot pass before the SDR (controller's ruling,
         # bare-metal v3.94 run 2).  Any other hold keeps its FAIL.
-        if reason == FIRST_INSTALL_HOLD and radiod_dormant(env):
+        if reason.startswith(FIRST_INSTALL_HOLD) and radiod_dormant(env):
             return Line(WAIT, label, f'hold ({reason}); {RADIOD_DORMANT}')
         # A new station that stores and sends nothing waits for its operator.
         # A broken radio still fails, on its own lines.
-        if reason == FIRST_INSTALL_HOLD or reason.startswith(NEW_STATION):
+        if is_new_station(reason):
             return Line(WAIT, label, f'storing and sending nothing, new station; '
                                      f'for the next step, {RUN}smd setup')
         return Line(FAIL, label, f'hold ({reason or "no reason given"}).  Ask the fleet admin.')

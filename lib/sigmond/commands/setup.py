@@ -38,7 +38,7 @@ def render(doc: dict) -> str:
         out.insert(0, f'{HOST_NOTE}\n')
     out += [f'  FIX: {p}' for p in one['problems']]
     if one['confirmed']:
-        out.append(f'  confirmed {one["confirmed"].get("at")} by {one["confirmed"].get("by")}')
+        out.append(f'  confirmed {one["confirmed"].get("at")}')
     elif doc['new_station'] and not one['problems']:
         out.append(f'  If this is right, {check.RUN}{one["command"]}')
     for key, title in STEPS:
@@ -64,6 +64,11 @@ def render(doc: dict) -> str:
     return check._ascii('\n'.join(out))
 
 
+def _settled(doc: dict) -> tuple:
+    """What the operator says yes to.  A change while they read voids it."""
+    return doc['switch'], doc['new_station'], doc['configure']['identity']
+
+
 def _confirm(args, env=None) -> int:
     doc = ss.build(env or ss.default_env())
     one = doc['configure']
@@ -86,10 +91,19 @@ def _confirm(args, env=None) -> int:
         if answer.strip().lower() not in ('y', 'yes'):
             info('not confirmed; nothing changed')
             return 1
+        if _settled(ss.build(env or ss.default_env())) != _settled(doc):
+            err('someone changed this station while you read; nothing changed.  '
+                'Look again with: smd setup')
+            return 1
     # The switch first: a confirmation on record must mean the station stores.
-    if doc['switch']['state'] == 'off':
+    # A confirm that stopped halfway may already read as storing, so without a
+    # confirmation on record the switch gets set again; that changes nothing else.
+    state, reason = doc['switch']['state'], doc['switch']['reason'] or ''
+    again = (state == 'fill' and reason.startswith(ss.CONFIRMED_REASON)
+             and not one['confirmed'])
+    if state == 'off' or again:
         if not doc['new_station']:
-            warn(f'someone set uploads off on purpose ({doc["switch"]["reason"] or "no reason"}); '
+            warn(f'someone set uploads off on purpose ({reason or "no reason"}); '
                  f'that stays')
         else:
             from .sink import cmd_sink
@@ -97,7 +111,12 @@ def _confirm(args, env=None) -> int:
             if rc:
                 err('the station could not start storing (see above); not confirmed')
                 return rc
-    ss.record_confirmation(one['identity'], os.environ.get('SUDO_USER') or check._user(),
-                           ss.SETUP_FILE)
+    try:
+        ss.record_confirmation(one['identity'], os.environ.get('SUDO_USER') or check._user(),
+                               ss.SETUP_FILE)
+    except OSError as exc:
+        err(f'cannot write {ss.SETUP_FILE} ({exc.strerror}); the station stores, sends nothing, '
+            f'and still waits for: smd setup confirm')
+        return 1
     ok('confirmed.  See the next steps with: smd setup')
     return 0
