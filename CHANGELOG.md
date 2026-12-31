@@ -71,6 +71,10 @@ password.
   and the VM did not; `sigmond-password-reset --sync-vm` finishes the job.  pm-align carries both
   commands to older stations.
 
+- **ssh can stop taking passwords: `scripts/sigmond-ssh-keys-only`.**  It sits in the
+  sigmond checkout; run it as root once a key works.  It undoes itself after ten minutes unless you
+  confirm from a new login, so a mistake locks nobody out for long.
+
 - **The image no longer carries the login that built it.**  Each image left a `build` account in
   the decoder VM, with one ssh key that every image shared and `sudo` without a password.  The
   build now removes the account as its last step (sigmond-proxmox `close-build-account.sh`), and
