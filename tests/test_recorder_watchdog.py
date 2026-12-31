@@ -935,3 +935,43 @@ def test_dead_compaction_marker_restarts_the_clients_timers(tmp_path):
     rw.restore_interrupted_compaction(m, _rec_run(calls), 1e9, say=lambda s: None)
     assert [c[2] for c in calls] == ["a.service", "timestd-pipeline-watchdog.timer",
                                      "sigmond-storage-expire.timer"]
+
+
+# --- several radiods on one VM (KFS-OMNI-SW, 2026-12-30) ---------------------
+
+def _two_radiods(tmp_path, status, coord="", active=("radiod@KFS-OMNI.service",
+                                                     "radiod@KFS-SW.service")):
+    (tmp_path / "topology.toml").write_text("")
+    (tmp_path / "ts.toml").write_text(f'[ka9q]\nstatus = "{status}"\n' if status else "")
+    (tmp_path / "coord.toml").write_text(coord)
+    run = lambda argv, **kw: subprocess.CompletedProcess(
+        argv, 0, "".join(f"{u} loaded active running x\n" for u in active), "")
+    return rw.radiod_unit_from_topology(run, tmp_path / "topology.toml",
+                                        tmp_path / "ts.toml", tmp_path / "coord.toml")
+
+
+@pytest.mark.parametrize("status, coord, want", [
+    ("KFS-OMNI-status.local", "", "radiod@KFS-OMNI.service"),
+    ("kfs-sw-STATUS.local", "", "radiod@KFS-SW.service"),
+    ("omni.local", '[radiod.KFS-OMNI]\nstatus_dns = "omni.local"\n', "radiod@KFS-OMNI.service"),
+    # coordination.toml wins over the name's shape
+    ("KFS-SW-status.local", '[radiod.KFS-OMNI]\nstatus_dns = "kfs-sw-status.local"\n',
+     "radiod@KFS-OMNI.service"),
+    ("", "", None), ("elsewhere-status.local", "", None),
+])
+def test_two_radiods_the_recorders_own_config_decides(tmp_path, status, coord, want):
+    assert _two_radiods(tmp_path, status, coord) == want
+
+
+def test_one_radiod_needs_no_config(tmp_path):
+    assert _two_radiods(tmp_path, "elsewhere-status.local",
+                        active=("radiod@A.service",)) == "radiod@A.service"
+    assert _two_radiods(tmp_path, "A-status.local", active=()) is None
+
+
+def test_an_unknown_radiod_is_not_called_stopped():
+    req = (_req("radiod-restarted"),)
+    d = rw.decide(_f(radiod_started_mono=None, requests=req, radiod_known=False))
+    assert d.action == "none" and "several radiods" in d.deferred[0][1]
+    d = rw.decide(_f(radiod_started_mono=None, requests=req))
+    assert d.deferred[0][1] == "radiod is not running"

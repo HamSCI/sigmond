@@ -952,13 +952,20 @@ fi
 # docs/install-bare-metal.md, the document the bless publishes (gate 7).  A
 # doc edited after the test (a changed command, a new step) asks for a new
 # test run; a prose edit leaves the digest alone.
-G10_NAME="10 (bare-metal install test PASS)"
+#
+# Two systems, two gates: Debian 13's records sit in $BM_DIR itself and
+# Ubuntu 26.04's in $BM_DIR/ubuntu-26.04 (Michael, 2026-12-28), so neither can
+# stand in for the other.  Both must pass.
 _rec(){ awk -F': *' -v k="$2" '$1==k {sub(/^[^:]*: */,""); print; exit}' "$1"; }
+# _g10 <gate name> <record dir> <how to run the test>: judge the newest record
+# there; leaves its path in _g10_rec.
+_g10(){
+local G10_NAME="$1" BM_DIR="$2" _run="$3"
 _g10_rec=""
 if [ -z "$SIG_COMMIT" ]; then
     gate_fail "$G10_NAME" "cannot check -- no sigmond commit resolved (see gate 1)"
 elif [ ! -d "$BM_DIR" ]; then
-    gate_fail "$G10_NAME" "no bare-metal records: $BM_DIR does not exist -- run test-bare-metal.sh $VERSION on the rig"
+    gate_fail "$G10_NAME" "no bare-metal records: $BM_DIR does not exist -- run $_run on the rig"
 else
     while IFS= read -r _f; do
         [ "$(_rec "$_f" bare_metal_record)" = 1 ] || continue
@@ -967,7 +974,7 @@ else
         _g10_rec="$_f"
     done < <(find "$BM_DIR" -maxdepth 1 -type f -name "${VERSION}-*.record" 2>/dev/null | LC_ALL=C sort)
     if [ -z "$_g10_rec" ]; then
-        gate_fail "$G10_NAME" "no bare-metal record for $VERSION at sigmond ${SIG_COMMIT:0:12} in $BM_DIR -- run test-bare-metal.sh $VERSION on the rig"
+        gate_fail "$G10_NAME" "no bare-metal record for $VERSION at sigmond ${SIG_COMMIT:0:12} in $BM_DIR -- run $_run on the rig"
     else
         _g10_b="$(basename "$_g10_rec")"
         _g10_res="$(_rec "$_g10_rec" result)"
@@ -981,12 +988,16 @@ else
         elif [ -z "$_g10_now" ]; then
             gate_fail "$G10_NAME" "cannot take the digest of docs/install-bare-metal.md at sigmond origin/main (see gate 7)"
         elif [ "$_g10_dg" != "$_g10_now" ]; then
-            gate_fail "$G10_NAME" "$_g10_b ran other commands than docs/install-bare-metal.md at sigmond origin/main holds now (record ${_g10_dg:0:12}, doc ${_g10_now:0:12}) -- run test-bare-metal.sh $VERSION again"
+            gate_fail "$G10_NAME" "$_g10_b ran other commands than docs/install-bare-metal.md at sigmond origin/main holds now (record ${_g10_dg:0:12}, doc ${_g10_now:0:12}) -- run $_run again"
         else
             gate_pass "$G10_NAME" "$_g10_b: result PASS at sigmond ${SIG_COMMIT:0:12}, doc commands unchanged (${_g10_now:0:12})"
         fi
     fi
 fi
+}
+_g10 "10u (Ubuntu 26.04 install test PASS)" "$BM_DIR/ubuntu-26.04" "test-bare-metal.sh $VERSION --system ubuntu-26.04"
+_g10u_rec="$_g10_rec"
+_g10 "10 (bare-metal install test PASS)" "$BM_DIR" "test-bare-metal.sh $VERSION"
 
 # ---- report -----------------------------------------------------------------
 say "=== bless-release.sh $VERSION ($([ $APPLY -eq 1 ] && echo apply || echo dry-run)) ==="
@@ -1091,7 +1102,8 @@ WN_LAST=$(wc -l < "$NOTES")
     echo "- Image: $IMGBASE"
     echo "- SHA-256: $(cut -d' ' -f1 < "$SHAFILE")"
     echo "- Test verdict: PASS (PHASE D PASS -- NESTED TEST COMPLETE, test-nested-v3.sh)"
-    echo "- Bare-metal test: PASS ($(basename "$_g10_rec"))"
+    echo "- Bare-metal test, Debian 13: PASS ($(basename "$_g10_rec"))"
+    echo "- Bare-metal test, Ubuntu 26.04: PASS ($(basename "$_g10u_rec"))"
     echo
     if [ -n "$PREV_TAG_COMMIT" ]; then
         echo "### sigmond commits since $PREV_TAG_COMMIT"

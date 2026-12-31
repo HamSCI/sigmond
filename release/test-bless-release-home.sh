@@ -103,6 +103,7 @@ sc_reset() {
     SC_SIG_TAG=""               # remote | local | here: where a v3.70 tag sits in sigmond
     SC_PX_TAG=""                # the same for the image repo
     SC_RECORDS=DEFAULT          # bare-metal records; DEFAULT = one PASS for this commit
+    SC_UBUNTU=DEFAULT           # the same for Ubuntu 26.04, in their own folder
     SC_DOC_DRIFT=0              # 1 = a doc command changes after the record
     SC_PX_ORIGIN_URL=""         # the image repo checkout's origin as written in its config
     SC_STEM=new                 # new | old (sigmond-appliance-) | both
@@ -203,8 +204,11 @@ mkscene() {
         cp "$S/rig/$stem.img" "$S/rig/sigmond-appliance-$v-$SC_DATE-release.img"
     fi
     # Bare-metal records: "<stamp> <PASS|FAIL> <this|other> <good|bad>" each.
-    local recs="$SC_RECORDS" r
+    local recs r bmdir
+    for bmdir in bare-metal bare-metal/ubuntu-26.04; do
+    recs="$SC_RECORDS"; [ "$bmdir" = bare-metal ] || recs="$SC_UBUNTU"
     [ "$recs" = DEFAULT ] && recs="20261008T120000Z PASS this good"
+    mkdir -p "$S/rig/$bmdir"
     while read -r stamp res who dg; do
         [ -n "$stamp" ] || continue
         local c="$SIG" d="$DIGEST"
@@ -219,8 +223,9 @@ mkscene() {
             echo "radiod_consumers: $res"
             echo "result: $res"
             echo "finished_utc: ${stamp:0:4}-${stamp:4:2}-${stamp:6:2}T12:00:00Z"
-        } > "$S/rig/bare-metal/$v-$stamp.record"
+        } > "$S/rig/$bmdir/$v-$stamp.record"
     done <<<"$recs"
+    done
     # A publish library with no targets: these scenes test the tags and the
     # Releases; test-bless-instructions.sh covers the publish.
     printf 'pub_load(){ return 1; }\n' > "$S/pub/publish-lib.sh"
@@ -359,6 +364,14 @@ has   "g10 digest drift: says the doc changed" "$(row 10)" "docs/install-bare-me
 sc_reset; mkscene g10_pass; run_bless g10_pass 0 --mirror
 has   "g10 pass: PASS"              "$(row 10)" " PASS "
 has   "g10 pass: names the record"  "$(row 10)" "v3.70-20261008T120000Z.record"
+has   "g10u pass: PASS"             "$(row 10u)" " PASS "
+sc_reset; SC_UBUNTU=""; mkscene g10u_none; run_bless g10u_none 0 --mirror
+has   "g10u no Ubuntu record: FAIL" "$(row 10u)" " FAIL "
+has   "g10u no Ubuntu record: says what to run" "$(row 10u)" "--system ubuntu-26.04"
+has   "g10u no Ubuntu record: Debian's still passes" "$(row 10)" " PASS "
+chk   "g10u no Ubuntu record: exits 1" "$RC" "1"
+sc_reset; SC_RECORDS=""; mkscene g10_ubuntu_only; run_bless g10_ubuntu_only 0 --mirror
+has   "g10 Ubuntu's record stands in for no Debian one: FAIL" "$(row 10)" " FAIL "
 
 echo "--apply --mirror: tags cut at the commits, Releases on both repos"
 sc_reset; mkscene apply; run_bless apply 1 --mirror
