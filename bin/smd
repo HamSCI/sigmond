@@ -2284,6 +2284,9 @@ def _align_chirp_cutover(*, no_restart: bool = False, root=None, run=None,
                                 f'{", ".join(held)} locally managed — left as is')
     if pin is None and root is None:
         pin = _chirp_pin
+    # Before the install and the split: a leftover config owes neither.
+    _cm.clear_leftover(Path(root) if root else Path('/'), run=run or _cm.default_run,
+                       say=lambda m: print(f'    {m}'))
     base = (Path(root) if root else Path('/')) / 'opt' / 'git' / 'sigmond'
     if install is None and root is None:
         install = lambda repo: _align_install_and_repair(repo, base)   # noqa: E731
