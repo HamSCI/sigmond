@@ -1,5 +1,8 @@
 # Ionospheric Scintillation Monitoring — Design Note & Implementation Plan
 
+> **codar-sounder below:** chirp-recorder replaced it in v3.100, and v4.0 no
+> longer ships it.  The text keeps the older name where it records past work.
+
 Status: **draft for review** — 2026-05-17
 Scope: cross-client (`codar-sounder` + `hf-timestd`)
 Audience: sigmond maintainers; HamSCI science review (detrend / window conventions)

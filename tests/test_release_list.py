@@ -291,7 +291,7 @@ def test_every_catalog_repo_has_a_row():
 
 def test_every_headed_row_has_a_url_from_the_live_catalog():
     # load_catalog() hides a [deprecated.*] client, yet a retired client can
-    # keep its row while stations still run it (codar-sounder in v3.100).
+    # keep its row while stations still run it (codar-sounder, v3.100 to v3.103).
     # Without a URL, `release-list --write` refuses "no source for row(s)".
     from sigmond.catalog import load_catalog
     from sigmond.release_list import NATIVE_CONSTANTS, repo_urls
@@ -300,28 +300,48 @@ def test_every_headed_row_has_a_url_from_the_live_catalog():
     assert set(ROWS) - derived - set(urls) == set()
 
 
-# A retired client keeps its row for the stations that still run it (codar-sounder
-# in v3.100), yet a fresh image or install no longer carries its checkout.  Absent
-# is fine; present at the wrong commit still counts.
-def test_retired_row_absent_from_manifest_is_fine():
+# A retired client can keep its row for the stations that still run it
+# (codar-sounder, v3.100 to v3.103), yet a fresh image or install no longer
+# carries its checkout.  Absent is fine; present at the wrong commit still counts.
+@pytest.fixture
+def retired_row(monkeypatch):
+    monkeypatch.setattr(rl, "RETIRED_ROWS", frozenset({"hf-tec"}))
+    return "hf-tec"
+
+
+def test_retired_row_absent_from_manifest_is_fine(retired_row):
     rlist = parse_list(GOOD)
-    assert "codar-sounder" in rlist.components
     m = "".join(l for l in manifest_for(rlist).splitlines(True)
-                if "codar-sounder" not in l)
+                if retired_row not in l)
     assert compare_manifest(rlist, m) == []
 
 
-def test_retired_row_at_wrong_commit_still_differs():
+def test_retired_row_at_wrong_commit_still_differs(retired_row):
     rlist = parse_list(GOOD)
-    out = compare_manifest(rlist, manifest_for(rlist, **{"codar-sounder": "eeeeeee"}))
-    assert [x.component for x in out] == ["codar-sounder"]
+    out = compare_manifest(rlist, manifest_for(rlist, **{retired_row: "eeeeeee"}))
+    assert [x.component for x in out] == [retired_row]
 
 
-def test_retired_row_absent_from_checkouts_passes_require_all():
+def test_retired_row_absent_from_checkouts_passes_require_all(retired_row):
     rlist = parse_list(GOOD)
     live = {n: s for n, s in rlist.components.items()
-            if n not in ("codar-sounder", "sigmond-proxmox")}
+            if n not in (retired_row, "sigmond-proxmox")}
     assert compare_live(rlist, live, require_all=True) == []
+
+
+def test_codar_sounder_is_no_longer_shipped(tmp_path, capsys):
+    # v4.0.  An older list that names it still reads, without the row, and a
+    # checkout left on a station is neither planned nor reported.
+    from sigmond.doctor import RETIRED_CHECKOUTS, component_checkouts
+    from sigmond.catalog import load_deprecated
+    assert "codar-sounder" not in ROWS
+    assert {"codar-sounder", "onion"} <= RETIRED_CHECKOUTS
+    assert list(load_deprecated()["codar-sounder"].replaced_by) == ["chirp-recorder"]
+    old = parse_list(GOOD + 'codar-sounder = "%s"\n' % ("a" * 40))
+    assert "codar-sounder" not in old.components
+    for n in ("codar-sounder", "hf-tec"):
+        (tmp_path / n / ".git").mkdir(parents=True)
+    assert [d.name for d in component_checkouts(tmp_path)] == ["hf-tec"]
 
 
 def test_retired_rows_are_deprecated_listed_rows():

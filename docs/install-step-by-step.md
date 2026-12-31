@@ -154,8 +154,7 @@ then asks before it binds them.
 Each kept radiod gets one instance of each per-reporter recorder the
 profile carries.  The `client` profile carries two: wspr-recorder (WSPR)
 and psk-recorder (FT4/FT8).  It also installs hfdl-recorder and
-codar-sounder, which run one instance per radiod named in their own config
-files; `smd start` starts one for each.  Bring-up names the instances after the radiod:
+chirp-recorder, which run one instance per receiver.  Bring-up names the instances after the radiod:
 `ac0g-b1-a-status.local` gives the reporter ID AC0G/B1A.  With a single
 radiod, `--reporter` still sets the name.  With several, `--reporter`
 counts as an error, because one name cannot cover two instances.
@@ -283,7 +282,7 @@ smd component list --catalog
     ·  ka9q-web               Web interface for ka9q-radio (radiod status UI)
 
   Clients (11)
-    ·  codar-sounder          Opportunistic ionospheric sounder using CODAR chirp transmissions  contract=0.8
+    ·  chirp-recorder         CODAR chirp sounder: raw-IQ dechirp, sigmondb arrivals, ionospheric records  contract=0.8
     ·  hamsci-physics         Ionospheric science products (TEC/dTEC, TID, GRAPE/PSWS) from hf-timestd observations  contract=0.8
     ·  hf-tec                 HF PRN-coded beacon recorder for ionospheric specification  contract=0.8
     ·  hf-timestd             HF time-standard analyzer (WWV/WWVH/BPM/WWVB)  contract=0.8
@@ -340,7 +339,7 @@ for your station:
 | psk-recorder | `/etc/psk-recorder/psk-recorder-config.toml` |
 | wspr-recorder | `/etc/wspr-recorder/config.toml` |
 | mag-recorder | `/etc/mag-recorder/mag-recorder-config.toml` |
-| codar-sounder | `/etc/codar-sounder/codar-sounder-config.toml` |
+| chirp-recorder | `/etc/chirp-recorder/<reporter id>.toml` |
 | hfdl-recorder | `/etc/hfdl-recorder/hfdl-recorder-config.toml` |
 | hf-tec | `/etc/hf-tec/hf-tec-config.toml` |
 | meteor-scatter | `/etc/meteor-scatter/meteor-scatter-config.toml` |

@@ -19,7 +19,7 @@ from sigmond.doctor import (RETIRED_CHECKOUTS, _parse_manifest_components,
                             _sha_equal)
 
 ROWS = (
-    "callhash", "chirp-recorder", "codar-sounder", "frc-contesting",
+    "callhash", "chirp-recorder", "frc-contesting",
     "ft8_lib", "gmag-webui", "gpsdo-monitor",
     "hamsci-dsp", "hamsci-physics", "hf-tec", "hf-timestd", "hfdl-recorder",
     "hs-uploader", "igmp-querier", "ka9q-python", "ka9q-radio", "ka9q-web",
@@ -131,9 +131,9 @@ def ft8lib_from_install_sh(text: str) -> str:
 # Rows of retired clients ([deprecated.*] in etc/catalog.toml) that stay on the
 # list for the stations that still run them.  A fresh image or install carries
 # no such checkout, so an absent row passes; a present one must still match.
-# codar-sounder: retired in v3.100; drop it here and from ROWS together once no
-# station runs it (tasks/v3100-retire-codar-report.md, item 9).
-RETIRED_ROWS = frozenset({"codar-sounder"})
+# When a release stops shipping such a client, its row leaves here and ROWS, and
+# its name joins doctor.RETIRED_CHECKOUTS (codar-sounder, v4.0).
+RETIRED_ROWS: frozenset = frozenset()
 
 
 def compare_live(rl: ReleaseList, live: dict, *, require_all: bool = False) -> list:
@@ -184,10 +184,6 @@ def compare_manifest(rl: ReleaseList, manifest_text: str) -> list:
 EXTRA_URLS = {
     "ka9q-python": "https://github.com/HamSCI/ka9q-python",
     "sigmond-proxmox": "https://github.com/HamSCI/sigmond-appliance",
-    # Retired in v3.100: load_catalog() hides a [deprecated.*] client, but a
-    # station the cutover cannot move still runs codar-sounder, so its row and
-    # pin stay until the fleet has retired.  Drop this entry with the row.
-    "codar-sounder": "https://github.com/HamSCI/codar-sounder",
 }
 
 

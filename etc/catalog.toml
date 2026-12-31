@@ -238,18 +238,6 @@ install_script  = "/opt/git/sigmond/hfdl-recorder/scripts/install.sh"
 # owns-its-native-binary pattern as mag-recorder/mag-usb — so it is
 # intentionally NOT a separate catalog entry.
 
-[client.codar-sounder]
-kind            = "client"
-description     = "Opportunistic ionospheric sounder using CODAR chirp transmissions"
-repo            = "https://github.com/HamSCI/codar-sounder"
-uses            = ["ka9q-python"]
-requires        = ["ka9q-python", "ka9q-radio"]
-contract        = "0.8"
-install_script  = "/opt/git/sigmond/codar-sounder/scripts/install.sh"
-start_priority  = 200                                 # parallel with decoder chain
-# Lifecycle + coordination passthrough are auto-discovered from the repo's
-# own deploy.toml [client] block once cloned.
-
 [client.chirp-recorder]
 kind            = "client"
 description     = "CODAR chirp sounder: raw-IQ dechirp, sigmondb arrivals, ionospheric records"
@@ -364,8 +352,9 @@ extra_paths = ["/etc/wsprdaemon"]
 # station.  `smd align --apply` does the cutover itself: it installs
 # chirp-recorder where topology still enables codar-sounder
 # (install_replacement), then converts each receiver and retires its
-# codar-sounder instance (chirp_migrate.cutover).  codar-sounder stays in the
-# release list while any station may still run it.
+# codar-sounder instance (chirp_migrate.cutover).
+# v4.0 (Michael, 2026-12-31): no release ships codar-sounder any more.  This
+# block and the cutover stay for a station that updates from before v3.100.
 # purge_on_remove = false: `smd remove codar-sounder` stops the units and drops
 # it from topology but deletes nothing.  /etc/codar-sounder is what
 # `smd admin chirp convert` reads on a receiver not yet converted, and
