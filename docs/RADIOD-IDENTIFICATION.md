@@ -1,5 +1,8 @@
 # radiod identification — canonical multicast naming
 
+> **codar-sounder below:** chirp-recorder replaced it in v3.100, and v4.0 no
+> longer ships it.  The text keeps the older name where it records past work.
+
 > **Audience:** contributor
 > **Status:** shipped
 > **Verified against:** sigmond 4aec0c2 on 2026-08-23 — not re-verified (header only)

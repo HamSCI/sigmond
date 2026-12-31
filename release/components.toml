@@ -5,7 +5,6 @@ version = "v3.103"
 [components]
 callhash = "c6346de0db51622ecfbd5fedff096a660ab97f6d"
 chirp-recorder = "4ed6d1a578a3567158a83cd8394b0b2081ac6505"
-codar-sounder = "c5147014818d4ae3b4e0565b128fae76a2c875af"
 frc-contesting = "09a32d282f6b7c75d2952e4459e9c4ced9b800b5"
 ft8_lib = "0dfd14fd8cdd85dab9a9c7b96ccdd61866bdddec"
 gmag-webui = "d11f2ce40714b04e567b73b6b8c8181e0d076725"

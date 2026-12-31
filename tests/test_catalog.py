@@ -38,7 +38,7 @@ class TestLoadCatalog:
         expected = {
             'ka9q-radio', 'ka9q-web',
             'wspr-recorder', 'psk-recorder', 'hf-timestd',
-            'hfdl-recorder', 'codar-sounder', 'hf-tec', 'meteor-scatter',
+            'hfdl-recorder', 'chirp-recorder', 'hf-tec', 'meteor-scatter',
             'mag-recorder', 'hs-uploader', 'callhash',
             'gpsdo-monitor', 'igmp-querier', 'sigmond-rac',
         }

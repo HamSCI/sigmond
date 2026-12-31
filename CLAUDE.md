@@ -5,7 +5,7 @@
 **Sigmond** ("Dr. SigMonD" — a play on Sigmund Freud) is the unified
 installer, configurator, and lifecycle manager for the HamSCI SDR suite:
 ka9q-radio / ka9q-web plus the ka9q-python decode clients (wspr-recorder,
-psk-recorder, hf-timestd, mag-recorder, codar-sounder, hfdl-recorder,
+psk-recorder, hf-timestd, mag-recorder, chirp-recorder, hfdl-recorder,
 hf-tec, meteor-scatter) and future HamSCI clients.
 
 The CLI entry point is **`smd`**.
@@ -201,7 +201,7 @@ Since v3.70 the sink writer lives in hs-uploader as `hs_uploader.sink`
 (`tasks/plan-sink-control.md` D14).  Clients import `hs_uploader.sink` first
 and fall back to `sigmond.hamsci_sink` for one release.  Every client that
 writes a sink declares hs-uploader: psk-recorder, meteor-scatter,
-wspr-recorder, codar-sounder, hf-tec and superdarn-sounder, beside the
+wspr-recorder, hf-tec and superdarn-sounder, beside the
 mag-recorder, hamsci-physics and hf-timestd that carried it already.  `sigmond.hamsci_sink` hands a
 caller one of two copies of the same writer:
 
@@ -629,6 +629,11 @@ Two keys change that, both set for codar-sounder (v3.100):
 
 ### The codar-sounder cutover (v3.100)
 
+v4.0 ships no codar-sounder: no release row, no catalog entry, and its name in
+`doctor.RETIRED_CHECKOUTS`, so nothing updates or reports a checkout left on a
+station.  The cutover and the `[deprecated.codar-sounder]` block stay for
+stations that update from before v3.100.
+
 After routing, `smd align --apply` runs `chirp_migrate.cutover` in process
 (`_align_chirp_cutover`).  A station whose codar-sounder still runs from the
 shared `codar-sounder-config.toml` first gets `smd admin instance split
@@ -675,7 +680,7 @@ to preview).
 ## Fleet upgrade pattern
 
 Sigmond consumers (`mag-recorder`, `psk-recorder`, `wspr-recorder`,
-`hf-timestd`, `codar-sounder`, `hfdl-recorder`, `hf-tec`,
+`hf-timestd`, `chirp-recorder`, `hfdl-recorder`, `hf-tec`,
 `meteor-scatter`, plus the `hs-uploader` + `gpsdo-monitor`
 clients-with-CLIs) all use
 **uv** ([astral.sh/uv](https://astral.sh/uv)) as both their development
@@ -757,7 +762,7 @@ sudo systemctl restart <consumer>             # to load new in-memory code
 ### The shared install helper
 
 The ten consumer `install.sh` files (`hs-uploader`, `gpsdo-monitor`,
-`mag-recorder`, `psk-recorder`, `wspr-recorder`, `codar-sounder`,
+`mag-recorder`, `psk-recorder`, `wspr-recorder`, `chirp-recorder`,
 `hfdl-recorder`, `hf-tec`, `meteor-scatter`, `hf-timestd`) each source
 `scripts/install/ensure_uv.sh` from this repo via:
 

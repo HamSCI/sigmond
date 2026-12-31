@@ -121,7 +121,7 @@ mandatory manual `enable`.
 added by `smd bringup dasi2 --with-optional` or the TUI's "Optional clients"
 checkbox. Today the dasi2 core holds hf-timestd, wspr-recorder, psk-recorder,
 mag-recorder, gmag-webui, meteor-scatter, hamsci-physics, hfdl-recorder,
-codar-sounder and station-web; hf-tec and superdarn-sounder stay optional.
+chirp-recorder and station-web; hf-tec and superdarn-sounder stay optional.
 Other profiles exist (`wd`, `base`, `client`, `radiod-only`). Read the current
 membership out of [`../../etc/catalog.toml`](../../etc/catalog.toml) rather than
 from prose — it moves.

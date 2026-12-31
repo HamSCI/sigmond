@@ -221,7 +221,7 @@ reports which network sites answer. Those warnings are normal until you install 
 **Installing a component enables it** in `/etc/sigmond/topology.toml` — you
 don't edit topology by hand first. The core DASI2 clients (hf-timestd,
 wspr-recorder, psk-recorder, mag-recorder, gmag-webui, meteor-scatter,
-hamsci-physics, hfdl-recorder, codar-sounder and station-web) make up the
+hamsci-physics, hfdl-recorder, chirp-recorder and station-web) make up the
 default station; hf-tec and superdarn-sounder are installed at your discretion.
 
 ### Option A — Guided bring-up (recommended)
@@ -347,8 +347,7 @@ sudo chmod o+x /home/mjh                 # if hosting symlinked checkouts
 
 This is needed today on hosts whose `/opt/git/sigmond/<name>/` is a
 symlink into a homedir.  On this dev host that's
-`gpsdo-monitor`, `hfdl-recorder`, and (when
-staged similarly) `codar-sounder`.  Real-directory checkouts owned
+`gpsdo-monitor` and `hfdl-recorder`.  Real-directory checkouts owned
 by `root` under `/opt/git/sigmond/` don't need this — only the
 symlink-into-homedir layout does.
 

@@ -41,7 +41,6 @@ test fails when the two disagree, so it lists exactly what sigmond installs.
 | **ubersdr_wsprd** | native build, upstream | UberSDR's `wsprd` and `jt9`: the station's WSPR, FT8/FT4 and MSK144 decoders (built natively, checked against WSJT-X) | [madpsy/ubersdr_wsprd](https://github.com/madpsy/ubersdr_wsprd) | [README](https://github.com/madpsy/ubersdr_wsprd#readme) | `88e8f6a5` |
 | **wsjtx** | native build, upstream | WSJT-X's `wsprd` and `jt9`: the fallback decoders and the parity reference (built natively) | [WSJTX/wsjtx](https://github.com/WSJTX/wsjtx) | [README](https://github.com/WSJTX/wsjtx#readme) | `ccdfaf3c` |
 | **sigmond-proxmox** | image | Build pipeline for the Proxmox USB image: a Proxmox host with the station in a VM | [HamSCI/sigmond-proxmox](https://github.com/HamSCI/sigmond-proxmox) | [INDEX](https://github.com/HamSCI/sigmond-proxmox/blob/main/docs/INDEX.md) | `a8a93341` |
-| **codar-sounder** | other | Opportunistic ionospheric sounder using CODAR chirp transmissions | [HamSCI/codar-sounder](https://github.com/HamSCI/codar-sounder) | [INDEX](https://github.com/HamSCI/codar-sounder/blob/main/docs/INDEX.md) | `c5147014` |
 | **live-publisher** | other | Live public feeds out to the HamSCI relay (magnetometer first); outbound only, operator opt-out | [HamSCI/live-publisher](https://github.com/HamSCI/live-publisher) | [DESIGN](https://github.com/HamSCI/live-publisher/blob/main/docs/DESIGN.md) | `b566c5c0` |
 
 <!-- END components -->
@@ -95,8 +94,8 @@ compiled sources sigmond pins and builds on the station.
 - **mag-recorder** reads its magnetometer over USB-I²C, the one client that
   does not receive through radiod. Every RF client receives through
   ka9q-python.
-- **chirp-recorder** will take over from codar-sounder; it has not yet
-  entered a release.
+- **chirp-recorder** times CODAR coastal-radar chirps.  It replaced
+  codar-sounder in v3.100, and v4.0 no longer ships codar-sounder.
 
 Every client runs in its own Python environment, manages its own systemd
 services, and writes decoded spots and products to the shared SQLite sink
@@ -105,7 +104,7 @@ stations), from which `hs-uploader` ships them.
 
 > **Why a station is worth more as part of a network:** each DASI2 node already
 > carries several GPS-co-registered ionospheric instruments — `hf-timestd`
-> (dTEC), `hf-tec` (coded-beacon absolute TEC), `codar-sounder` (oblique
+> (dTEC), `hf-tec` (coded-beacon absolute TEC), `chirp-recorder` (oblique
 > sounding / MUF), `hfdl-recorder` (dense opportunistic paths), and
 > `mag-recorder` (the geomagnetic *driver*) — so a single node is already a
 > multi-modal observatory. Replicated across the map, the mesh becomes a
