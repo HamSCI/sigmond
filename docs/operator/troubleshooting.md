@@ -154,7 +154,7 @@ for about three minutes.
 2. **You are searching the wrong identity.** The reporter ID is whatever the
    wizard recorded, which may not be what you remember typing.
 3. **The station sink switch holds uploads back.** A new station starts at `off`
-   until someone runs `smd sink upload`. A station with no antenna, or one still
+   until someone follows the steps of `smd setup` and runs `smd sink upload`. A station with no antenna, or one still
    under construction, stays out of the public databases on purpose.
 4. **wsprdaemon.org has not forwarded them.** Your station does not post to
    wsprnet itself. It sends its spots to wsprdaemon.org, which forwards them to
@@ -229,8 +229,8 @@ while the station sink switch reads `upload`.
 - `site sink: off` with the reason `new station: …` → nobody has raised the switch
   since the install. Check the station
   ([INSTALL.md §9](https://github.com/HamSCI/sigmond-proxmox/blob/main/INSTALL.md#9-fifteen-minutes-later--check-its-alive)),
-  then run `smd sink upload`. It refuses while GRAPE or the magnetometer
-  packages a day (about 01:00 to 05:00 UTC); run it again when that finishes.
+  with the four steps of `smd setup`, then run `smd sink upload`. It refuses while
+  GRAPE or the magnetometer packages a day (about 01:00 to 05:00 UTC); run it again when that finishes.
 - `site sink: off`, `site sink: fill` or `site sink: hold (legacy)` with any other reason →
   **do not change it yourself.** Somebody set it for a reason
   ([registration.md §6](registration.md#6-confirming-everything-flows)).

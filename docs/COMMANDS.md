@@ -50,6 +50,7 @@ instance) narrows the scope.
 | `smd psws status\|enroll\|verify\|save-keys\|restore-keys` | This station's PSWS key: show it, test the login, carry it across a reinstall |
 | `smd archive status\|add\|test\|eject\|remove` | An external drive for raw recordings; `add` erases a drive that isn't already an archive drive |
 | `smd radionet status\|apply` | Join this station's decoder VM to a radio network shared by several stations |
+| `smd setup status\|confirm` | A new station's four steps: its name and place, its sensors, the data it stores, and whether to send it.  `confirm` says the name and grid square are right; the station then starts storing its spots and still sends nothing |
 | `smd sink status\|upload\|fill\|off` | The station sink switch: whether this station sends its data |
 | `smd upload status\|on\|hold\|discard` | Older words for the same switch |
 | `smd config reporters [--uploader-call NAME]` | The name this machine uploads under |

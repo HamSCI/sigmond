@@ -427,7 +427,7 @@ smd sink status
 If it answers `⚠ site sink: off` and the reason reads `new station: …`, nobody has
 raised the switch since the install: finish
 [INSTALL.md §9](https://github.com/HamSCI/sigmond-proxmox/blob/main/INSTALL.md#9-fifteen-minutes-later--check-its-alive)
-and run `smd sink upload`. It refuses while GRAPE or the magnetometer packages a
+and follow the four steps of `smd setup`, the last of which is `smd sink upload`. It refuses while GRAPE or the magnetometer packages a
 day (about 01:00 to 05:00 UTC); run it again when that finishes. Any other
 `⚠ site sink: off`, `⚠ site sink: fill` or `⚠ site sink: hold (legacy)`
 means somebody set it on purpose: **expect zero spots and report nothing**, and do not

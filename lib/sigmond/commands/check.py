@@ -1346,8 +1346,8 @@ def uploads_line(env: Env) -> Line:
     reason = (up.reason or '').strip()
     if up.mode == 'discard':
         if reason.startswith(NEW_STATION):
-            return Line(WAIT, label, f'off, new station: check the lines above, then '
-                                     f'{RUN}smd sink upload')
+            return Line(WAIT, label, f'off, new station: it stores no spots until you confirm '
+                                     f'its name and place; {RUN}smd setup confirm')
         return Line(FAIL, label, f'off ({reason or "no reason given"}).  '
                                  f'Ask the fleet admin.')
     if up.mode == 'hold':
@@ -1356,6 +1356,11 @@ def uploads_line(env: Env) -> Line:
         # bare-metal v3.94 run 2).  Any other hold keeps its FAIL.
         if reason == FIRST_INSTALL_HOLD and radiod_dormant(env):
             return Line(WAIT, label, f'hold ({reason}); {RADIOD_DORMANT}')
+        # A new station that stores and sends nothing waits for its operator.
+        # A broken radio still fails, on its own lines.
+        if reason == FIRST_INSTALL_HOLD or reason.startswith(NEW_STATION):
+            return Line(WAIT, label, f'storing and sending nothing, new station; '
+                                     f'for the next step, {RUN}smd setup')
         return Line(FAIL, label, f'hold ({reason or "no reason given"}).  Ask the fleet admin.')
     backlog = env.backlog()
     if not backlog.get('readable'):

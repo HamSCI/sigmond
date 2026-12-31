@@ -388,7 +388,7 @@ administrator keeps that routing uniform across the fleet.
 
 | Command | What it sets |
 |---|---|
-| `smd sink status\|off\|fill\|upload` | The station sink switch.  `off` sends nothing and stores nothing new; `fill` stores but sends nothing; `upload` stores and sends.  A new station starts held back, and nothing leaves until someone runs `smd sink upload`.  `off` and `fill` take a reason, which explains the choice to anyone who looks later. |
+| `smd sink status\|off\|fill\|upload` | The station sink switch.  `off` sends nothing and stores nothing new; `fill` stores but sends nothing; `upload` stores and sends.  A new station starts held back, and nothing leaves until someone runs `smd sink upload`; `smd setup` shows the steps before it.  `off` and `fill` take a reason, which explains the choice to anyone who looks later. |
 | `smd config reporters --uploader-call <NAME>` | The name this machine uploads under.  Each receiver's spots keep their own reporter ID; this sets the name of the uploading machine. |
 | `smd config psws --station <ID> --instrument <recorder>=<ID>` | The PSWS station ID and one instrument ID per product, written to the site profile and rendered into each recorder. |
 | `smd psws status\|enroll\|verify` | Enrollment state, the key to register at the PSWS portal, and a live login test. |

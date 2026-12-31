@@ -195,7 +195,7 @@ except ImportError:
 # import; tests/test_snapshot.py keeps it equal to SNAPSHOT_COMMANDS' keys.
 _SNAPSHOT_NAMES_FALLBACK = ('check', 'components', 'catalog', 'instances',
                             'validate', 'viewers', 'manifest', 'heartbeat', 'docs',
-                            'cli-reference', 'storage')
+                            'cli-reference', 'storage', 'setup')
 
 # Cache for `smd admin docs index` (root reads and writes it; tests redirect it).
 DOCS_INDEX_CACHE = Path('/var/lib/sigmond/docs-index-cache.json')
@@ -25022,7 +25022,7 @@ _smd_complete() {
     # verbs had accumulated here unoffered (adopt, align, check, doctor,
     # fleet, notify, psws, remote, sink, timing, update, upload, version),
     # which tells an operator a subcommand does not exist.
-    local top_cmds="install apply enable disable start stop restart reload status config tui watch bringup component admin adopt align archive check doctor fleet notify psws radionet remote sink storage timing update upload version versions"
+    local top_cmds="install apply enable disable start stop restart reload status config tui watch bringup component admin adopt align archive check doctor fleet notify psws radionet remote setup sink storage timing update upload version versions"
     local admin_cmds="diag validate verifier wisdom storage environment sources receiver public-ip log rac timing uploader radiod instance uninstall completion"
     local components="ka9q-radio radiod ka9q-web hf-timestd wspr-recorder psk-recorder mag-recorder codar-sounder hf-tec hfdl-recorder meteor-scatter gpsdo-monitor igmp-querier rac"
     local log_clients="wspr-recorder hf-timestd psk-recorder mag-recorder codar-sounder hf-tec hfdl-recorder meteor-scatter"
@@ -25087,6 +25087,9 @@ _smd_complete() {
             ;;
         2)
             case "${words[1]}" in
+                setup)
+                    COMPREPLY=($(compgen -W "status confirm" -- "$cur"))
+                    ;;
                 install)
                     COMPREPLY=($(compgen -W "$components --components --profile --client-dir --dry-run --yes --force --no-enable --no-pull --release-list --topology" -- "$cur"))
                     ;;
@@ -38862,6 +38865,19 @@ def _build_parser() -> argparse.ArgumentParser:
     p_check.add_argument('--json', action='store_true',
         help='print the lines and the verdict as one JSON object')
 
+    # setup -- a new station's four steps (lib/sigmond/setup_status.py)
+    p_setup = sub.add_parser('setup',
+        help="a new station's four steps: its name and place, its sensors, the data it "
+             'stores, and whether to send it')
+    setup_sub = p_setup.add_subparsers(dest='setup_command')
+    s_st = setup_sub.add_parser('status', help='where each step stands (read-only)')
+    s_st.add_argument('--json', action='store_true', help='print one JSON object')
+    s_cf = setup_sub.add_parser('confirm',
+        help='say that the name and grid square are right.  A new station then starts '
+             'storing its spots, and still sends nothing')
+    s_cf.add_argument('--yes', '-y', action='store_true',
+                      help='skip the question (for scripts)')
+
     p_remote = sub.add_parser('remote',
         help='remote access for the fleet admin: status | off | on.  It asks '
              'the Proxmox host, which alone switches the tunnel')
@@ -39149,6 +39165,13 @@ def main() -> int:
         # Read-only by design: never _need_root, never the timing judge.
         from sigmond.commands.check import cmd_check
         return cmd_check(args)
+
+    if args.command == 'setup':
+        verb = getattr(args, 'setup_command', None) or 'status'
+        if verb == 'confirm' and _need_root('setup confirm'):
+            return 1
+        from sigmond.commands.setup import cmd_setup
+        return cmd_setup(args)
 
     if args.command == 'archive':
         verb = getattr(args, 'archive_command', None) or 'status'
