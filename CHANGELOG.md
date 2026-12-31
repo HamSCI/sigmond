@@ -12,7 +12,37 @@ what has run on real hardware.  A release that no station has yet installed says
 
 ## sigmond v4.0 (draft)
 
+Version 4 marks three changes since v3: a station's own web pages now serve the person who runs it, a
+new station has one guided path from first start to first upload, and each station holds its own
+password.
+
 ### What moves, and why
+
+#### The station's web pages
+
+- **The pages on port 8000 start from the operator's questions.**  *Station* says in one sentence
+  whether the station works and what needs doing.  *Setup*, *Check*, *Clients*, *Timing*, *Science*
+  and *Listen* follow.  Each client has its own page: what it does, what it heard, what it stored and
+  what it sent.  Every page names the command that shows the same thing in a terminal.
+- **Each client's page shows its rows as they come in,** the same rows `smd watch` prints, for WSPR,
+  FT8/FT4, meteor scatter, CODAR chirps, HFDL and the magnetometer.  `sigmond-watch-feed.service`
+  runs only while somebody has such a page open and ends a minute after the last one closes.  Six at
+  once took 141 MB on AC0G-B4.
+- **Each client's page shows the path of its data**: received, decoded, stored, sent, arrived.
+  `smd path` prints the same.  It counts what each step holds, so a step that loses data stands out.
+- **The pages give the station's grid square and never its exact position.**
+- The pages can look and ask for a fresh check.  They change nothing on the station.
+
+#### Setting up a new station
+
+- **`smd setup` leads a new station from its first start to its first upload,** in order: who and
+  where, the receiver and the other sensors, whether good data reaches the local store, and only then
+  whether to send it.  Uploads stay off until the operator turns them on.  The *Setup* page shows the
+  same steps and how far the station has come.
+- **Ubuntu 26.04 LTS joins Debian 13** as a system you can install on without our image.  Each release
+  now passes the install test on both.
+
+#### Security
 
 - **A key login to the station, granted at its console: `sigmond-add-key`.**  Operators added
   their ssh keys with `ssh-copy-id`, which logs in by password, so password ssh could not go
@@ -46,6 +76,46 @@ what has run on real hardware.  A release that no station has yet installed says
   build now removes the account as its last step (sigmond-proxmox `close-build-account.sh`), and
   the nested install test checks that it is gone.  A station installed earlier keeps the account
   until someone removes it.
+
+#### Receivers and science
+
+- **psk-recorder no longer reports stations that were not there.**  jt9 can guess a weak call from
+  earlier ones (its "a7" decodes).  Those guesses drew on the wrong band's history, so psk-recorder
+  drops them.
+- **psk-recorder rotates its spot logs daily** and no longer reads each whole log once a minute.
+- **A psk-recorder or wspr-recorder receiver refuses to start on another receiver's settings.**  A
+  receiver added without its own configuration used to record under its neighbour's name.
+- **One late transmitter no longer resets wspr-recorder's clock.**  The recorder judged its timing by
+  the average of a cycle's spots.  It now takes the median, and only when most of the spots agree.
+- **hf-timestd records WWVB's arrival times and carrier phase,** and the *Timing* page charts both.
+  `[wwvb] arrival_rows` turns the arrival times off.
+- **hf-timestd's measuring step uses about a quarter less CPU** for the same rows, and hfdl-recorder,
+  chirp-recorder and hamsci-dsp each do less work for the same result.
+- **GRAPE packages carry the PSWS station and instrument numbers from the station's settings.**
+- **`ka9q` works at the command line** (ka9q-python 3.34.0).  `ka9q monitor` plays a channel, and
+  every setting asked of radiod is checked against what radiod reports back.
+- **ka9q-web moves to 2.97.0**, with new controls and direct WAV recording.
+
+#### Repairs
+
+- **codar-sounder has left the release.**  chirp-recorder replaced it in v3.100.  Align still moves a
+  station that runs it to chirp-recorder.  Its old program folder, settings and records stay on the
+  station until you remove them: `smd remove codar-sounder --purge`.
+- **A machine with two receivers gets its timing back** after a receiver restarts.  The watchdog could
+  not tell which of the two radiods the recorder used, so it did nothing (KFS-OMNI-SW, 2026-12-30).
+- **Leftover codar-sounder settings no longer fail every align** on a station without the program
+  (WW0WWV, 2026-12-30).
+- **`smd validate` no longer prints latitude and longitude.**
+- **`smd admin release-list --write` follows the branch the catalog names.**  It read only a
+  component's main, which for the contesting dashboard holds another program.
+
+### How it was proven
+
+- *To be written at the bless: the image, nested, update and two bare-metal tests, and the 24-hour
+  canary on AC0G-B4 and SIGMA.*
+- AC0G-B4 has run the new pages, the live rows and `smd path` since 2026-12-31 12:52Z.
+- A fresh install on Debian 13 followed the install page from an empty machine on 2026-12-31.  It
+  found four faults, all corrected here.  It had no receiver.
 
 ---
 

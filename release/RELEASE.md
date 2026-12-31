@@ -26,7 +26,8 @@ Run the steps in this order.  Each step on B4 or the rig goes on the claude-bus 
    smd admin release-list --write --version vN
    ```
 
-   The command reads the head of each component's main and copies the native pins from their
+   The command reads the head of each component's main (frc-contesting's
+   `dashboard-integration`, the branch `etc/catalog.toml` names) and copies the native pins from their
    owners: `_WSJTX_COMMIT` and `_UBERSDR_COMMIT` from `bin/smd`, ka9q-radio from
    ka9q-python's `ka9q_radio_compat`, ft8_lib from psk-recorder's `FT8LIB_PIN`.  It writes
    `release/components.toml` and commits nothing.

@@ -109,7 +109,7 @@ def ns(**kw):
 def test_write_then_check_round_trip(tmp_path, monkeypatch, capsys):
     smd = load_smd()
     monkeypatch.setattr(smd, "load_catalog", lambda *a, **k: CATALOG)
-    monkeypatch.setattr(smd, "_remote_head", lambda u: HEADS[u])
+    monkeypatch.setattr(smd, "_remote_head", lambda u, branch="": HEADS[u])
     monkeypatch.setattr(smd, "_release_raw_file", fake_files)
     out = tmp_path / "rel" / "components.toml"
     assert smd.cmd_admin_release_list(ns(write=True, version="v3.94", list=str(out))) == 0
@@ -179,3 +179,20 @@ def test_cli_output_is_ascii(tmp_path):
     (r.stdout + r.stderr).encode("ascii")
     r = run_check("--help")
     r.stdout.encode("ascii")
+
+
+def test_a_row_follows_the_branch_its_catalog_entry_names():
+    # frc-contesting's main is Nathaniel's standalone dashboard, without
+    # deploy.toml.  The list must take the branch stations install from.
+    from sigmond.catalog import load_catalog
+    from sigmond.release_list import repo_branches
+    branches = repo_branches(load_catalog())
+    assert branches["frc-contesting"] == "dashboard-integration"
+    asked = []
+
+    def head(url, branch=""):
+        asked.append((url, branch))
+        return "f" * 40 if branch else HEADS[url]
+    rl = compute(remote_head=head, branches=branches)
+    assert rl.components["frc-contesting"] == "f" * 40
+    assert [b for _, b in asked if b] == ["dashboard-integration"]

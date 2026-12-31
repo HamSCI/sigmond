@@ -8,7 +8,7 @@
 > host plus a decoder VM), follow the appliance guide,
 > [sigmond-proxmox INSTALL.md](https://github.com/HamSCI/sigmond-proxmox/blob/main/INSTALL.md).
 
-This guide installs sigmond from its repositories onto a Debian machine you already run: no USB
+This guide installs sigmond from its repositories onto a Debian or Ubuntu machine you already run: no USB
 image, no Proxmox.  You keep the machine and its operating system; sigmond adds a station to it.
 [install-step-by-step.md](install-step-by-step.md) holds the same commands with more detail on
 each; this page puts them in order and says what each one does to your machine.
@@ -38,11 +38,11 @@ sudo mkdir -p /opt/git/sigmond
 sudo chown $USER /opt/git/sigmond
 git clone https://github.com/HamSCI/sigmond /opt/git/sigmond/sigmond
 cd /opt/git/sigmond/sigmond
-git checkout v3.103
+git checkout v4.0
 ./install.sh
 ```
 
-`git checkout v3.103` puts the checkout on the blessed version this page was verified against.
+`git checkout v4.0` puts the checkout on the blessed version this page was verified against.
 A point release that follows it, such as v3.99.1, has no checkout line here: after bring-up,
 `smd align --apply` (section 8) takes it.
 
