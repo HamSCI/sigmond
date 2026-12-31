@@ -552,6 +552,8 @@ _KA9Q_WEB_HEADER_PKGS = [
     ("/usr/include/iniparser/iniparser.h", "libiniparser-dev"),
     ("/usr/include/fftw3.h", "libfftw3-dev"),
     ("/usr/include/opus/opus.h", "libopus-dev"),
+    # ka9q-web 2.94.1 and later: v4.0 bare metal, 2026-12-31.
+    ("/usr/include/zlib.h", "zlib1g-dev"),
 ]
 
 
