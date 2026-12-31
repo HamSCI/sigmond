@@ -542,6 +542,13 @@ class Sources:
                           "nrestarts": d["nrestarts"], "active": d.get("active")})
         return lines
 
+    def timestd_quality(self):
+        """hf-timestd's own sample counts, or None."""
+        try:
+            return json.loads(Path("/run/hf-timestd/quality.json").read_text())
+        except (OSError, ValueError):
+            return None
+
     def client_uids(self):
         """{uid: client name} for each active client unit, from its User=."""
         import pwd
@@ -1012,6 +1019,13 @@ def sample_once(now: float, paths: dict, sources, write: bool = True) -> list:
         fills = [r["client_fill_samples"] for r in radiod_rows
                  if isinstance(r.get("client_fill_samples"), int)]
         fills += [r["client_fill_samples"] for r in out if r.get("kind") == "timestd"]
+        if not fills:
+            # A station whose chunks carry no fill record: hf-timestd's own
+            # count of the samples it filled in (/run/hf-timestd/quality.json).
+            reader = getattr(sources, "timestd_quality", None)
+            filled, state["_quality"] = quality_fill(
+                reader() if reader is not None else None, state.get("_quality"), now)
+            fills = [] if filled is None else [filled]
         counters, mstate, not_counted = integrity_machine.stage_counters(
             texts, state.get("_machine"), now, uids, radiod_rows,
             sum(fills) if fills else None,
@@ -1089,6 +1103,37 @@ def sample_once(now: float, paths: dict, sources, write: bool = True) -> list:
         _save_state(state_path, state)
         _prune(directory, now)
     return out
+
+
+QUALITY_FRESH_S = 180.0
+
+
+def quality_fill(doc, prev, now: float) -> tuple:
+    """(samples hf-timestd filled in since the last run, state for the next).
+
+    None on the first run, when the file is absent or old, and after a gap in
+    this record: a count nobody took must not read as zero."""
+    try:
+        at = float(doc["captured_at"])
+        new = {str(r["description"]): [int(r["gaps_filled_total"]), float(r["uptime_seconds"])]
+               for r in doc["recorders"] if not r.get("no_data")}
+    except (KeyError, TypeError, ValueError):
+        return None, None
+    if not new or not 0 <= now - at + 5 <= QUALITY_FRESH_S:
+        return None, None
+    state = {"at": at, "filled": new}
+    old = prev.get("filled") if isinstance(prev, dict) else None
+    if not isinstance(old, dict) or not 0 < at - float(prev.get("at") or 0) <= integrity_machine.MAX_GAP_S:
+        # The same file twice: nothing new to count, and the old state stands.
+        if isinstance(old, dict) and at == prev.get("at"):
+            return 0, prev
+        return None, state
+    total = 0
+    for name, (n, up) in new.items():
+        was = old.get(name)
+        # A recorder that started since counts from zero.
+        total += n if was is None or n < was[0] or up < was[1] else n - was[0]
+    return total, state
 
 
 def main(argv=None) -> int:
