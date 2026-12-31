@@ -1580,6 +1580,49 @@ def test_cutover_idle_retire_keeps_topology_when_a_stop_fails(chirp_root,
     assert _enabled(chirp_root, "codar-sounder")
 
 
+def _leftover_codar(root):
+    """WW0WWV, 2026-12-30: an old shared config, and nothing that runs it."""
+    d = root / "etc/codar-sounder"
+    d.mkdir(parents=True, exist_ok=True)
+    p = d / "codar-sounder-config.toml"
+    p.write_text('[[radiod]]\nstatus = "ww0wwv-status.local"\n')
+    return p
+
+
+def test_a_leftover_codar_config_moves_aside_and_align_goes_on(chirp_root, cutover_run):
+    p = _leftover_codar(chirp_root)
+    text = p.read_text()
+    smd = _load_smd()
+    split = lambda: pytest.fail("nothing here to split")
+    step = smd._align_chirp_cutover(root=chirp_root, run=cutover_run, local=(), split=split)
+    assert step.outcome == "left", step.detail
+    assert not p.exists()
+    (kept,) = p.parent.glob("codar-sounder-config.toml.retired-*")
+    assert kept.read_text() == text
+    assert not any(c[:2] == ["systemctl", "disable"] for c in cutover_run.calls)
+
+
+@pytest.mark.parametrize("why", ["program", "topology", "unit", "receiver", "unknown"])
+def test_a_codar_config_somebody_may_use_stays(chirp_root, cutover_run, why):
+    p, run = _leftover_codar(chirp_root), cutover_run
+    if why == "program":
+        b = chirp_root / "usr/local/bin"; b.mkdir(parents=True, exist_ok=True)
+        (b / "codar-sounder").write_text("#!/bin/sh\n")
+    elif why == "topology":
+        _topo_enable(chirp_root, "codar-sounder")
+    elif why == "unit":
+        cutover_run.units = ["codar-sounder@old.service"]
+    elif why == "receiver":
+        _codar_b4(chirp_root)
+        from sigmond.topology import set_component_enabled
+        set_component_enabled("codar-sounder", False, CM.topology_path(chirp_root / "etc"))
+        p = _leftover_codar(chirp_root)
+    else:
+        run = lambda argv: (1, "", "no systemd")
+    assert CM.clear_leftover(chirp_root, run=run, say=lambda m: None) is False
+    assert p.exists()
+
+
 def test_cutover_needs_chirp_recorder_installed(chirp_root, cutover_run):
     _codar_b4(chirp_root)
     outcome, detail = CM.cutover(chirp_root, run=cutover_run)

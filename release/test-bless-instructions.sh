@@ -322,6 +322,9 @@ mkscene() {
         fi
         printf 'bare_metal_record: 1\nversion: %s\nsigmond_commit: %s\ndoc_commands_sha256: %s\nrelease_list_check: PASS\nsmd_check_exit: 0\nradiod_consumers: PASS\nresult: PASS\nfinished_utc: 2026-10-08T12:00:00Z\n' \
             "$v" "$sig" "${dg:-none}" > "$S/rig/bare-metal/$v-20261008T120000Z.record"
+        # Ubuntu 26.04's own record (gate 10u), alike.
+        mkdir -p "$S/rig/bare-metal/ubuntu-26.04"
+        cp "$S/rig/bare-metal/$v-20261008T120000Z.record" "$S/rig/bare-metal/ubuntu-26.04/"
     fi
     cp "$LIB" "$S/bless/publish-lib.sh"
     cat > "$S/bless/publish-targets.conf" <<'EOF'

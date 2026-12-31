@@ -1609,9 +1609,47 @@ def cutover(root, *, run: Runner = default_run,
     receiver, codar-sounder taken out of topology) or ``failed`` (one or more still run codar-sounder; the
     detail says which and why).  The caller holds the lifecycle lock."""
     try:
+        clear_leftover(root, run=run, say=say)
         return _cutover(Path(root), run, say, pin)
     except MigrateRefused as exc:
         return "failed", f"codar-sounder still runs here: {exc}"
+
+
+def _is_leftover(etc_root: Path, run: Runner) -> bool:
+    """True when codar-sounder's shared config names a radiod and nothing here
+    could run it: no program, no unit, no receiver config or cutover under
+    way, and topology leaves it off (WW0WWV, 2026-12-30)."""
+    shared = shared_config(CODAR, etc_root)
+    if not (shared.exists() and config_radiods(shared)):
+        return False
+    if (os.path.lexists(Path(etc_root).parent / "usr" / "local" / "bin" / CODAR)
+            or _codar_enabled(etc_root) or _codar_pending(etc_root)):
+        return False
+    rc, out, _ = run(["systemctl", "list-units", "--all", "--plain",
+                      "--no-legend", f"{CODAR}@*.service"])
+    return rc == 0 and not (out or "").strip()
+
+
+def clear_leftover(root, *, run: Runner = default_run,
+                   say: Callable[[str], None] = print) -> bool:
+    """Move a leftover shared config aside, so align stops trying to move a
+    receiver nobody runs.  True when it moved one.  The caller holds the
+    lifecycle lock."""
+    etc_root = Path(root) / "etc"
+    if not _is_leftover(etc_root, run):
+        return False
+    shared = shared_config(CODAR, etc_root)
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    aside = shared.with_name(f"{shared.name}.retired-{stamp}")
+    try:
+        os.rename(shared, aside)
+    except OSError as exc:
+        say(f"{CODAR}: not installed here, but its old {shared} would not "
+            f"move aside: {exc}")
+        return False
+    say(f"{CODAR}: not installed here; its old {shared.name} moved aside to "
+        f"{aside.name}")
+    return True
 
 
 def install_owed(root) -> bool:

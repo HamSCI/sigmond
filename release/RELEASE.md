@@ -69,6 +69,13 @@ Run the steps in this order.  Each step on B4 or the rig goes on the claude-bus 
    the test counts that as a pass (Michael, 2026-11-20).  The test proves the install path; B4 and
    SIGMA prove reception.
 
+   Then the same on Ubuntu 26.04, whose records go to `$RIG_DIR/bare-metal/ubuntu-26.04/`.  Gate 10u
+   reads them:
+
+   ```bash
+   ./test-bare-metal.sh vN --system ubuntu-26.04
+   ```
+
 7. **Canaries: AC0G-B4 and SIGMA,** for about a day.  B4 runs Proxmox (`smd align` in the VM,
    `pm-align` on its host); SIGMA runs bare metal.  Each aligns to the candidate's manifest, copied
    from the rig.  No Release exists yet:
@@ -215,7 +222,8 @@ holds the reasoning behind each gate; this list says what each one asks.
 | 7 | the image repo's `INSTALL.md` (Status `current`, Verified against `sigmond vN`) and install page (the image's file name), and sigmond's `docs/install-bare-metal.md` (Verified against `sigmond vN`, checks out `vN`), all at `origin/main` |
 | 8 | sigmond's `CHANGELOG.md` at `origin/main` holds one `## sigmond vN` heading, not `(draft)`, with text under it |
 | 9 | the image's wsjtx and ubersdr_wsprd checkouts, build records and decoder provenance equal `bin/smd`'s constants at the sigmond commit |
-| 10 | the newest bare-metal record for `vN` at the sigmond commit reads `result: PASS`, and the doc's commands have not changed since it ran |
+| 10 | the newest Debian 13 bare-metal record for `vN` at the sigmond commit reads `result: PASS`, and the doc's commands have not changed since it ran |
+| 10u | the same for Ubuntu 26.04, whose records sit in `$RIG_DIR/bare-metal/ubuntu-26.04/` |
 
 Gates 7, 8 and 10 read `origin/main` through `git show`.  The release lines land after the tests,
 in commits later than the build's, so the build's commits hold the previous release's words, and a
