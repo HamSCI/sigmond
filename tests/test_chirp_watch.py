@@ -98,7 +98,7 @@ def test_the_command_prefers_rows_over_a_missing_physics_tree(monkeypatch):
     """The fault of 2026-12-27: rows/ stood there and the watch said
     "no data directory at .../physics"."""
     seen = []
-    monkeypatch.setattr(cw, "run", lambda d, cap: seen.append((str(d), cap)) or 0)
+    monkeypatch.setattr(cw, "run", lambda d, cap, **kw: seen.append((str(d), cap)) or 0)
     rc, out = tcc._run_view("chirp", "/var/lib/elsewhere",
                             extra=("/var/lib/chirp-recorder/AC0G-B4/rows",))
     assert rc == 0, out
@@ -108,7 +108,7 @@ def test_the_command_prefers_rows_over_a_missing_physics_tree(monkeypatch):
 
 def test_a_configured_output_dir_moves_the_rows_too(monkeypatch):
     seen = []
-    monkeypatch.setattr(cw, "run", lambda d, cap: seen.append(str(d)) or 0)
+    monkeypatch.setattr(cw, "run", lambda d, cap, **kw: seen.append(str(d)) or 0)
     rc, out = tcc._run_view("chirp", "/var/lib/elsewhere", extra=("/srv/c/rows",),
                             config='[paths]\noutput_dir = "@ROOT@/srv/c"\n')
     assert rc == 0, out

@@ -1,0 +1,32 @@
+# /etc/systemd/system/sigmond-watch-feed.service
+[Unit]
+Description=Live rows for station-web's client pages, while somebody looks
+Documentation=https://github.com/HamSCI/sigmond
+# Started by sigmond-watch-feed.path.  It runs `smd watch <client> --json`
+# while a page asks for it, and ends a minute after the last page closes.
+
+[Service]
+Type=exec
+User=sigmond
+# The journal for WSPR's watch; sigmond-status to clear station-web's requests.
+SupplementaryGroups=systemd-journal sigmond-status
+UMask=0027
+Environment=PYTHONPATH=/opt/git/sigmond/sigmond/lib PYTHONDONTWRITEBYTECODE=1 OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1
+ExecStart=/usr/bin/python3 -m sigmond.watch_feed --requests /run/sigmond/watch-request --out /run/sigmond/watch
+ProtectSystem=strict
+ReadWritePaths=/run/sigmond/watch /run/sigmond/watch-request
+PrivateTmp=yes
+# The account may use sudo; nothing this service starts may.
+NoNewPrivileges=yes
+# The recorders come first.
+Nice=19
+CPUWeight=idle
+IOWeight=10
+# Six watches at once held 155 MB on AC0G-ND (2026-12-28).
+MemoryMax=300M
+MemorySwapMax=0
+TimeoutStopSec=30
+
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=sigmond-watch-feed
