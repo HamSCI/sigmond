@@ -1,4 +1,4 @@
 # The release now in canary (release/freeze.py).  Its parts list stays as it was at this commit until the bless.
-release = "v3.103"
-commit = "a1cb90eaac7793d5db918f7fb0ce60d648669fdc"
-why = "canary on B4 and SIGMA to about 2026-12-29T16:10Z"
+release = "v4.0"
+commit = "44781d86deacdd26f710db140153d24c0c303b98"
+why = "canary on B4 and SIGMA to about 2027-01-01T20:35Z"
