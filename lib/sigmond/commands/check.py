@@ -723,14 +723,16 @@ def _spot_time(line: str) -> Optional[float]:
 def count_psk_spots(reader, log_dir: Path, now: float,
                     window_s: float = PSK_WINDOW_S) -> dict:
     """{'ft8': n, 'ft4': n}: spot lines stamped (UTC) inside the window, summed
-    over every receiver's `<radiod_id>-ft8.log` and `-ft4.log`."""
+    over every receiver's `<radiod_id>-ft8.log` and `-ft4.log`.  psk-recorder
+    starts a new file each UTC day, so the newest old one (`.log.1`) counts
+    too: just after midnight it holds most of the window."""
     counts = {'ft8': 0, 'ft4': 0}
     names = reader.listdir(log_dir)
     if names is None:
         return counts
     for name in names:
         for mode in counts:
-            if not name.endswith(f'-{mode}.log'):
+            if not name.endswith((f'-{mode}.log', f'-{mode}.log.1')):
                 continue
             text = reader.tail(log_dir / name, PSK_TAIL_BYTES) or ''
             for line in text.splitlines():

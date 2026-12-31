@@ -437,6 +437,28 @@ that `smd sink status` reports as `hold (legacy)` and `off`. The full
 explanation sits in the closing blockquote of
 [registration.md §6 — Confirming everything flows](registration.md#6-confirming-everything-flows).
 
+#### Where did my data stop? `smd path`
+
+When spots or files stop appearing, `smd path` shows which step they reached. Each
+client has a row, and each step a column. Read a row from the left: the first `NO`
+shows where the data stopped, and a line below the table says why.
+
+| Step | What it means |
+|---|---|
+| received | the client got the samples it asked the radio for |
+| decoded | it turned them into spots, measurements or files |
+| stored | the results reached this station's disk |
+| sent | the uploader handed them over without an error |
+| arrived | they stand whole in your PSWS upload directory, or the wsprdaemon.org gateway logged them |
+
+`not known` means that nobody counts that step yet; it is neither good nor bad.
+`not used` means that you switched it off, or that the data stays on the station.
+Nobody tells a station what the archives behind PSWS and wsprdaemon.org hold.
+
+`smd path psk-recorder` prints one client's evidence. After the station's first full
+day it also compares the last hour with the same hour on earlier days, because a
+quiet band and a fault can look alike. The **Data path** page shows the same table.
+
 ### 3. Disk — `df -h /`
 
 The one number that can quietly destroy data. Two layers watch it. Sigmond's

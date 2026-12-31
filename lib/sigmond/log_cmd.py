@@ -86,11 +86,12 @@ def follow_journal(units: list[str]) -> int:
 # ── file follow ──────────────────────────────────────────────────────
 
 def follow_files(paths: list[str]) -> int:
-    """exec into tail -f for the given file paths."""
+    """exec into tail -F for the given file paths: by name, since a client
+    may rotate its own log (psk-recorder does, daily)."""
     existing = [p for p in paths if Path(p).exists()]
     if not existing:
         return 1
-    cmd = ['tail', '-f', '-n', '20'] + existing
+    cmd = ['tail', '-F', '-n', '20'] + existing
     os.execvp(cmd[0], cmd)
 
 

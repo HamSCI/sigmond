@@ -195,7 +195,7 @@ except ImportError:
 # import; tests/test_snapshot.py keeps it equal to SNAPSHOT_COMMANDS' keys.
 _SNAPSHOT_NAMES_FALLBACK = ('check', 'components', 'catalog', 'instances',
                             'validate', 'viewers', 'manifest', 'heartbeat', 'docs',
-                            'cli-reference', 'storage', 'setup')
+                            'cli-reference', 'storage', 'setup', 'path')
 
 # Cache for `smd admin docs index` (root reads and writes it; tests redirect it).
 DOCS_INDEX_CACHE = Path('/var/lib/sigmond/docs-index-cache.json')
@@ -25022,7 +25022,7 @@ _smd_complete() {
     # verbs had accumulated here unoffered (adopt, align, check, doctor,
     # fleet, notify, psws, remote, sink, timing, update, upload, version),
     # which tells an operator a subcommand does not exist.
-    local top_cmds="install apply enable disable start stop restart reload status config tui watch bringup component admin adopt align archive check doctor fleet notify psws radionet remote setup sink storage timing update upload version versions"
+    local top_cmds="install apply enable disable start stop restart reload status config tui watch bringup component admin adopt align archive check doctor fleet notify psws path radionet remote setup sink storage timing update upload version versions"
     local admin_cmds="diag validate verifier wisdom storage environment sources receiver public-ip log rac timing uploader radiod instance uninstall completion"
     local components="ka9q-radio radiod ka9q-web hf-timestd wspr-recorder psk-recorder mag-recorder codar-sounder hf-tec hfdl-recorder meteor-scatter gpsdo-monitor igmp-querier rac"
     local log_clients="wspr-recorder hf-timestd psk-recorder mag-recorder codar-sounder hf-tec hfdl-recorder meteor-scatter"
@@ -25087,6 +25087,9 @@ _smd_complete() {
             ;;
         2)
             case "${words[1]}" in
+                path)
+                    COMPREPLY=($(compgen -W "$log_clients chirp-recorder hamsci-physics --json" -- "$cur"))
+                    ;;
                 setup)
                     COMPREPLY=($(compgen -W "status confirm" -- "$cur"))
                     ;;
@@ -38878,6 +38881,15 @@ def _build_parser() -> argparse.ArgumentParser:
     s_cf.add_argument('--yes', '-y', action='store_true',
                       help='skip the question (for scripts)')
 
+    # path -- where did my data stop? (lib/sigmond/data_path.py)
+    p_path = sub.add_parser('path',
+        help="follow each client's data: received, decoded, stored, sent, arrived.  "
+             'The first NO in a row shows where it stopped.  Read-only')
+    p_path.add_argument('client', nargs='?', metavar='CLIENT',
+        help='one client, with the evidence for each step (psk-recorder, hf-timestd, ...)')
+    p_path.add_argument('--json', action='store_true', help='print one JSON object')
+    p_path.add_argument('--tally', action='store_true', help=argparse.SUPPRESS)
+
     p_remote = sub.add_parser('remote',
         help='remote access for the fleet admin: status | off | on.  It asks '
              'the Proxmox host, which alone switches the tunnel')
@@ -39172,6 +39184,12 @@ def main() -> int:
             return 1
         from sigmond.commands.setup import cmd_setup
         return cmd_setup(args)
+
+    if args.command == 'path':
+        from sigmond.commands import path as path_cmd
+        if args.tally:                  # sigmond-path-tally.timer, hourly
+            return 1 if _need_root('path --tally') else path_cmd.tally()
+        return path_cmd.cmd_path(args)
 
     if args.command == 'archive':
         verb = getattr(args, 'archive_command', None) or 'status'
