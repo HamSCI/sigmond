@@ -122,6 +122,8 @@ LEDGER_KEEP = _env("RWD_LEDGER_KEEP", 2000)
 STATE = Path(_env("RWD_STATE", "/run/sigmond/recorder-watchdog.json"))
 STORAGE_STATE = Path(_env("RWD_STORAGE_STATE", "/var/lib/sigmond/storage/state.json"))
 TOPOLOGY = Path(_env("RWD_TOPOLOGY", "/etc/sigmond/topology.toml"))
+COORDINATION = Path(_env("RWD_COORDINATION", "/etc/sigmond/coordination.toml"))
+TIMESTD_CONFIG = Path(_env("RWD_TIMESTD_CONFIG", "/etc/hf-timestd/timestd-config.toml"))
 
 #: The recorder writes one chunk per CHUNK_S.  A start just after a chunk
 #: boundary waits up to CHUNK_S for the next one, writes one full chunk,
@@ -220,6 +222,8 @@ class Facts:
     requests: tuple
     ledger_stopped: bool
     state: Mapping
+    #: False when several radiods run and none is known to be the recorder's.
+    radiod_known: bool = True
 
 
 @dataclass(frozen=True)
@@ -470,7 +474,9 @@ def decide(f: Facts) -> Decision:
     if radiod_reqs:
         rmono = f.radiod_started_mono
         if rmono is None:
-            deferred = [(r, "radiod is not running") for r in radiod_reqs]
+            why = ("radiod is not running" if f.radiod_known else
+                   "several radiods run here and none is known to be the recorder's")
+            deferred = [(r, why) for r in radiod_reqs]
         elif f.state.get("radiod_start_acted") == rmono:
             refused += [(r, "already followed this radiod start (once per radiod start)")
                         for r in radiod_reqs]
@@ -638,24 +644,61 @@ def started_mono(unit: str, run: Callable = subprocess.run) -> Optional[float]:
     return st.active_enter_mono
 
 
-def radiod_unit_from_topology(run: Callable = subprocess.run,
-                              path: Path = TOPOLOGY) -> Optional[str]:
-    """``[radiod] unit`` from topology.toml, else the one active radiod@."""
+def _toml(path: Path) -> dict:
+    """A TOML file, or {} with a line saying why it could not be read."""
     try:
         try:
             import tomllib
         except ModuleNotFoundError:                     # python < 3.11
             import tomli as tomllib                     # type: ignore
         with open(path, "rb") as fh:
-            unit = (tomllib.load(fh).get("radiod") or {}).get("unit")
-        if isinstance(unit, str) and unit:
-            return unit
+            return tomllib.load(fh)
     except Exception as exc:                            # noqa: BLE001
         print(f"  could not read {path}: {exc}")
+        return {}
+
+
+def _table(doc: dict, key: str) -> dict:
+    got = doc.get(key)
+    return got if isinstance(got, dict) else {}
+
+
+def _active_radiods(run: Callable) -> list:
     cp = _systemctl(run, "list-units", "--no-legend", "--plain", "--state=active",
                     "radiod@*.service")
-    units = [l.split()[0] for l in (cp.stdout or "").splitlines() if l.strip()]
-    return units[0] if len(units) == 1 else None
+    return [l.split()[0] for l in (cp.stdout or "").splitlines() if l.strip()]
+
+
+def _recorders_radiod(units: list, config: Path, coordination: Path) -> Optional[str]:
+    """Of several active radiods, the one hf-timestd's own config listens to:
+    its [ka9q] status name, looked up in coordination.toml, else read as
+    ``<id>-status.local``.  None unless exactly one active unit fits."""
+    status = str(_table(_toml(config), "ka9q").get("status") or "").strip().lower()
+    if not status:
+        return None
+    ids = {rid for rid, r in _table(_toml(coordination), "radiod").items()
+           if status in (rid.lower(), str((r or {}).get("status_dns") or "").lower()
+                         if isinstance(r, dict) else "")}
+    if not ids and status.endswith("-status.local"):
+        ids = {status[:-len("-status.local")]}
+    names = {f"radiod@{i}.service".lower() for i in ids}
+    got = [u for u in units if u.lower() in names]
+    return got[0] if len(got) == 1 else None
+
+
+def radiod_unit_from_topology(run: Callable = subprocess.run,
+                              path: Path = TOPOLOGY,
+                              config: Path = TIMESTD_CONFIG,
+                              coordination: Path = COORDINATION) -> Optional[str]:
+    """``[radiod] unit`` from topology.toml, else the one active radiod@.
+    With several active (KFS-OMNI-SW, 2026-12-30), the one hf-timestd reads."""
+    unit = _table(_toml(path), "radiod").get("unit")
+    if isinstance(unit, str) and unit:
+        return unit
+    units = _active_radiods(run)
+    if len(units) > 1:
+        return _recorders_radiod(units, config, coordination)
+    return units[0] if units else None
 
 
 def storage_stopped(path: Path = STORAGE_STATE) -> bool:
@@ -918,7 +961,8 @@ def tick(*, paths: Paths = Paths(), run: Callable = subprocess.run,
 
     runit = radiod_unit()
     facts = Facts(now, mono(), rec, started_mono(runit, run) if runit else None,
-                  t6(st, now), tuple(reqs), bool(ledger_stopped()), dict(st))
+                  t6(st, now), tuple(reqs), bool(ledger_stopped()), dict(st),
+                  radiod_known=bool(runit) or not _active_radiods(run))
     d = decide(facts)
     say(f"{UNIT}: {rec.active_state}/{rec.result}; {len(reqs)} request(s) -> "
         f"{d.action}{f' ({d.cause})' if d.cause else ''}: {d.reason}")

@@ -15,7 +15,8 @@ each; this page puts them in order and says what each one does to your machine.
 
 ## 1. Before you start
 
-- **Debian 13** (Debian 12 and Ubuntu 22.04 or later also work), on x86-64, with internet access.
+- **Debian 13 or Ubuntu 26.04** (Debian 12 and Ubuntu 22.04 or later also work), on x86-64, with
+  internet access.  Each release is tested on the first two.
 - **An account in the `sudo` group.**  You run every command as yourself; sigmond asks for root
   through sudo when it needs it.  Never type `sudo smd`: smd refuses it.
 - **The hardware** on the machine's own USB: the RX888, the GPSDO, and the magnetometer if you
