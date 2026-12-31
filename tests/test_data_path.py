@@ -456,6 +456,17 @@ def test_the_tally_counts_only_what_is_new(tmp_path):
     assert dp.write_tally(None, NOW, out) is None
 
 
+def test_a_new_stations_empty_store(tmp_path):
+    """The install makes the file; the first row stored makes the table."""
+    db, out = tmp_path / 's.db', tmp_path / 't.jsonl'
+    db.touch()
+    key = dp.TALLY_KEYS['psk-recorder']
+    assert dp.newest_row(str(db), *key) is None
+    assert dp.write_tally(str(db), NOW, out)['max_id'] == 0
+    put(sink(db), 4, key)
+    assert dp.write_tally(str(db), NOW + H, out)['n']['psk-recorder'] == 4
+
+
 def hours(**by_offset):
     base = NOW - NOW % H + 30
     return [{'from': base + (o - 1) * H, 'to': base + o * H, 'max_id': 1, 'n': {'psk-recorder': n}}

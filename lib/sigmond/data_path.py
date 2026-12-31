@@ -124,7 +124,8 @@ def _ro(path) -> sqlite3.Connection:
 
 def newest_row(db_path: Optional[str], db: str, table: str, producer: str) -> Optional[float]:
     """When the newest row of one producer was stored, through the store's
-    (db, table, producer, id) index.  None when it holds none."""
+    (db, table, producer, id) index.  None when it holds none.  The install
+    makes an empty file, and the first row stored makes the table."""
     if not db_path or not os.path.exists(db_path):
         return None
     conn = _ro(db_path)
@@ -132,6 +133,10 @@ def newest_row(db_path: Optional[str], db: str, table: str, producer: str) -> Op
         got = conn.execute(
             'SELECT queued_at FROM pending_uploads WHERE target_db = ? AND target_table = ? '
             'AND producer = ? ORDER BY id DESC LIMIT 1', (db, table, producer)).fetchone()
+    except sqlite3.OperationalError as exc:
+        if 'no such table' not in str(exc):
+            raise
+        got = None
     finally:
         conn.close()
     return check._parse_ts(got[0]) if got else None
@@ -596,7 +601,12 @@ def write_tally(db_path: Optional[str], now: Optional[float] = None,
     last = old[-1] if old else None
     conn = _ro(db_path)
     try:
-        top = conn.execute('SELECT MAX(id) FROM pending_uploads').fetchone()[0] or 0
+        try:
+            top = conn.execute('SELECT MAX(id) FROM pending_uploads').fetchone()[0] or 0
+        except sqlite3.OperationalError as exc:
+            if 'no such table' not in str(exc):
+                raise
+            top = 0                             # a new station has stored nothing yet
         row = {'from': last['to'] if last else now, 'to': now, 'max_id': top, 'n': {}}
         # A store made anew starts its ids again: count from here on.
         if last and top >= last['max_id']:
