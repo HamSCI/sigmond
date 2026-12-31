@@ -130,7 +130,7 @@ with it, they are the same clock's view of one ionosphere.
   absolute-TEC samples feeding the tomographic input of §2.3 — and a second,
   independent absolute anchor alongside GNSS-VTEC.
 
-- **`codar-sounder` — oblique ionograms (core client of the dasi2 profile).** Opportunistic reception of CODAR
+- **`chirp-recorder` — oblique ionograms (core client of the dasi2 profile).** Opportunistic reception of CODAR
   coastal-radar FMCW chirps, GPS-timed, produces swept-frequency **oblique
   soundings**: a *measured dispersion curve and MUF* along each path — the one
   thing a fixed-frequency dTEC instrument cannot produce. A network of
@@ -182,7 +182,7 @@ with it, they are the same clock's view of one ionosphere.
 Put together, a node is a small multi-instrument observatory and the network is a
 large one — co-registered in time by shared GPS governance, spanning **driver**
 (magnetometer) → **absolute TEC** (`hf-tec`, GNSS-VTEC) → **dispersion / MUF**
-(`codar-sounder`) → **dense path-integral sampling** (`hf-timestd`,
+(`chirp-recorder`) → **dense path-integral sampling** (`hf-timestd`,
 `hfdl-recorder`, `wspr`/`psk`). Each modality covers a blind spot of the others,
 and the network replicates that coverage across space.
 

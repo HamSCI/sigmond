@@ -78,7 +78,8 @@ OWNERSHIP_SKIP_DIRS = (
 # Checkouts a release once shipped and no longer does.  A station upgraded
 # from an older release still has them under the base; nothing plans, pulls
 # or aligns them (the stray-checkout drift item reports them instead).
-RETIRED_CHECKOUTS = frozenset({"onion"})
+# codar-sounder left the release in v4.0; chirp-recorder replaced it in v3.100.
+RETIRED_CHECKOUTS = frozenset({"onion", "codar-sounder"})
 
 
 def component_checkouts(base) -> list:

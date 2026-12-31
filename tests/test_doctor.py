@@ -409,12 +409,12 @@ def test_manifest_drift_reports_component_missing_since_install(tmp_path):
     manifest.write_text(
         "components (live):\n"
         "    hf-timestd       aaaaaaa\n"
-        "    codar-sounder    eeeeeee\n"
+        "    hf-tec           eeeeeee\n"
         + _filler_rows(MIN_COMPONENT_ROWS - 2)
     )
     live = {'hf-timestd': 'aaaaaaa', **_filler_live(MIN_COMPONENT_ROWS - 2)}
     out = manifest_drift(live, str(manifest))
-    assert [d['component'] for d in out] == ['codar-sounder']
+    assert [d['component'] for d in out] == ['hf-tec']
     assert out[0]['manifest'] == 'eeeeeee'
     assert out[0]['live'] is None
 

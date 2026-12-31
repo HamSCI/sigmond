@@ -25024,8 +25024,8 @@ _smd_complete() {
     # which tells an operator a subcommand does not exist.
     local top_cmds="install apply enable disable start stop restart reload status config tui watch bringup component admin adopt align archive check doctor fleet notify psws path radionet remote setup sink storage timing update upload version versions"
     local admin_cmds="diag validate verifier wisdom storage environment sources receiver public-ip log rac timing uploader radiod instance uninstall completion"
-    local components="ka9q-radio radiod ka9q-web hf-timestd wspr-recorder psk-recorder mag-recorder codar-sounder hf-tec hfdl-recorder meteor-scatter gpsdo-monitor igmp-querier rac"
-    local log_clients="wspr-recorder hf-timestd psk-recorder mag-recorder codar-sounder hf-tec hfdl-recorder meteor-scatter"
+    local components="ka9q-radio radiod ka9q-web hf-timestd wspr-recorder psk-recorder mag-recorder chirp-recorder hf-tec hfdl-recorder meteor-scatter gpsdo-monitor igmp-querier rac"
+    local log_clients="wspr-recorder hf-timestd psk-recorder mag-recorder chirp-recorder hf-tec hfdl-recorder meteor-scatter"
     local profiles="dasi2 base client"
 
     if [[ "$prev" == "--components" ]]; then
@@ -25057,7 +25057,7 @@ _smd_complete() {
             psk) _ipat='psk-recorder@*' ;;
             meteor) _ipat='meteor-scatter@*' ;;
             hfdl) _ipat='hfdl-recorder@*' ;;
-            codar|chirp) _ipat='codar-sounder@*' ;;
+            codar|chirp) _ipat='chirp-recorder@*' ;;
             *) _ipat='*@*' ;;
         esac
         local _inst="$(systemctl list-units --plain --no-legend "$_ipat" 2>/dev/null | awk '{print $1}' | sed -E 's/^[^@]+@(.*)\.service$/\1/; s/\\x3d/=/g' | sort -u)"
@@ -25370,7 +25370,7 @@ _smd_complete() {
                                 add|remove)
                                     # Position 4 = client; position 5+ = source key.
                                     if [[ $cword -eq 4 ]]; then
-                                        COMPREPLY=($(compgen -W "wspr-recorder psk-recorder hfdl-recorder codar-sounder" -- "$cur"))
+                                        COMPREPLY=($(compgen -W "wspr-recorder psk-recorder hfdl-recorder" -- "$cur"))
                                     elif [[ $cword -ge 5 ]]; then
                                         # Re-glue the partial colon-broken key.
                                         local _partial="" _i
