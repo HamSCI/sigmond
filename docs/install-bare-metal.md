@@ -128,7 +128,15 @@ Then register the machine's upload key with the portal: `smd psws enroll` prints
 **A first install from the repositories holds every upload** until you release it, so nothing
 leaves the machine before you have looked at it.  Only the station heartbeat goes out.  Clients
 keep FT8 spots for one hour and WSPR spots for 24 hours, so release within that time or the older
-spots never ship.  On a terminal, bring-up asks at the end; otherwise:
+spots never ship.  First look at what the station has:
+
+```bash
+smd setup
+```
+
+It shows four steps: the station's name and place, its sensors, the data each recorder has stored,
+and what would go where.  If the name and grid square are right, record that with `smd setup confirm`.
+When the data looks right, send it.  On a terminal, bring-up asks at the end; otherwise:
 
 ```bash
 smd sink upload

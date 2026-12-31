@@ -19,7 +19,8 @@ The work happens when someone looks, and not otherwise:
   `page` request while someone views a page and its snapshots are over
   90 s old; sigmond-snapshot-request.path then runs
   `smd admin snapshot write --request`, which writes them all, check
-  first.  "Check now" drops `check-now`, which writes the check alone.
+  first.  "Check now" drops `check-now`, which writes the check alone, and
+  the Setup page drops `setup`, which writes that one alone.
   Requests are answered at most once per 30 s.
 
 Until 2026-12-18 a timer wrote all eleven every 5 minutes whether anyone
@@ -71,6 +72,8 @@ SNAPSHOT_COMMANDS: Dict[str, List[str]] = {
     # The storage ledger's last tick (sigmond-storage.timer, every 2 min): stores, clients,
     # alarms.  Reads the status file the tick wrote; runs no measurement.
     "storage": ["storage", "status", "--json"],
+    # The four steps of a first install (sigmond.setup_status).
+    "setup": ["setup", "status", "--json"],
 }
 
 #: Written at boot, after install or update, and every 6 h.
@@ -86,6 +89,9 @@ TIMER_NAMES = STATIC_NAMES + ("viewers",)
 #: check-now request.
 PAGE_REQUEST = "page"
 CHECK_REQUEST = "check-now"
+#: Dropped by the open Setup page: the setup snapshot alone, so an operator
+#: who moves an antenna sees the line change without the full refresh.
+SETUP_REQUEST = "setup"
 
 OUT_DIR = Path("/run/sigmond/snapshot")
 REQUEST_DIR = Path("/run/sigmond/snapshot-request")
@@ -362,7 +368,7 @@ def write_requested(req_dir: Path, out_dir: Path,
                     names_out: Optional[List[str]] = None,
                     ) -> Optional[Dict[str, dict]]:
     """Answer station-web's refresh requests: the DEMAND_NAMES when a
-    `page` request waited, else the check snapshot alone.
+    `page` request waited, else what the other requests name.
 
     It consumes every waiting request first, so a burst collapses into one
     refresh.  No request is ever dropped: when the last requested refresh
@@ -381,7 +387,12 @@ def write_requested(req_dir: Path, out_dir: Path,
     asked = _consume_requests(req_dir)
     if not asked:
         return None
-    names = list(DEMAND_NAMES) if PAGE_REQUEST in asked else ["check"]
+    if PAGE_REQUEST in asked:
+        names = list(DEMAND_NAMES)
+    else:
+        names = ["setup"] if SETUP_REQUEST in asked else []
+        if set(asked) - {SETUP_REQUEST}:
+            names.insert(0, "check")
     if names_out is not None:
         names_out.extend(names)
     last = _last_request(out_dir)

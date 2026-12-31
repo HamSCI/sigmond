@@ -42,8 +42,8 @@ def line(c=None, b=None, age=None):
 class UploadsTests(unittest.TestCase):
     def test_new_station_off_waits_and_names_the_command(self):
         self.assertEqual(line(coord('discard', NEW)),
-                         check.Line(WAIT, 'uploads', 'off, new station: check the lines above, '
-                                                     'then run: smd sink upload'))
+                         check.Line(WAIT, 'uploads', 'off, new station: it stores no spots until '
+                                                     'you confirm its name and place; run: smd setup confirm'))
 
     def test_off_for_any_other_reason_fails(self):
         out = line(coord('discard', 'bench provisioning for DASI-021'))
