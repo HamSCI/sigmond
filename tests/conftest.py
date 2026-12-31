@@ -29,6 +29,12 @@ os.environ.setdefault("SIGMOND_NO_RAC", "1")
 # `smd doctor` reads the integrity rows; the suite never reads the host's own.
 os.environ.setdefault("SIGMOND_INTEGRITY_DIR", "/nonexistent/sigmond-test/integrity")
 
+# GitHub's runner is a systemd service, so every test there inherited
+# INVOCATION_ID, with no terminal on stdin.  lifecycle_lock took that for a
+# timer's smd and waited its full 900 s for a lock a test was holding: 15 of
+# the suite's 27 minutes (2026-12-29).  A test of the wait passes its own env.
+os.environ.pop("INVOCATION_ID", None)
+
 # No elevation from the suite (Task 20 incident, 2026-10-23: a test ran the
 # real `bin/smd sink fill`; `_need_root` re-executed it through passwordless
 # sudo and it wrote this host's /etc).  Unless SIGMOND_TEST_ALLOW_SUDO=1,

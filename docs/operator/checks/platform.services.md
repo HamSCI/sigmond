@@ -58,7 +58,7 @@ run" in the checks README.
 
 The same timer counts journal lines per unit per hour. A unit that writes more
 than 10,000 lines an hour in three or more of the last 24 hours appears in the
-daily drift report (`smd align --report`) as a fault named `log flood <unit>`.
+daily drift report (`smd align` shows it) as a fault named `log flood <unit>`.
 A healthy station's busiest unit writes about 3,400.
 
 A flood usually means the unit repeats one failing step, so read its last lines

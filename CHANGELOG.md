@@ -10,7 +10,46 @@ what has run on real hardware.  A release that no station has yet installed says
 
 ---
 
-## sigmond v3.103 (draft)
+## sigmond v3.103.1 — blessed 2026-12-30
+
+### What moves, and why
+
+One part moves: hf-timestd (2b5ac966 → cebf75ac).  There is no new image.  Stations take it with
+`smd align --apply`.
+
+- **A minute without a time signal no longer repeats the last one** (hf-timestd PR #66).  When
+  hf-timestd heard no signal in a minute, it wrote the results of the last minute that had one, again,
+  under the new minute's time.  For instance, on AC0G-B4 and SIGMA on 2026-12-29, 92 to 97 % of the
+  detection-attempt rows for 20 and 25 MHz over two hours repeated an earlier minute.  Three tables
+  hold such rows: `L2_detection_attempts`, `L2_tick_phase`, and the tone-correlator rows of
+  `L1_all_arrivals`.  Now such a minute writes only what it tried and rejected.
+- **Rows already written stay as they are.**  In `L2_detection_attempts` you can tell a repeat: its
+  `utc_second` lies outside its own minute.
+- **The time-signal measurements take less CPU** (hf-timestd PR #67).  The program did some work twice
+  each minute.  On two KFS stations it took 20 to 26 % less CPU, measured together with a
+  hamsci-dsp change that this release doesn't carry, so expect somewhat less.  The rows come out the
+  same.
+- **WWVB goes on trial beside the radio-only clock** (hf-timestd PR #65).  Once a minute a station
+  that decodes WWVB works out radio-only time twice, with WWVB and without it, and keeps both answers
+  in `/var/lib/timestd/t3_shadow/`.  Nothing uses the answer with WWVB.  It comes along because it
+  landed before the fix.  `[wwvb] t3_shadow = false` turns it off.
+
+### How it was proven
+
+Two stations ran it, SIGMA from 2026-12-29 18:36 UTC and AC0G-B4 from 2026-12-30 12:23 UTC.  Four
+hours after each update, none of the detection-attempt rows from the last two hours repeated an earlier
+minute, on any of the six channels.  Before the update, 204 of 238 rows repeated at 15 MHz on AC0G-B4,
+and 115 of 119 at 20 MHz.  Only hf-timestd restarted, and WSPR and FT8 spots kept arriving at
+wsprdaemon.org.  AC0G-B4's most precise timing source dropped out once, for 29 seconds.  It had done the
+same four times in the two days before the update.
+
+hf-timestd's full test suite on cebf75ac plus one later change: 6,203 passed and
+49 failed.  The same 49 fail on hf-timestd's main on that machine, which lacks one of the libraries they
+need.
+
+---
+
+## sigmond v3.103 — blessed 2026-12-29
 
 ### What moves, and why
 
@@ -18,10 +57,10 @@ what has run on real hardware.  A release that no station has yet installed says
   spots.**  It draws band openings from the station's own spots.  Open it at `/frc/` on the address you
   already use for the station's pages, port 8000.  A new install includes it.  On an existing
   station `smd align --apply` installs it, enables it and starts it.  To keep it off, run
-  `smd disable frc-contesting` or `smd remove frc-contesting`; align then leaves it off.
+  `smd disable frc-contesting` or `smd component remove frc-contesting`; align then leaves it off.
 - **nginx now answers on port 8000** where the dashboard runs, and passes the station's pages
-  through from station-web on 127.0.0.1:8001.  Addresses don't change, and the live viewers work
-  as before.  `smd remove frc-contesting` gives the port back to station-web.
+  through from station-web, now on port 8001.  Addresses don't change, and the live viewers work
+  as before.  `smd component remove frc-contesting` gives the port back to station-web.
 - **AC0G-ND and W2NAF** ran the dashboard from a hand-made install.  Align takes it over, keeps
   its spots and its settings, and keeps port 80 answering there.
 - **The magnetometer page has a menu entry.**  Where a station runs one, **Magnetometer** stands
@@ -33,7 +72,7 @@ what has run on real hardware.  A release that no station has yet installed says
 - **hf-timestd reads WWVB's time from every second of the minute, not one.**  Over six hours on
   AC0G-B4 and SIGMA it named the right minute 271 and 285 times out of 286, where the old decoder
   managed 164 and 197.  Its times scatter by 72 to 79 microseconds.  WWVB still feeds nothing into the
-  station's clock; `feed_fusion` stays off (hf-timestd PR #59).
+  station's clock (hf-timestd PR #59).
 - **`smd watch chirp` works again.**  It looked for a folder that chirp-recorder doesn't write on most
   stations, and stopped with "no data directory".  It now shows the echoes themselves: every 30
   seconds, how many it heard on each sweep and how strong.  Add a number to list that many echoes
@@ -43,8 +82,10 @@ what has run on real hardware.  A release that no station has yet installed says
   prints each send as hs-uploader makes it: what, how much, to which server, and any failure.
   `watch verifier` shows what the servers answered when hs-uploader asked, once a day, which files
   they hold.
-- **ka9q-python 3.33.0** adds `ka9q listen`, which plays a radiod channel from the command line, and
-  gives `ka9q tui` the same keys as ka9q-radio's `control`.
+- **ka9q-python 3.33.0** (7dba4cb → dd8507b) adds `ka9q listen`, which plays a radiod channel from
+  the command line, and gives `ka9q tui` the same keys as ka9q-radio's `control`.  Past 3.33.0 it also
+  adds `ka9q monitor`, which plays many streams at once, each with its own mute, volume and pan
+  (ka9q-python PR #15).
 - **hfdl-recorder falls back to F32 when radiod sends no F16** (3bef552 → 7df0a63).  v3.101
   made hfdl-recorder ask radiod for F16 IQ.  radiod has F16 only if its compiler has
   `_Float16`, which x86 gcc gained in version 12, so a radiod built on Ubuntu 22.04 (gcc 11)
@@ -60,6 +101,13 @@ what has run on real hardware.  A release that no station has yet installed says
   knows the next party, the Quadrantids, January 3 to 5, 2027 UTC, and none after it: add a later one
   with `parties` in the `[msqp]` settings.  Recordings already kept stay until the 90-day and size
   limits remove them.
+- **A radiod restart no longer upsets a station's clock** (hf-timestd PRs #62, #63 and #64,
+  hamsci-dsp PR #4).  radiod starts a new sample counter each time it starts.  hf-timestd could
+  pair T6's old reference with the new counter: on B2 on 2026-12-28 it published a time 5 h 45 min
+  wrong, and two recorders labelled their slots with it.  Now hf-timestd withdraws the reference as
+  soon as the counter changes, and the recorders refuse any correction larger than 30 s.  Its core
+  recorder also used to hang when radiod restarted, until its watchdog killed it 3 minutes later.
+  It now keeps running, and asks radiod again for T6's and WWVB's channels when they fall silent.
 - **The text interface no longer reaches out to git.**  `smd tui` offered to pull new sigmond code when
   it started, and its Install screen fetched every component.  Stations take their code from a release:
   `smd align` shows what it holds.  The text interface gets no other changes; a web console will
@@ -67,14 +115,38 @@ what has run on real hardware.  A release that no station has yet installed says
 
 ### How it was proven
 
-Draft: no image has been built and no station has run it yet.
-hfdl-recorder 7df0a63: on KJ6MKI (gcc 11 radiod), 2026-12-26 22:18-22:23Z, F16 settled, no
-samples, fallback at 90 s, F32 samples 9 s later, radiod freed 1.8 GB and grew no more;
-hfdl-recorder's tests, 682 passed (8 new).
+- The image builder passed the release (sigmond a1cb90ea, sigmond-proxmox a8a9334) on 2026-12-28.
+  Its nested test installed v3.103 from scratch, its update test carried a v3.102 station forward
+  and back, and a fresh Debian machine installed it from the bare-metal guide.
+- sigmond's full test suite passed on 4e4fea29 on 2026-12-28: 11,141 passed and none failed.  The
+  release adds four things to that commit: the image builder's fix, and the three radiod-restart
+  changes with the hamsci-dsp change they need.
+- Two stations ran the release before the bless.  AC0G-SIGMA, on bare metal, aligned at 16:07Z on
+  2026-12-28, and AC0G-B4, under Proxmox, at 16:09Z.  Align installed the contesting dashboard on both and
+  restarted radiod on neither.  After 24 hours neither had a failed unit, a memory kill, a USB drop or a
+  restart of radiod.  B4 lost no samples.  SIGMA's network card kept dropping packets, about 22,000 an
+  hour, as it did before v3.103; we don't know why.  Both held T6, apart from one lapse of about 30
+  seconds on B4.  The dashboard answered on both.  WSPR, FT8 and FT4 spots from both reached
+  wsprdaemon.org to the end of the day.  About one in ten of SIGMA's WSPR cycles did not: a second WSPR
+  recorder, switched on there by mistake on 2026-12-25, shares its work folder.
+- radiod restarts: on B2 on 2026-12-28 at 11:53Z, B1's radiod restarted.  The same recorder process
+  ran on.  T6 and WWVB had samples again within 20 s, and T6 locked again after 48 s.
+- hfdl-recorder: on KJ6MKI, whose radiod came from gcc 11, it asked for F16 on 2026-12-26 and got no
+  samples.  It fell back after 90 s and had F32 samples 9 s later.  radiod freed 1.8 GB and grew no
+  more.  hfdl-recorder's own tests: 682 passed, 8 of them new.
+
+**Known faults:**
+
+- In a minute when hf-timestd hears no time signal, it writes the last heard minute's results again under
+  the new minute's time.  Weak channels collect many such rows: on AC0G-B4 and SIGMA, 92 to 97 % of
+  the detection-attempt rows for 20 and 25 MHz over two hours.  v3.103.1 fixes it.
+- After radiod restarts, psk-recorder can misread some channels until someone restarts it.
+- hf-timestd records the first radiod it finds on the network when its own does not answer.  Only a
+  site with more than one radiod can meet this.
 
 ---
 
-## sigmond v3.102 (draft)
+## sigmond v3.102 — blessed 2026-12-28
 
 ### What moves, and why
 
@@ -108,9 +180,33 @@ hfdl-recorder's tests, 682 passed (8 new).
 
 ### How it was proven
 
-Not yet installed on any station by a release.  radiod 9dc69b18 has run on Rob's six test
-radiod hosts since 2026-12-24.  The align and sigmond-mdns changes: their unit tests, each seen
-failing first.
+- The image builder passed the release (sigmond 8048a0ad, sigmond-proxmox 05792c9) on 2026-12-26.
+  Its nested test installed v3.102 from scratch, its update test carried a v3.101 station forward
+  and back, and a fresh Debian machine installed it from the bare-metal guide.
+- After the step back to v3.101, one new file stayed behind in the ka9q-radio folder:
+  `src/ka9q-radio.pc`, which the build writes.  v3.101 doesn't know it, so `smd doctor` reports it as
+  untracked.  It does no harm.
+- sigmond's full test suite ran on this commit on 2026-12-27: 10,836 passed and 3 failed.  The three
+  test the text interface's screens and need a real terminal, which that run lacked.  A second run
+  failed on different ones.
+- Two stations ran the release before the bless, AC0G-SIGMA on bare metal and AC0G-B4 under
+  Proxmox.  Both aligned at 21:21Z on 2026-12-26.  We checked both at 00:47Z on 2026-12-28.  B4 had
+  run 27 hours and SIGMA 12 hours since its receiver came back.  Neither showed a failed unit, a
+  process killed for memory, a failed USB transfer or a late FFT in that time.  Both held T6, the
+  best clock tier, and both sent WSPR and FT8 spots in the last hour.  SIGMA's network port dropped
+  271,915 incoming packets in 14 events.  We have not found the cause; it dropped packets before
+  v3.102 too, and its own receiver does not use that port.
+- SIGMA lost its receiver from 09:08Z to 12:34Z on 2026-12-27.  The USB hub it hangs from dropped off
+  the bus more than 9,000 times.  The same hub had dropped five times before v3.102 arrived.  Michael
+  replugged it, and every recorder came back by itself.  SIGMA's clean run counts from 12:39Z.
+- Rob's six test radiod hosts have run the same radiod code since 2026-12-24.
+
+**Known faults:**
+
+- HFDL on a station whose radiod came from gcc older than 12: see above.  v3.101 has it too.
+- After radiod restarts, psk-recorder can misread some channels until someone restarts it.
+- hf-timestd records the first radiod it finds on the network when its own does not answer.  Only a
+  site with more than one radiod can meet this.
 
 ## sigmond v3.101 — blessed 2026-12-26
 

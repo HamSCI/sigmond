@@ -196,7 +196,7 @@ except ImportError:
 # import; tests/test_snapshot.py keeps it equal to SNAPSHOT_COMMANDS' keys.
 _SNAPSHOT_NAMES_FALLBACK = ('check', 'components', 'catalog', 'instances',
                             'validate', 'viewers', 'manifest', 'heartbeat', 'docs',
-                            'cli-reference', 'storage')
+                            'cli-reference', 'storage', 'setup', 'path')
 
 # Cache for `smd admin docs index` (root reads and writes it; tests redirect it).
 DOCS_INDEX_CACHE = Path('/var/lib/sigmond/docs-index-cache.json')
@@ -244,14 +244,18 @@ BANNER = r"""
 # ---------------------------------------------------------------------------
 
 def _run(cmd: list, *, cwd=None, capture=True, sudo=False, env=None,
-         interactive=False, timeout=None) -> subprocess.CompletedProcess:
+         interactive=False, timeout=None,
+         stdin=None) -> subprocess.CompletedProcess:
     if sudo and os.geteuid() != 0:
         cmd = ['sudo'] + cmd
     # When not capturing output we normally redirect stdin from /dev/null so a
     # non-interactive sub-script's `read -p` returns immediately rather than
     # hanging.  But a step that legitimately prompts the operator (e.g. a
     # `config init` wizard) must inherit the real terminal — interactive=True.
-    if capture or interactive:
+    # ``stdin`` overrides both.
+    if stdin is not None:
+        stdin_arg = stdin
+    elif capture or interactive:
         stdin_arg = None
     else:
         stdin_arg = subprocess.DEVNULL
@@ -1410,7 +1414,13 @@ def _apt(*args, **kwargs):
     """Run apt-get, told to WAIT for the dpkg lock rather than die on it.
 
     Every apt-get invocation in smd goes through here — see _APT_LOCK_WAIT.
+
+    ⛔ Never with the terminal on stdin.  Under sudo-rs (Ubuntu 26.04's sudo)
+    apt-get then stops itself after its last package, and the captured output
+    hides it: K9TRV's install hung 70 minutes on 2026-12-28.  Our output is
+    captured, so nobody could answer a question from apt anyway.
     """
+    kwargs.setdefault('stdin', subprocess.DEVNULL)
     apt = shutil.which('apt-get') or 'apt-get'
     cmd = [apt, '-o', f'DPkg::Lock::Timeout={_APT_LOCK_WAIT}', *args]
     r = _run(cmd, **kwargs)
@@ -7348,6 +7358,8 @@ _PRELOAD_MODULES = {
               'sigmond.integrity_events', 'sigmond.integrity_machine',
               # heartbeat's tick reads the hourly cache late
               'sigmond.status_slow',
+              # _align_grant_operator_groups, after the move
+              'sigmond.operator_groups',
               # the native-rebuild failure markers (_align_native_decoders)
               'sigmond.safe_write',
               # the operator-catalog prune (_align_catalog_prune)
@@ -7382,6 +7394,8 @@ _PRELOAD_MODULES = {
               # _align_follow_devices: readiness and the seen-before
               # evidence, and hardware's own lazy imports
               'sigmond.drift.devices', 'sigmond.hardware',
+              # check's missing-magnetometer line asks devices.seen_before
+              'sigmond.drift.publish', 'sigmond.hamsci_sink',
               'sigmond.archive_health', 'sigmond.commands.check',
               'sigmond.radiod_publish', 'sigmond.radiod_rename',
               'sigmond.sdr_map', 'sigmond.station_role',
@@ -9093,6 +9107,36 @@ def _align_component_units(component, services) -> list:
     return _align_service_units(units or [])
 
 
+def _align_enabled_names():
+    """The components this station's topology enables, or None when it cannot
+    be read, there is none (the loader would answer with defaults), or it
+    enables nothing: a truncated file parses too, and no station runs nothing."""
+    if not TOPOLOGY_PATH.exists():
+        return None
+    try:
+        return set(_enabled_components(_load_topology(TOPOLOGY_PATH))) or None
+    except (OSError, ValueError):
+        return None
+
+
+def _align_unitless_is_fine(component, services) -> bool:
+    """True when a component whose restart failed on an earlier run has no
+    `.service` unit now for a good reason: the station has since switched it
+    off, or it runs from `.socket` units, at least one listens, and the operator
+    disabled any that does not.
+
+    K3LR, 2026-12-29: codar-sounder, retired, and ka9q-web, now socket-only,
+    were carried as down on every later run.  Each align exited 1, and never
+    reached the step that turns on the FRC dashboard."""
+    enabled = _align_enabled_names()
+    if enabled is not None and component not in enabled:
+        return True
+    sockets = [u for u in services.get(component) or [] if str(u).endswith('.socket')]
+    listening = [u for u in sockets if _align_is_active(u, run=subprocess.run)]
+    return bool(listening) and all(
+        _align_idle_by_design(u, run=subprocess.run) for u in sockets if u not in listening)
+
+
 def _align_recheck_units(components, services) -> list:
     """The `.service` units, active now, of ``components`` — a previous live
     block's ``restarted`` list, whose checks never finished or failed
@@ -10039,6 +10083,21 @@ def _align_install_missing(name, sha, *, base, catalog):
     _align_chown(repo / '.pin', owner)
     _align_chown(repo / '.git' / 'info' / 'exclude', owner)
     _align_chown(repo / '.git' / 'info', owner)
+
+
+def _align_grant_operator_groups(run=subprocess.run) -> None:
+    """Let the operator's accounts read chirp-recorder's settings.  Convenience
+    only: it never fails the align and restarts nothing."""
+    try:
+        from sigmond import operator_groups
+        done = operator_groups.grant(
+            lambda argv: _align_run(argv, run=run, timeout=30, action='usermod'))
+    except Exception as exc:  # noqa: BLE001 -- see the docstring
+        print(f'  operator groups not checked: {exc}')
+        return
+    for name, group, ok in done:
+        print(f'  {name}: added to group {group}; takes effect at the next login' if ok
+              else f'  {name}: could not be added to group {group}')
 
 
 def _align_refresh_image_files(ref, base='/opt/git/sigmond') -> list:
@@ -11763,6 +11822,7 @@ def _align_make_live(args, rel, move_steps, *, base, catalog, now,
     # refused a release without one).
     image_steps = _align_refresh_image_files(rel.appliance_commit, base=base)
     _align_print_steps(image_steps)
+    _align_grant_operator_groups()
     if any(s.outcome in ('failed', 'refused') for s in image_steps):
         print('  bring-up not re-run and nothing restarted: an image-carried file '
               'did not refresh — see above')
@@ -11950,8 +12010,9 @@ def _align_make_live(args, rel, move_steps, *, base, catalog, now,
     # ``restarted`` + ``failed`` lists with any resolved unit still not
     # active now is a failure of THIS run, loud, so no later run calls the
     # station aligned while it is down.  A component with no resolvable
-    # unit at all (e.g. an uninstalled checkout) counts as down too — there
-    # is nothing here to confirm it recovered.
+    # `.service` at all (e.g. an uninstalled checkout) counts as down too —
+    # there is nothing here to confirm it recovered — unless it is switched
+    # off now, or runs from a socket that listens (_align_unitless_is_fine).
     still_down = []
     carryforward_notes = []
     if prior_live is not None and not _align_live_passed(prior_live):
@@ -11963,7 +12024,7 @@ def _align_make_live(args, rel, move_steps, *, base, catalog, now,
             units = _align_component_units(c, services)
             down_units = [u for u in units if not _align_is_active(u, run=subprocess.run)
                           and not _align_idle_by_design(u, run=subprocess.run)]
-            if not units or down_units:
+            if down_units or (not units and not _align_unitless_is_fine(c, services)):
                 still_down.append(c)
             for u in down_units:
                 carryforward_notes.append(
@@ -12046,6 +12107,14 @@ def _align_standard_clients(*, no_restart: bool, base='/opt/git/sigmond',
     still holds the old code (AC0G-ND, W2NAF).  Under --no-restart nothing
     changes, and the next align does it."""
     due = [n for n in _align_standard_due() if (Path(base) / n / '.git').exists()]
+    # A checkout without deploy.toml names no units (frc_contesting's main,
+    # K9TRV 2026-12-28): nothing to enable until align moves it to a commit
+    # that has one.
+    bare = [n for n in due if not (Path(base) / n / 'deploy.toml').exists()]
+    due = [n for n in due if n not in bare]
+    for name in bare:
+        print(f'  {name}: not enabled: its checkout has no deploy.toml, so it '
+              f'has no units yet')
     if no_restart:
         if due:
             print(f'  {", ".join(due)}: installed, not enabled (--no-restart)')
@@ -12060,6 +12129,10 @@ def _align_standard_clients(*, no_restart: bool, base='/opt/git/sigmond',
             failed = True
             continue
         units = _align_service_units(_align_services().get(name) or [])
+        if not units:           # `systemctl enable` alone: "Too few arguments."
+            print(f'  {name}: names no services, so nothing was started')
+            failed = True
+            continue
         for verb in ('enable', 'restart'):
             r = _align_run(['systemctl', verb, *units], run=run, timeout=120,
                            action=f'systemctl {verb} {name}')
@@ -17740,6 +17813,11 @@ _SYSTEMD_DIR = Path('/etc/systemd/system')
 # (_ka9q_web_legacy_units) and KJ6MKI's nginx site link below.
 _KA9Q_WEB_LEGACY_UNITS = ('ka9q-web.service', 'ka9q-web-ws.socket')
 _KJ6MKI_SITE_LINK = Path('/etc/nginx/sites-enabled/ka9q-web-ws')
+# The site ka9q-web's own `make install` links and enables (2.95+).  It answers
+# on 8081 too and proxies /ws to 127.0.0.1:8082, a socket sigmond never
+# enables.  nginx reads it first, so the page loads and every /ws answers 502
+# (K9TRV, 2026-12-28).  Each build links it again.
+_KA9Q_WEB_MAKE_SITE_LINK = Path('/etc/nginx/sites-enabled/nginx-ka9q-web.conf')
 _KA9Q_WEB_MARK = 'generated by smd install ka9q-web'
 
 
@@ -18071,7 +18149,8 @@ def _write_ka9q_web_units(*, http_get=None, carry=None) -> bool:
     _ka9q_web_targets).  Moves a host off the resident ka9q-web units.
 
     Order: write every file (only what differs) and link the site; take
-    KJ6MKI's hand-installed site link out; retire ids no longer in the
+    KJ6MKI's hand-installed site link out, and the one ka9q-web's own
+    `make install` adds; retire ids no longer in the
     targets.  Nothing changed, every socket active and no legacy unit
     running: done, nothing reloaded.  Else `nginx -t` (failing, every file
     goes back as it was and the old units are never touched), daemon-reload,
@@ -18120,10 +18199,12 @@ def _write_ka9q_web_units(*, http_get=None, carry=None) -> bool:
         _err(f'ka9q-web: could not link {site_link}')
         ch.undo()
         return False
-    # KJ6MKI's hand-installed site serves 8081 too: out before `nginx -t`,
-    # so the test checks the config the reload will load.
-    if os.path.lexists(_KJ6MKI_SITE_LINK):
-        ch.remove(_KJ6MKI_SITE_LINK)
+    # KJ6MKI's hand-installed site serves 8081 too, and so does the one
+    # `make install` links: out before `nginx -t`, so the test checks the
+    # config the reload will load.
+    for other in (_KJ6MKI_SITE_LINK, _KA9Q_WEB_MAKE_SITE_LINK):
+        if os.path.lexists(other):
+            ch.remove(other)
     keep = {rid for rid, _port in pages}
     for rid in sorted(_ka9q_web_installed_ids(env_dir) - keep):
         _ka9q_web_retire(rid, env_dir, ch)
@@ -23130,11 +23211,13 @@ def cmd_status(args) -> int:
             inv = _get_client_inventory(entry.name)
             if inv is None:
                 continue
-            version = inv.get('version', '?')
-            contract = inv.get('contract_version', '?')
-            instances = inv.get('instances', [])
-            issues = inv.get('issues', [])
-            git = inv.get('git', {})
+            # A client whose folder is no git checkout sends "git": null, not no
+            # key (W3USR-06, 2026-12-29: `smd status` died there).
+            version = inv.get('version') or '?'
+            contract = inv.get('contract_version') or '?'
+            instances = inv.get('instances') or []
+            issues = inv.get('issues') or []
+            git = inv.get('git') or {}
             sha = git.get('short', '')
             sha_tag = f'  ({sha})' if sha else ''
 
@@ -23167,7 +23250,11 @@ def cmd_status(args) -> int:
             for issue in issues:
                 sev = issue.get('severity', 'warn') if isinstance(issue, dict) else 'warn'
                 msg = issue.get('message', str(issue)) if isinstance(issue, dict) else str(issue)
-                if sev == 'fail':
+                from sigmond.operator_groups import unreadable_note
+                note = unreadable_note(msg, os.geteuid())
+                if note:
+                    _info(note)
+                elif sev == 'fail':
                     _err(msg)
                 else:
                     _warn(msg)
@@ -23367,17 +23454,13 @@ def cmd_log(args) -> int:
             except (ValueError, Exception):
                 unit_names = []
 
-            if unit_names:
-                failed = send_sighup(unit_names)
-                for u in unit_names:
-                    if u in failed:
-                        _warn(f'SIGHUP {u}: failed')
-                    else:
-                        _ok(f'SIGHUP {u}')
-            else:
-                _info(f'no units resolved for {client} — SIGHUP skipped')
+            for u in send_sighup(unit_names):
+                _warn(f'SIGHUP {u}: failed')
+            _info(f'a service already running may keep its old level; '
+                  f'to apply this one now: sudo smd restart {client}')
         else:
-            _info('CLIENT_LOG_LEVEL set; send SIGHUP to individual clients to apply')
+            _info('each client takes the new level when it next starts; '
+                  'to apply it now: sudo smd restart <client>')
         return 0
 
     # --- follow mode (requires a client name) ---
@@ -24940,7 +25023,7 @@ _smd_complete() {
     # verbs had accumulated here unoffered (adopt, align, check, doctor,
     # fleet, notify, psws, remote, sink, timing, update, upload, version),
     # which tells an operator a subcommand does not exist.
-    local top_cmds="install apply enable disable start stop restart reload status config tui watch bringup component admin adopt align archive check doctor fleet notify psws radionet remote sink storage timing update upload version versions"
+    local top_cmds="install apply enable disable start stop restart reload status config tui watch bringup component admin adopt align archive check doctor fleet notify psws path radionet remote setup sink storage timing update upload version versions"
     local admin_cmds="diag validate verifier wisdom storage environment sources receiver public-ip log rac timing uploader radiod instance uninstall completion"
     local components="ka9q-radio radiod ka9q-web hf-timestd wspr-recorder psk-recorder mag-recorder codar-sounder hf-tec hfdl-recorder meteor-scatter gpsdo-monitor igmp-querier rac"
     local log_clients="wspr-recorder hf-timestd psk-recorder mag-recorder codar-sounder hf-tec hfdl-recorder meteor-scatter"
@@ -25005,6 +25088,12 @@ _smd_complete() {
             ;;
         2)
             case "${words[1]}" in
+                path)
+                    COMPREPLY=($(compgen -W "$log_clients chirp-recorder hamsci-physics --json" -- "$cur"))
+                    ;;
+                setup)
+                    COMPREPLY=($(compgen -W "status confirm" -- "$cur"))
+                    ;;
                 install)
                     COMPREPLY=($(compgen -W "$components --components --profile --client-dir --dry-run --yes --force --no-enable --no-pull --release-list --topology" -- "$cur"))
                     ;;
@@ -37489,7 +37578,8 @@ def _build_parser() -> argparse.ArgumentParser:
     p.add_argument('--files', action='store_true',
                    help='tail file logs from inventory log_paths instead of journal')
     p.add_argument('--level', metavar='LEVEL',
-                   help='set log level (DEBUG/INFO/WARNING/ERROR/CRITICAL) in coordination.env + SIGHUP')
+                   help='set log level (DEBUG/INFO/WARNING/ERROR/CRITICAL) in coordination.env; '
+                        'a client takes it when it next starts')
     p.add_argument('--for', dest='for_duration', metavar='DURATION', default=None,
                    help='how long the level lasts before sigmond restores the routine '
                         'level (e.g. 2h, 1d); default 24h for DEBUG, none otherwise')
@@ -38945,6 +39035,28 @@ def _build_parser() -> argparse.ArgumentParser:
     p_check.add_argument('--json', action='store_true',
         help='print the lines and the verdict as one JSON object')
 
+    # setup -- a new station's four steps (lib/sigmond/setup_status.py)
+    p_setup = sub.add_parser('setup',
+        help="a new station's four steps: its name and place, its sensors, the data it "
+             'stores, and whether to send it')
+    setup_sub = p_setup.add_subparsers(dest='setup_command')
+    s_st = setup_sub.add_parser('status', help='where each step stands (read-only)')
+    s_st.add_argument('--json', action='store_true', help='print one JSON object')
+    s_cf = setup_sub.add_parser('confirm',
+        help='say that the name and grid square are right.  A new station then starts '
+             'storing its spots, and still sends nothing')
+    s_cf.add_argument('--yes', '-y', action='store_true',
+                      help='skip the question (for scripts)')
+
+    # path -- where did my data stop? (lib/sigmond/data_path.py)
+    p_path = sub.add_parser('path',
+        help="follow each client's data: received, decoded, stored, sent, arrived.  "
+             'The first NO in a row shows where it stopped.  Read-only')
+    p_path.add_argument('client', nargs='?', metavar='CLIENT',
+        help='one client, with the evidence for each step (psk-recorder, hf-timestd, ...)')
+    p_path.add_argument('--json', action='store_true', help='print one JSON object')
+    p_path.add_argument('--tally', action='store_true', help=argparse.SUPPRESS)
+
     p_remote = sub.add_parser('remote',
         help='remote access for the fleet admin: status | off | on.  It asks '
              'the Proxmox host, which alone switches the tunnel')
@@ -39232,6 +39344,19 @@ def main() -> int:
         # Read-only by design: never _need_root, never the timing judge.
         from sigmond.commands.check import cmd_check
         return cmd_check(args)
+
+    if args.command == 'setup':
+        verb = getattr(args, 'setup_command', None) or 'status'
+        if verb == 'confirm' and _need_root('setup confirm'):
+            return 1
+        from sigmond.commands.setup import cmd_setup
+        return cmd_setup(args)
+
+    if args.command == 'path':
+        from sigmond.commands import path as path_cmd
+        if args.tally:                  # sigmond-path-tally.timer, hourly
+            return 1 if _need_root('path --tally') else path_cmd.tally()
+        return path_cmd.cmd_path(args)
 
     if args.command == 'archive':
         verb = getattr(args, 'archive_command', None) or 'status'

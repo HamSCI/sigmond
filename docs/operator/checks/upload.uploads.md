@@ -22,9 +22,16 @@ ok    uploads  on; last delivery 4 min ago, no failure in 24 h
 
 ## What each message means
 
-**WAIT: `off, new station: check the lines above, then run: smd sink upload`**
-A new station starts with uploads off, so bad data cannot reach science. When
-the other lines look right, run `smd sink upload` in the VM.
+**WAIT: `off, new station: it stores no spots until you confirm its name and place; run: smd setup confirm`**
+A new station decodes but keeps nothing for sending, so no spot goes out later
+under a wrong callsign. `smd setup` shows the callsign and grid square it will
+use. When they are right, run `smd setup confirm` in the VM. The station then
+stores its spots and still sends nothing.
+
+**WAIT: `storing and sending nothing, new station; for the next step, run: smd setup`**
+The station stores what it decodes and waits for you. `smd setup` shows each
+sensor and what each recorder has stored. When you are satisfied, run
+`smd sink upload`.
 
 **FAIL: `off (<reason>).  Ask the fleet admin.`**
 Someone turned uploads off, and the reason follows. Ask the fleet admin.
@@ -46,6 +53,11 @@ Uploads switched on recently. Wait.
 **FAIL: `on, but nothing delivered in 30 min.  Tell the fleet admin.`**
 Uploads run in principle, yet the far end confirmed nothing for half an hour.
 Tell the fleet admin.
+
+**WAIT: `... waits on dormant radiod`**
+The radio receiver was not plugged in, so sigmond has not started the radio.
+Plug the RX888 in, run `smd status`, then `smd adopt <name>` for the name it
+lists as adoptable.
 
 ## What to do
 

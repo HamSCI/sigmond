@@ -25,7 +25,8 @@ ok    station pages  http://127.0.0.1:8000 answers
 The page server refused or timed out. The reason names the cause.
 
 **FAIL: `http://127.0.0.1:8000 does not answer: status N`**
-The server answered with any answer other than 200 OK.
+The server answered with any answer other than 200 OK. `status 502` means the
+front server runs and station-web does not: run `smd restart station-web`.
 
 ## What to do
 

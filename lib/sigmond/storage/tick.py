@@ -768,8 +768,9 @@ def _restore_levels(restored, views, r: Runners) -> None:
                       f"no single client to SIGHUP, so clients take it at their next restart")
             continue
         failed = r.sighup(client)
-        r.journal(f"<6>storage log-level: {key} back to its routine level; SIGHUP {client}"
-                  + (f" (failed: {', '.join(failed)})" if failed else ""))
+        r.journal(f"<6>storage log-level: {key} back to its routine level; "
+                  f"{client} takes it at its next restart"
+                  + (f" (SIGHUP failed: {', '.join(failed)})" if failed else ""))
 
 
 # ---------------------------------------------------------------- entry point

@@ -44,3 +44,23 @@ def test_admin_subverbs_match():
     subs = {f"admin {s}" for s in _help("admin")}
     cells = {c for c in _table_cells() if c.startswith("admin ")}
     assert subs == cells, f"missing from table: {subs - cells}; not a subverb: {cells - subs}"
+
+
+COMMANDS = REPO / "docs" / "COMMANDS.md"
+
+
+def _commands_verbs(text):
+    """Top-level verbs that have a row of their own on the operators' page."""
+    rows = [l.split("|")[1:] for l in text.replace("\\|", " ").splitlines() if l.startswith("| `smd ")]
+    return {v for r in rows for v in re.findall(r"`smd ([a-z0-9\-]+)", r[0])}
+
+
+def test_every_command_has_a_row_on_the_operators_page():
+    """docs/COMMANDS.md went without 12 commands because
+    only the contributors' table above was held to the program."""
+    listed = _commands_verbs(COMMANDS.read_text())
+    assert _help() == listed, f"missing: {_help() - listed}; not a verb: {listed - _help()}"
+
+
+def test_a_mention_in_the_text_is_no_row():
+    assert _commands_verbs("Run `smd align`.\n| `smd check` | see `smd doctor` |") == {"check"}

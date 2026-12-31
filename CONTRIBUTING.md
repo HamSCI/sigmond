@@ -494,6 +494,15 @@ and PR to `main` — link check plus the (warn-only) `Verified against`
 freshness check, and in sigmond itself the doc pytest files too.
 `docs-conventions.md` §8 says the same thing from the docs side.
 
+To find the pages your change touches, ask the code: it lists each page that
+names something you changed, and where
+([docs-conventions.md §8a](docs/contributor/docs-conventions.md#8a-which-pages-does-this-change-touch)).
+Read those pages, and correct what is no longer true.
+
+```bash
+python3 scripts/docs-code-links.py affected
+```
+
 The one-command habit, from the repo root, before you open the PR:
 
 ```bash
@@ -501,6 +510,10 @@ python3 scripts/docs-linkcheck.py docs README.md CONTRIBUTING.md CLAUDE.md && \
   python3 scripts/docs-freshness.py docs README.md CONTRIBUTING.md CLAUDE.md && \
   .venv/bin/pytest tests/test_docs_links.py tests/test_docs_cli_table.py tests/test_docs_freshness.py -q
 ```
+
+To have git do this before every push, install the hook from hamsci-ops: `bin/docs-prepush install`.
+It stops a push that carries a broken link or a command with no row in `docs/COMMANDS.md`, and lists the
+pages to reread.  `git push --no-verify` goes around it.
 
 Zero broken links and all three test files green is the bar. See
 [`docs/contributor/docs-conventions.md`](docs/contributor/docs-conventions.md)

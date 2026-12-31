@@ -54,6 +54,12 @@ Only today's and yesterday's recordings are left on it. Use a larger drive.
 **wait: `... still moves raw days with --archive-root`**
 An old hf-timestd cleanup drop-in. Run `smd admin storage tune-timestd --apply`.
 
+**wait: `temperature N C`**
+The drive runs hot. Give it air.
+
+**wait: `the archiver has not run yet; run: smd archive add --upgrade ...`**
+Run that command. It erases nothing.
+
 **FAIL: pending or unreadable sectors, or a failed SMART verdict**
 The drive is failing. Copy off what you need and replace it.
 

@@ -31,6 +31,7 @@ The CLI verb (``smd admin storage trim``) is in ``bin/smd``; this module
 stays library-only so the same logic is unit-testable + reusable.
 """
 
+# Docs: docs/operator/troubleshooting.md#uploads-pending-and-growing, docs/operator/day-2.md
 from __future__ import annotations
 
 import json

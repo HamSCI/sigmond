@@ -1,0 +1,19 @@
+# /etc/systemd/system/sigmond-path-tally.service
+[Unit]
+Description=Count the rows each client stored in the last hour, for smd path
+Documentation=https://github.com/HamSCI/sigmond
+
+[Service]
+Type=oneshot
+User=root
+Nice=19
+CPUWeight=idle
+IOSchedulingClass=idle
+MemoryMax=256M
+TimeoutStartSec=120
+StateDirectory=sigmond-tally
+ExecStart=/usr/local/bin/smd path --tally
+
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=sigmond-path-tally

@@ -242,13 +242,15 @@ def test_the_first_install_hold_waits_on_dormant_radiod():
     assert line.text.endswith(check.RADIOD_DORMANT)
 
 
-def test_the_first_install_hold_fails_while_radiod_is_not_dormant():
+def test_the_first_install_hold_waits_whatever_the_radio_does():
+    # Until 2026-12-31 this read FAIL.  The hold itself is the state bring-up
+    # leaves on purpose; a broken radio fails on its own lines, not here.
     from sigmond.bringup import UPLOAD_HOLD_REASON
     for kw in (dict(service=_failed_radiod, sdr_present=lambda: False),
                dict(service=lambda p: svc('inactive', None, enabled=False),
                     sdr_present=lambda: True)):
         line = _uploads('hold', UPLOAD_HOLD_REASON, **kw)
-        assert line.mark == check.FAIL and 'dormant' not in line.text
+        assert line.mark == check.WAIT and 'dormant' not in line.text
 
 
 @pytest.mark.parametrize("mode,reason", [

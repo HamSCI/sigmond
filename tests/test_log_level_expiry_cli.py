@@ -66,3 +66,22 @@ def test_explicit_for_applies_to_any_level(tmp_path):
 def test_bad_duration_returns_2(tmp_path):
     rc, text = _run(tmp_path, "DEBUG", "soon")
     assert rc == 2 and text == ""
+
+
+def test_a_named_client_is_told_a_restart_applies_the_level(tmp_path, capsys):
+    env = tmp_path / "coordination.env"
+    real = log_cmd.set_log_level
+    args = SimpleNamespace(client="hf-timestd", level="INFO", files=False,
+                           topology=None, for_duration=None)
+    unit = SimpleNamespace(unit="timestd-fusion.service", orphaned=False)
+    with mock.patch.object(smd, "set_log_level",
+                           lambda c, l, until=None: real(c, l, env_path=env, until=until)), \
+         mock.patch.object(smd, "_load_topology", return_value=None), \
+         mock.patch.object(smd, "resolve_units", return_value=[unit]), \
+         mock.patch.object(smd, "send_sighup", return_value=[]) as hup, \
+         mock.patch.object(smd, "_enabled_components", return_value=["hf-timestd"]):
+        assert smd.cmd_log(args) == 0
+    hup.assert_called_once_with(["timestd-fusion.service"])
+    out = capsys.readouterr().out
+    assert "sudo smd restart hf-timestd" in out
+    assert "SIGHUP timestd-fusion" not in out

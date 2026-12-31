@@ -59,6 +59,8 @@ class Host:
                             lambda: sorted(self.markers))
         monkeypatch.setattr(smd, "_SYSTEMD_DIR", self.systemd)
         monkeypatch.setattr(smd, "_KJ6MKI_SITE_LINK", self.sites / "ka9q-web-ws")
+        monkeypatch.setattr(smd, "_KA9Q_WEB_MAKE_SITE_LINK",
+                            self.sites / "nginx-ka9q-web.conf", raising=False)
         monkeypatch.setattr(kw, "ENV_DIR", str(self.env))
         monkeypatch.setattr(kw, "SITE_PATH", str(self.avail / "sigmond-ka9q-web.conf"))
         monkeypatch.setattr(kw, "SITE_LINK", str(self.sites / "sigmond-ka9q-web.conf"))
@@ -176,6 +178,46 @@ def test_kj6mki_hand_install_is_removed(smd_mod, monkeypatch, tmp_path):
     assert ws_site.exists()                       # only the link goes
     # The hand-made socket is not ours: never retired as radiod "ws".
     assert (h.systemd / "ka9q-web-ws.socket").exists()
+
+
+def _make_install_site(h):
+    """What ka9q-web's own `make install` leaves (2.95+): its site, linked."""
+    site = h.avail / "nginx-ka9q-web.conf"
+    site.write_text("server { listen 8081; }  # /ws -> 127.0.0.1:8082\n")
+    (h.sites / "nginx-ka9q-web.conf").symlink_to(site)
+    return site
+
+
+def test_the_site_make_install_enables_is_removed(smd_mod, monkeypatch, tmp_path):
+    """K9TRV, 2026-12-28: both sites listened on 8081, nginx picked ka9q-web's
+    own, whose socket sigmond never enables, and every /ws answered 502."""
+    h = Host(smd_mod, monkeypatch, tmp_path, A)
+    site = _make_install_site(h)
+    assert smd_mod._write_ka9q_web_units(http_get=_ok) is True
+    assert not os.path.lexists(h.sites / "nginx-ka9q-web.conf")
+    assert os.path.lexists(h.link)
+    assert site.exists()                          # only the link goes
+    assert (h.index(["rm", "-f", str(h.sites / "nginx-ka9q-web.conf")])
+            < h.index(["nginx", "-t"]))
+
+
+def test_a_rebuild_that_brings_the_site_back_is_put_right(smd_mod, monkeypatch, tmp_path):
+    """Every `make install` links the site again.  A station that is otherwise
+    current must still drop it and reload nginx."""
+    h = Host(smd_mod, monkeypatch, tmp_path, A)
+    assert smd_mod._write_ka9q_web_units(http_get=_ok) is True
+    _make_install_site(h)
+    h.calls.clear()
+    assert smd_mod._write_ka9q_web_units(http_get=_ok) is True
+    assert not os.path.lexists(h.sites / "nginx-ka9q-web.conf")
+    assert ["systemctl", "reload-or-restart", "nginx"] in h.calls
+
+
+def test_a_failure_puts_the_make_install_link_back(smd_mod, monkeypatch, tmp_path):
+    h = Host(smd_mod, monkeypatch, tmp_path, A, rc={("nginx", "-t"): 1})
+    site = _make_install_site(h)
+    assert smd_mod._write_ka9q_web_units(http_get=_ok) is False
+    assert os.readlink(h.sites / "nginx-ka9q-web.conf") == str(site)
 
 
 def test_nginx_t_failure_writes_back_and_keeps_legacy(smd_mod, monkeypatch, tmp_path):
@@ -425,6 +467,9 @@ class _NginxHost:
         self.default.write_text("default site\n")
         monkeypatch.setattr(smd, "_NGINX_MARKER", self.marker)
         monkeypatch.setattr(smd, "_NGINX_DEFAULT_SITE", self.default)
+        # The retries stay; only their waits (40 s a package) go.
+        monkeypatch.setattr(smd, "_APT_INSTALL_WAITS",
+                            tuple(0 for _ in smd._APT_INSTALL_WAITS))
         monkeypatch.setattr(smd, "_run", self.run)
         monkeypatch.setattr(smd.shutil, "which",
                             lambda name, *a, **k:

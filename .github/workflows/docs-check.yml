@@ -32,8 +32,21 @@ jobs:
       - name: Verified-against freshness (warn-only)
         env: { PATHS: "${{ inputs.paths || 'docs README.md' }}" }
         run: python3 .sigmond-tools/scripts/docs-freshness.py $PATHS || true
+      - name: Names a page uses that don't exist (warn-only)
+        run: |
+          python3 .sigmond-tools/scripts/docs-code-links.py check > names.txt || true
+          tail -1 names.txt
+          sed -n 's/^\([^:]*\):\([0-9]*\): \(no such .*\)/::warning file=\1,line=\2::\3/p' names.txt
+          { echo "### Names not found"; echo '```'; cat names.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      - name: Pages to reread after this change (warn-only)
+        if: github.event_name == 'pull_request'
+        env: { BASE: "${{ github.event.pull_request.base.sha }}" }
+        run: |
+          python3 .sigmond-tools/scripts/docs-code-links.py affected --base "$BASE" > pages.txt || true
+          cat pages.txt
+          { echo "### Pages to reread"; echo '```'; cat pages.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
       - name: sigmond-only doc tests
         if: github.repository == 'HamSCI/sigmond'
         run: |
           pip install pytest
-          PYTHONPATH=lib python -m pytest tests/test_docs_links.py tests/test_docs_cli_table.py tests/test_docs_freshness.py tests/test_docs_components.py tests/test_docs_cli_reference.py -q
+          PYTHONPATH=lib python -m pytest tests/test_docs_links.py tests/test_docs_cli_table.py tests/test_docs_freshness.py tests/test_docs_components.py tests/test_docs_cli_reference.py tests/test_docs_code_links.py -q

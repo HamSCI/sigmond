@@ -2,7 +2,7 @@
 
 > **Audience:** operator
 > **Status:** current
-> **Verified against:** sigmond f3b0c6e on 2026-11-18 — whole page re-read; the sink-switch start state and the destinations checked against `smd sink --help` and the routing code. Earlier: sigmond 5554c6e on 2026-11-13 — `smd psws` and `smd config psws` against `--help` and psws.py, timers against the unit files, uploader unit names against bin/smd; sample outputs dated 2026-08 not re-run. Routing passages: sigmond 37c46f1 on 2026-11-13 — every spot goes to wsprdaemon.org, checked against uniform_routing.py, uploader_manifest.apply_proxying, upload.py, bin/smd `watch uploads` and wspr-recorder's hs_uploader_shim.py. Earlier: sigmond 913bfed on 2026-10-23 — sink words checked against commands/sink.py and commands/config.py (sink control step 2b part 2); earlier, at 6406025 on 2026-10-10: remote-access words and the addresses the host relays checked against commands/remote.py, the wizard's switch and the appliance console panel; held packages against sink_doors.py
+> **Verified against:** sigmond 1fa3fb2 on 2026-12-29 — the passages the documentation review of that day found wrong, checked against the code; no station contacted. Earlier: sigmond f3b0c6e on 2026-11-18 — whole page re-read; the sink-switch start state and the destinations checked against `smd sink --help` and the routing code. Earlier: sigmond 5554c6e on 2026-11-13 — `smd psws` and `smd config psws` against `--help` and psws.py, timers against the unit files, uploader unit names against bin/smd; sample outputs dated 2026-08 not re-run. Routing passages: sigmond 37c46f1 on 2026-11-13 — every spot goes to wsprdaemon.org, checked against uniform_routing.py, uploader_manifest.apply_proxying, upload.py, bin/smd `watch uploads` and wspr-recorder's hs_uploader_shim.py. Earlier: sigmond 913bfed on 2026-10-23 — sink words checked against commands/sink.py and commands/config.py (sink control step 2b part 2); earlier, at 6406025 on 2026-10-10: remote-access words and the addresses the host relays checked against commands/remote.py, the wizard's switch and the appliance console panel; held packages against sink_doors.py
 > **Canonical for:** getting a station's uploads accepted (PSWS, wsprnet, pskreporter, wsprdaemon; airframes.io, optional)
 
 Your station starts hearing signals the moment the install finishes. This page
@@ -134,51 +134,17 @@ web page and tells you *why* if nothing is shipping — `[VM]`:
 smd watch uploads
 ```
 
-That prints one line per two-minute WSPR cycle, e.g.
-`[21:48:05] cycle 21:48   wsprnet    0   wsprdaemon  199   ft8  312   ft4    0   tar 12.3kB`.
-It keeps printing until you press Ctrl-C; it changes nothing. The `wsprdaemon`
-count tells you the cycle left the station. The `wsprnet` count always reads 0.
-wspr-recorder posts nothing to wsprnet itself; wsprdaemon.org forwards the
-spots there.
+That prints one line for each batch the station sends, starting with the last
+ten minutes. It keeps printing until you press Ctrl-C, and it changes nothing. A
+line that starts `sent` names the server that received the batch, and how many
+rows went. wspr-recorder posts nothing to wsprnet itself; wsprdaemon.org
+forwards the spots there. [troubleshooting.md](troubleshooting.md#no-spots-on-wsprnet)
+explains the other lines you may see.
 
-#### When it says "no active uploader"
-
-There is a **fourth** answer, and it is the one you get on a station whose
-recorders are switched off. It **returns immediately** — there is nothing to
-Ctrl-C, and the command has not failed:
-
-```text
-  ✗  uploads-watch: no active uploader on this host (wspr-uploader.service,
-     wspr-recorder@*, psk-recorder@*, wd-upload-hs@* all inactive).
-```
-
-It means exactly what it says: none of the units that could be shipping spots
-are running on this station, so there is nothing for the watcher to watch. On a
-station like DASI002 that is **correct and deliberate** — no HF antenna, so the
-spot recorders are not [enabled](glossary.md) and its station sink switch holds
-uploads back (§6). Confirm which it is — `[VM]`:
-
-```bash
-smd sink status
-smd component list
-```
-
-`⚠ site sink: off`, `⚠ site sink: fill` or `⚠ site sink: hold (legacy)` in the first, or a LIFECYCLE of
-`binary, on PATH` / `configured` rather than `enabled, running` for
-`wspr-recorder` and `psk-recorder` in the second, and you have your answer:
-nothing is wrong, this station is not meant to be uploading spots
-([day-2.md → *Installed, enabled, shown*](day-2.md#installed-enabled-shown)).
-If instead `smd sink status` says `site sink: upload` and you still get this line, that is a real
-finding — send it to your fleet admin.
-
-The four unit names in the message are internal plumbing and appear nowhere else
-in these pages: `wspr-uploader.service` is the standalone WSPR uploader that a
-station with several receivers runs, `wd-upload-hs@*` is a legacy
-wsprdaemon-client unit that the check still looks for, and the two `@*`
-recorder patterns are the per-reporter recorder instances, which ship their
-spots from inside the recorder. That an operator-facing message names units
-no operator page explains is
-[docs-gap ledger row 27](../contributor/docs-gap-ledger.md).
+If only the heading appears, the station sent nothing in the last ten minutes.
+Run `smd sink status`. `off`, `fill` or `hold (legacy)` means someone, or a new
+station's own setup, holds the uploads back (§6). A station with no HF antenna,
+such as DASI002, sits there on purpose.
 
 ---
 
@@ -205,18 +171,9 @@ Or, again from the station — `[VM]`:
 smd watch uploads
 ```
 
-The `ft8` and `ft4` counts on each WSPR cycle line are the FT8 and FT4 spots
-that left in that cycle's upload to wsprdaemon.org, which forwards them to
-pskreporter. A line that starts `PSKReporter` comes only from a psk-recorder
-that still posts to pskreporter itself; a station on the wsprdaemon.org route
-prints none. If it returns at once with
-`✗ uploads-watch: no active uploader on this host`, see
-[when it says "no active uploader"](#when-it-says-no-active-uploader) — that is
-a station with its recorders switched off, not a fault.
-
-> **Don't poll pskreporter's query API.** It is rate-limited, and a script that
-> checks it in a loop will get you blocked. Look at the web page, or use
-> `smd watch uploads` locally as often as you like.
+A `sent` line to wsprdaemon.org means the batch left. It carries the WSPR, FT8,
+FT4 and MSK144 spots of that cycle, and wsprdaemon.org forwards the last three
+to pskreporter.
 
 ---
 
@@ -242,18 +199,15 @@ tries to upload, this happens by itself (source:
 There is nothing for you to do at any point, and nothing to check up on unless
 data stops.
 
-**How to confirm:** the `wsprdaemon=` counter in `smd watch uploads` — `[VM]`:
+**How to confirm** — `[VM]`:
 
 ```bash
 smd watch uploads
 ```
 
-A number bigger than zero means the cycle shipped. The gateway side of it (has
-wsprdaemon.org actually got your rows?) is not visible from your station; ask
-your fleet admin, who can query the collector directly. An immediate
-`✗ uploads-watch: no active uploader on this host` means the recorders are not
-running here at all —
-[when it says "no active uploader"](#when-it-says-no-active-uploader).
+A `sent` line that names wsprdaemon.org means that server took the batch. For
+the files the station checks once a day, `smd watch verifier` shows whether each
+one arrived.
 
 ---
 
@@ -339,8 +293,7 @@ whole line — no line breaks, nothing trimmed — and paste it into the SSH-key
 field for your **site** on the PSWS portal.
 
 `enroll` and `verify` write files that belong to root, so `smd` re-runs itself
-under `sudo` and **you should expect a password prompt** (source: `bin/smd`,
-`_need_root()`). That is normal, not a failure. `smd psws status` and the login
+under `sudo`. Logged in as `hamsci` you are not asked for a password. `smd psws status` and the login
 banner never ask.
 
 > **Two key names, one of them stale — and you will meet both.** Your station key
@@ -450,11 +403,12 @@ Registration is done when all of these show data. The waits are typical, not
 guarantees — propagation may simply be poor, and a band with nothing on it
 produces no spots no matter how healthy your station is. Each wait starts when
 the station sink switch reads `upload`: a new station sends no data until someone
-runs `smd sink upload`, and the end of this section explains the switch.
+runs `smd sink upload`. `smd setup` shows the steps that lead there, and the end of
+this section explains the switch.
 
 | Product | Where to look | Typically appears |
 |---|---|---|
-| **WSPR, FT8/FT4 and MSK144 spots** → wsprdaemon.org | `smd watch uploads`, the `wsprdaemon` count | each 2-minute cycle; the very first ever may go the slower FTP route until the gateway registers you (§4) |
+| **WSPR, FT8/FT4 and MSK144 spots** → wsprdaemon.org | `smd watch uploads`, a `sent` line naming wsprdaemon.org | each 2-minute cycle; the very first ever may go the slower FTP route until the gateway registers you (§4) |
 | **WSPR spots** → wsprnet.org, forwarded by wsprdaemon.org | [wsprnet.org](https://wsprnet.org) → Database → *Reporter* = your reporter ID | within ~15 minutes (2-minute cycles, then wsprdaemon.org's forwarding) |
 | **FT8 / FT4 and MSK144 spots** → pskreporter.info, forwarded by wsprdaemon.org | [pskreporter.info](https://pskreporter.info) → your **callsign as receiver** | after wsprdaemon.org receives the cycle that carried them; the server sets the pace |
 | **GRAPE daily dataset** → PSWS | your site's page on the PSWS portal | next day — packaged and uploaded at **01:00 UTC** for the previous UTC day |
@@ -509,7 +463,7 @@ same way. Don't judge PSWS on day one.
 > |---|---|
 > | `✓ site sink: upload (store and send)` | normal |
 > | `⚠ site sink: off — no data ships and no backlog builds` | no data leaves; only the heartbeat goes out, on a station that still sends one. A new station starts here, with the reason `new station: …`, until someone checks it and runs `smd sink upload`; a bench machine being provisioned sits here too. `smd sink upload` sends the GRAPE and magnetometer packages for today and yesterday (UTC), even if the station built them while off. Older packages stay on the station, and nothing else recorded before it ships. Some stations built before v3.69 run senders of their own, and the station sink switch does not stop them: psk-recorder or meteor-scatter set to `direct`, B4's wspr-uploader, hfdl-recorder's airframes.io feed, if someone turned it on. Ask your fleet admin |
-> | `⚠ site sink: hold (legacy) — stores for a while and sends no data; …` | an older pause, set with `smd upload hold`. The station keeps FT8 spots for one hour and WSPR spots for 24 hours, then drops them. `smd sink upload` sends what remains; `smd sink off` drops it. DASI002 reads `no HF antenna; no PSWS station/instrument ids` |
+> | `⚠ site sink: hold (legacy) — stores for a while and sends no data; …` | an older pause, set with `smd upload hold`. The station keeps FT8 and WSPR spots for 24 hours, then drops them. `smd sink upload` sends what remains; `smd sink off` drops it. DASI002 reads `no HF antenna; no PSWS station/instrument ids` |
 >
 > A station whose software carries the sink switch files (sink control step 2b
 > part 2) words the site line differently, and adds a line for each client after it:
@@ -517,7 +471,7 @@ same way. Don't judge PSWS on day one.
 > | It says | Meaning |
 > |---|---|
 > | `✓ site sink: upload (store and send); set <time> by <who> — <reason>` | normal |
-> | `⚠ site sink: fill (store and send nothing); set … by … — <reason>` | a pause: the station stores and sends no data. Until v3.79, the station keeps FT8 spots for one hour and WSPR spots for 24 hours, sent or not. `smd sink upload` sends what remains, oldest first |
+> | `⚠ site sink: fill (store and send nothing); set … by … — <reason>` | a pause: the station stores and sends no data. It keeps what it has not sent, up to 2 GB, and `smd sink upload` sends it, oldest first |
 > | `⚠ site sink: off (nothing ships and nothing new is stored for upload); set … by … — <reason>` | no data leaves and nothing new is stored for upload; data stored before `off` waits and ships when the switch rises. A new station starts here, with the reason `new station: …` |
 > | `<client>: its file reads fill; effective fill, set by its own switch` | that one client sends nothing, even while the station sink switch reads `upload`. Only your fleet admin raises it |
 > | `✗ UNMANAGED: …`, `✗ cannot check: …`, `✗ mirror mismatch: …` | a fault: a sender that still runs outside the switch, one sigmond could not read, or `[uploads]` disagreeing with the switch. Ask your fleet admin |
@@ -578,8 +532,8 @@ hand. It keeps your remote-access number, your PSWS key registration and the
 station sink switch. The wizard restarts the recorders itself, so you restart
 nothing. Then check the identity in the `[VM]` with
 `grep -E 'reporter_id|callsign|grid' /etc/sigmond/site-profile.toml`. If
-`smd sink status` says `site sink: off` with the reason `new station: …`, run
-`smd sink upload`. For any other reason, ask your fleet admin. Check wsprnet
+`smd sink status` says `site sink: off` with the reason `new station: …`, follow
+the four steps of `smd setup`, then run `smd sink upload`. For any other reason, ask your fleet admin. Check wsprnet
 about fifteen minutes later
 ([INSTALL.md §12](https://github.com/HamSCI/sigmond-proxmox/blob/main/INSTALL.md#12-moving-a-station-staged-in-one-place-deployed-in-another)).
 
@@ -593,7 +547,7 @@ yourself; the full diagnosis for each lives in
 
 | Symptom | First move | Then see |
 |---|---|---|
-| **No spots on wsprnet** after 30 minutes | `smd watch uploads` — three answers to tell apart. If it **returns at once** with `✗ uploads-watch: no active uploader on this host`, this station's recorders are switched off and zero spots is expected ([above](#when-it-says-no-active-uploader)). If it sits there printing **nothing at all**, the problem is decoding, not registration. If it prints cycle lines with a `wsprdaemon` count above 0, the station is shipping, and a `wsprnet` count of 0 is normal (§2). Check that you are searching the right identity with `smd admin instance list` (its REPORTER ID column, e.g. `AC0G/B4`) or in `/etc/sigmond/site-profile.toml` under `[reporters] reporter_id`; if the identity is right, wsprdaemon.org's forwarding is the next suspect, and only your fleet admin can check it | [troubleshooting.md → *No spots on wsprnet*](troubleshooting.md#no-spots-on-wsprnet) |
+| **No spots on wsprnet** after 30 minutes | `smd watch uploads`. A `sent` line naming wsprdaemon.org means the station ships. Then check that you search the right name: the REPORTER ID column of `smd admin instance list`, e.g. `AC0G/B4`. If the name is right, ask your fleet admin to check the forwarding. If only the heading appears, run `smd sink status` (§6), then `smd check`, whose WSPR line says whether the station decodes | [troubleshooting.md → *No spots on wsprnet*](troubleshooting.md#no-spots-on-wsprnet) |
 | **Nothing on pskreporter** | Search your callsign **as receiver**, not sender (§3) — that is the answer more often than not | [troubleshooting.md → *Nothing on pskreporter*](troubleshooting.md#nothing-on-pskreporter) |
 | **Uploads pending, and the number keeps growing** | `smd sink status` first (§6); the station sink switch may hold uploads back | [troubleshooting.md → *Uploads pending and growing*](troubleshooting.md#uploads-pending-and-growing) |
 | **PSWS not verified** | `smd psws verify` and read which of the two failures it reports (§5c) | [troubleshooting.md → *PSWS not verified*](troubleshooting.md#psws-not-verified) |

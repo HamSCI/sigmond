@@ -75,7 +75,8 @@ magnetometer, the GPSDO) **dormant**: installed and enabled in topology, but not
 stops bring-up with `--require-hardware`.
 
 A station installed from these repositories sends nothing upstream until you release
-its uploads with `smd sink upload` (bring-up asks on a terminal).  Until then it keeps
+its uploads with `smd sink upload` (bring-up asks on a terminal).  `smd setup` shows its
+sensors and what it has stored, so you can decide.  Until then it keeps
 FT8 spots 1 h and WSPR spots 24 h.
 
 Bring-up also sets up remote access when it runs on bare metal.  It runs

@@ -20,7 +20,7 @@ ok    topology  every running client is enabled, and every enabled one runs
 
 ## What each message means
 
-**FAIL: `<client> runs but topology does not enable it, so its uploads do not render.  Fix: smd enable <client>`**
+**FAIL: `<client> runs but topology does not enable it, so its uploads do not render.  Fix: stop it: smd disable <client>; or, if it should run: smd enable <client>`**
 The client runs, but the list leaves it out. sigmond follows the list, so it
 sends none of that client's data and a plain `smd restart` skips the client.
 
@@ -32,10 +32,15 @@ there instead.
 **WAIT: `<client> enabled, not running; bring-up has not started it yet`**
 The first-run bring-up still runs, or waits for the radio. Give it time.
 
+**WAIT: `... waits on dormant radiod`**
+The radio receiver was not plugged in, so sigmond has not started the radio.
+Plug the RX888 in, run `smd status`, then `smd adopt <name>` for the name it
+lists as adoptable.
+
 ## What to do
 
-Run the command the line gives. If the client should not run here, stop it
-with `smd disable <client>` instead.
+Run the command that fits: `smd disable <client>` if the client should not run
+here, `smd enable <client>` if it should.
 
 ## Where to look closer
 

@@ -1879,8 +1879,9 @@ Sigmond holds to these rules:
   `smd config identity` and reconcile all use it.
 - Latitude and longitude move together, as one position.  When the station
   knows only its typed grid, the grid centre fills a placeholder (zero or
-  missing) and nothing else: a client's own position stays, with a note
-  when it lies outside the grid.
+  missing), or replaces the exact centre of another grid square, which an
+  earlier typed grid put there.  Any other position a client holds stays,
+  with a note when it lies outside the grid.
 
 Sigmond carries the same declarations for the suite's clients in
 `lib/sigmond/client_identity.py` (`FALLBACK`), for checkouts that predate

@@ -420,8 +420,10 @@ class StationClasses(unittest.TestCase):
 
     def test_fresh(self):
         st, p, res = self.check("fresh")
+        # psk-recorder keeps server-merge: the held wspr-recorder tar holds
+        # its rows, and they keep their forward mark (K9TRV, 2026-12-28)
         env = (st.tmp / "etc/psk-recorder/env/N0CALL.env").read_text()
-        self.assertIn("PSK_DELIVERY_PIPELINES=server-raw", env)
+        self.assertNotIn("PSK_DELIVERY_PIPELINES=server-raw", env)
         mag = tomllib.loads((st.tmp / "etc/mag-recorder/"
                              "mag-recorder-config.toml").read_text())
         self.assertIs(mag["uploader"]["enabled"], False)
@@ -436,15 +438,13 @@ class StationClasses(unittest.TestCase):
         self.assertNotIn("psws", ident["hamsci-physics"])
 
     def test_k3lr(self):
-        """Site fill, psk-recorder fill; the lever moves each psk instance to
-        server-raw and restarts each alone, by systemctl restart <unit>."""
+        """Site fill, psk-recorder fill: each psk instance keeps server-merge,
+        since the site switch holds the wspr-recorder tar its rows need."""
         st, p, res = self.check("k3lr")
         for rid in ("K3LR", "K3LR=2"):
             env = (st.tmp / f"etc/psk-recorder/env/{rid}.env").read_text()
-            self.assertIn("PSK_DELIVERY_PIPELINES=server-raw", env)
-        self.assertEqual([c for c in st.sc.verbs()],
-                         [["restart", "psk-recorder@K3LR.service"],
-                          ["restart", "psk-recorder@K3LR=2.service"]])
+            self.assertIn("PSK_DELIVERY_PIPELINES=server-merge", env)
+        self.assertEqual(st.sc.verbs(), [])
         psk = st.switch("psk-recorder")["history"][0]
         self.assertEqual(psk["reason"], "carried over from PSK_USE_HS_UPLOADER=0")
         self.assertEqual(psk["identity"], {
@@ -486,6 +486,7 @@ class Calls(unittest.TestCase):
         then the stale-writer restarts (some state reads off), then the
         marker last."""
         st = Station(self, "fresh")
+        st.env("psk-recorder", "N0CALL", "PSK_DELIVERY_PIPELINES=direct\n")
         st.env("meteor-scatter", "N0CALL", "METEOR_SCATTER_DELIVERY_MODE=off\n")
         st.topology("wspr-recorder", "psk-recorder", "mag-recorder",
                     "hamsci-physics", "hf-timestd", "meteor-scatter")
@@ -552,6 +553,9 @@ class Idempotence(unittest.TestCase):
 
     def test_lever_failure_leaves_no_marker_then_completes(self):
         st = Station(self, "k3lr")
+        for rid in ("K3LR", "K3LR=2"):        # a sender the lever must stop
+            st.env("psk-recorder", rid, "PSK_USE_HS_UPLOADER=0\n"
+                                        "PSK_DELIVERY_PIPELINES=direct\n")
         env = st.tmp / "etc/psk-recorder/env/K3LR=2.env"
         real = st.tmp / "elsewhere.env"
         real.write_text(env.read_text())
@@ -603,6 +607,9 @@ class Idempotence(unittest.TestCase):
 
     def test_radiod_moved_leaves_no_marker(self):
         st = Station(self, "k3lr")
+        for rid in ("K3LR", "K3LR=2"):        # a sender the lever must stop
+            st.env("psk-recorder", rid, "PSK_USE_HS_UPLOADER=0\n"
+                                        "PSK_DELIVERY_PIPELINES=direct\n")
 
         def bump(unit):
             st.units[RADIOD]["ActiveEnterTimestamp"] = "@9999"
@@ -1119,8 +1126,7 @@ class ReadBack(unittest.TestCase):
         self.assertTrue(res.ok, res.lines())
         said = [ln for ln in res.lines() if "no legacy manifest" in ln]
         self.assertEqual(len(said), 1)
-        self.assertEqual(st.sc.restarts(), ["psk-recorder@N0CALL.service",
-                                            "wspr-recorder@N0CALL.service"])
+        self.assertEqual(st.sc.restarts(), ["wspr-recorder@N0CALL.service"])
         self.assertTrue(st.roots.marker.exists())
 
     def test_real_read_back_on_a_v369_manifest(self):
@@ -1204,6 +1210,7 @@ class SurvivorsApplied(unittest.TestCase):
         st = Station(self, "fresh")
         st.topology("wspr-recorder", "psk-recorder", "mag-recorder",
                     "hamsci-physics", "hf-timestd", "meteor-scatter")
+        st.env("psk-recorder", "N0CALL", "PSK_DELIVERY_PIPELINES=direct\n")
         st.env("meteor-scatter", "N0CALL", "METEOR_SCATTER_DELIVERY_MODE=off\n")
         os.utime(st.writer, (6000, 6000))
 

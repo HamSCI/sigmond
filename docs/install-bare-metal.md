@@ -2,7 +2,7 @@
 
 > **Audience:** operator
 > **Status:** current
-> **Verified against:** sigmond v3.101 (blessed 2026-12-26): the rig's bare-metal install test follows this page word for word on a fresh Debian 13 machine for every release.
+> **Verified against:** sigmond v3.103 (blessed 2026-12-29): the rig's bare-metal install test follows this page word for word on a fresh Debian 13 machine for every release.
 > **Canonical for:** installing sigmond on a machine you already run (no Proxmox)
 > **The other way:** to turn a dedicated mini-PC into a station from the Proxmox USB image (Proxmox
 > host plus a decoder VM), follow the appliance guide,
@@ -37,11 +37,11 @@ sudo mkdir -p /opt/git/sigmond
 sudo chown $USER /opt/git/sigmond
 git clone https://github.com/HamSCI/sigmond /opt/git/sigmond/sigmond
 cd /opt/git/sigmond/sigmond
-git checkout v3.102
+git checkout v3.103
 ./install.sh
 ```
 
-`git checkout v3.101` puts the checkout on the blessed version this page was verified against.
+`git checkout v3.103` puts the checkout on the blessed version this page was verified against.
 A point release that follows it, such as v3.99.1, has no checkout line here: after bring-up,
 `smd align --apply` (section 8) takes it.
 
@@ -128,7 +128,15 @@ Then register the machine's upload key with the portal: `smd psws enroll` prints
 **A first install from the repositories holds every upload** until you release it, so nothing
 leaves the machine before you have looked at it.  Only the station heartbeat goes out.  Clients
 keep FT8 spots for one hour and WSPR spots for 24 hours, so release within that time or the older
-spots never ship.  On a terminal, bring-up asks at the end; otherwise:
+spots never ship.  First look at what the station has:
+
+```bash
+smd setup
+```
+
+It shows four steps: the station's name and place, its sensors, the data each recorder has stored,
+and what would go where.  If the name and grid square are right, record that with `smd setup confirm`.
+When the data looks right, send it.  On a terminal, bring-up asks at the end; otherwise:
 
 ```bash
 smd sink upload

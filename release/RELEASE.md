@@ -234,7 +234,8 @@ and asks the operator to type `publish vN`.  The notes open with the version's `
 section under "What's new", then a record (both commits, the image, its checksum, both tests), then
 sigmond's commits since the previous release tag.
 
-The leak check reads the whole notes and the published changelog file.  An IPv4 address or a
+The leak check reads the whole notes and the published changelog file.  The dry run makes the same
+check, so a leak shows before the day of the bless.  An IPv4 address or a
 `user@host` stops the bless outright.  A path, a domain or a hostname-shaped word gets flagged, and
 then the operator must type the longer phrase that counts the flagged lines.  The confirmation
 reads `/dev/tty`, so a script cannot give it.

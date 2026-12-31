@@ -29,6 +29,7 @@
 #      /etc/sigmond/catalog.toml holds host-specific overrides only)
 #  10. Builds /opt/git/sigmond/sigmond/venv with sigmond[tui] (Textual + Rich)
 #  11. Symlinks bin/smd into /usr/local/bin/smd (on every user's PATH)
+#      and the venv's ka9q (ka9q-python) into /usr/local/bin/ka9q
 #
 # After this script completes, bring the station up with one command:
 #   smd bringup dasi2 --callsign <CALL> --grid <GRID> --reporter <ID>
@@ -1395,6 +1396,11 @@ $SUDO systemctl enable --now --no-reload sigmond-storage.timer 2>/dev/null \
 $SUDO systemctl enable --now --no-reload sigmond-storage-expire.timer 2>/dev/null \
     && ok "sigmond-storage-expire.timer enabled + started (hourly)" \
     || warn "could not enable sigmond-storage-expire.timer"
+# The hourly tally `smd path` compares a quiet hour with.  Greenfield-safe:
+# without a sink it writes nothing.
+$SUDO systemctl enable --now --no-reload sigmond-path-tally.timer 2>/dev/null \
+    && ok "sigmond-path-tally.timer enabled + started (hourly)" \
+    || warn "could not enable sigmond-path-tally.timer"
 # Every enable above passes --no-reload: a plain `enable` reloads systemd each
 # time, even for a unit already enabled, and nothing starts while it reloads.
 # This one reload tells systemd about all of them.
@@ -1405,6 +1411,22 @@ info "Installing smd → $INSTALL_SMD"
 $SUDO chmod a+x "$SMD_BIN"
 $SUDO ln -sf "$SMD_BIN" "$INSTALL_SMD"
 ok "smd installed at $INSTALL_SMD"
+
+# ka9q: ka9q-python's control program (`ka9q tui` does what ka9q-radio's
+# `control` does), out of sigmond's own venv, on every user's PATH.
+# A `ka9q` someone else put there stays theirs; ours, or a dangling link, is
+# replaced.  Never fails the install.
+KA9Q_BIN="$VENV_DIR/bin/ka9q"
+INSTALL_KA9Q="/usr/local/bin/ka9q"
+if [[ ! -x "$KA9Q_BIN" ]]; then
+    warn "no $KA9Q_BIN: 'ka9q' stays off the PATH"
+elif [[ -e "$INSTALL_KA9Q" && "$(readlink "$INSTALL_KA9Q" || true)" != "$KA9Q_BIN" ]]; then
+    warn "$INSTALL_KA9Q is not sigmond's; left alone (ours: $KA9Q_BIN)"
+elif $SUDO ln -sfn "$KA9Q_BIN" "$INSTALL_KA9Q"; then
+    ok "ka9q (control program: ka9q tui) installed at $INSTALL_KA9Q"
+else
+    warn "could not link $INSTALL_KA9Q"
+fi
 
 # Older installs put smd in /usr/local/sbin (root-only PATH on Debian).  Clean
 # that up so we don't leave two symlinks pointing at the same target — and so
@@ -1516,20 +1538,24 @@ try:
     from sigmond.catalog import load_catalog
     for n, e in load_catalog().items():
         if e.repo and not Path('/opt/git/sigmond') .joinpath(n).exists():
-            print(f"{n}\t{e.repo}")
+            print(f"{n}\t{e.repo}\t{e.branch or ''}")
 except Exception as exc:
     sys.stderr.write(f"catalog read failed: {exc}\n")
 PY
 )
 if [[ -n "$to_clone" ]]; then
-    while IFS=$'\t' read -r name url; do
+    while IFS=$'\t' read -r name url branch; do
         [[ -z "$name" || -z "$url" ]] && continue
+        # The branch the catalog names, else the remote's default.  frc-contesting
+        # lives on dashboard-integration; its main has no units, so a clone of
+        # main could never be enabled (K9TRV, 2026-12-28).
+        at=(); [[ -n "$branch" ]] && at=(--branch "$branch")
         # Use $SUDO: on a greenfield first-run the invoking user's freshly
         # granted `sigmond` group membership is not yet active in this
         # session, so an unprivileged clone into the setgid, sigmond-owned
         # /opt/git/sigmond fails with EACCES.  Clone as root (mirrors the
         # ka9q-python clone above); the $SUDO chown below restores ownership.
-        if $SUDO git clone --quiet "$url" "/opt/git/sigmond/$name" 2>/dev/null; then
+        if $SUDO git clone --quiet ${at[@]+"${at[@]}"} "$url" "/opt/git/sigmond/$name" 2>/dev/null; then
             ok "  cloned $name"
         else
             warn "  $name: git clone $url failed (non-fatal)"

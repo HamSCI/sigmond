@@ -77,6 +77,8 @@ class WriteSnapshotsTests(unittest.TestCase):
             "docs": ["admin", "docs", "index", "--json"],
             "cli-reference": ["admin", "cli-reference", "show", "--json"],
             "storage": ["storage", "status", "--json"],
+            "setup": ["setup", "status", "--json"],
+            "path": ["path", "--json"],
         })
 
     def test_each_snapshot_gets_an_envelope(self):
@@ -109,7 +111,7 @@ class WriteSnapshotsTests(unittest.TestCase):
         self.assertIsNone(env["data"])
         self.assertEqual(env["error"], "output was not JSON")
         others = [n for n in snapshot.SNAPSHOT_COMMANDS if n != "viewers"]
-        self.assertEqual(len(others), 10)
+        self.assertEqual(len(others), 12)
         for name in others:
             self.assertEqual(self._read(name)["data"]["cmd"],
                              snapshot.SNAPSHOT_COMMANDS[name])
@@ -164,7 +166,7 @@ class WriteSnapshotsTests(unittest.TestCase):
                 self._write(_fake_run())
         finally:
             os.umask(old)
-        self.assertEqual(len(replace.call_args_list), 11)
+        self.assertEqual(len(replace.call_args_list), 13)
         for call in replace.call_args_list:
             src, dst = (Path(a) for a in call.args)
             self.assertEqual(src.parent, self.out)
@@ -173,7 +175,7 @@ class WriteSnapshotsTests(unittest.TestCase):
         for p in self.out.iterdir():
             self.assertEqual(stat.S_IMODE(p.stat().st_mode), 0o640, p.name)
         # No temp file left behind.
-        self.assertEqual(len(list(self.out.iterdir())), 11)
+        self.assertEqual(len(list(self.out.iterdir())), 13)
 
     def test_an_unknown_name_is_refused(self):
         with self.assertRaises(KeyError):
@@ -304,6 +306,15 @@ class WriteRequestedTests(unittest.TestCase):
     def _last(self):
         return float((self.out / ".last-request").read_text())
 
+    def test_the_setup_page_refreshes_its_own_snapshot_alone(self):
+        self._ask("setup")
+        self.assertEqual(list(self._answer()), ["setup"])
+
+    def test_setup_and_check_now_together_write_both(self):
+        self._ask("setup")
+        self._ask("check-now")
+        self.assertEqual(list(self._answer()), ["check", "setup"])
+
     def test_first_request_refreshes_check_only_without_waiting(self):
         self._ask("a")
         written = self._answer()
@@ -356,7 +367,7 @@ class WriteRequestedTests(unittest.TestCase):
     def test_a_page_request_refreshes_the_demand_set_check_first(self):
         self._ask(snapshot.PAGE_REQUEST)
         written = self._answer()
-        self.assertEqual(list(written), list(snapshot.DEMAND_NAMES))
+        self.assertEqual(list(written), list(snapshot.PAGE_NAMES))
         self.assertEqual(list(written)[0], "check")
         self.assertEqual(list(self.req.iterdir()), [])
 
@@ -364,12 +375,21 @@ class WriteRequestedTests(unittest.TestCase):
         self._ask(snapshot.PAGE_REQUEST)
         self._ask(snapshot.CHECK_REQUEST)
         written = self._answer()
-        self.assertEqual(list(written), list(snapshot.DEMAND_NAMES))
-        self.assertEqual(len(self.run.calls), len(snapshot.DEMAND_NAMES))
+        self.assertEqual(list(written), list(snapshot.PAGE_NAMES))
+        self.assertEqual(len(self.run.calls), len(snapshot.PAGE_NAMES))
 
     def test_check_now_alone_refreshes_check_only(self):
         self._ask(snapshot.CHECK_REQUEST)
         self.assertEqual(list(self._answer()), ["check"])
+
+    def test_the_data_path_page_asks_for_its_own_snapshot(self):
+        self._ask(snapshot.PATH_REQUEST)
+        self.assertEqual(list(self._answer()), ["path"])
+
+    def test_page_and_path_together_write_both(self):
+        self._ask(snapshot.PAGE_REQUEST)
+        self._ask(snapshot.PATH_REQUEST)
+        self.assertEqual(list(self._answer()), [*snapshot.PAGE_NAMES, "path"])
 
     def test_no_request_means_no_refresh(self):
         self.assertIsNone(self._answer())
@@ -400,12 +420,12 @@ class IndependenceTests(unittest.TestCase):
         written = snapshot.write_snapshots(
             list(snapshot.SNAPSHOT_COMMANDS), self.out,
             run=_fake_run({"components": undecodable}), now=lambda: NOW, smd=SMD)
-        self.assertEqual(len(written), 11)
+        self.assertEqual(len(written), 13)
         env = json.loads((self.out / "components.json").read_text())
         self.assertEqual(env["exit"], -1)
         self.assertIsNone(env["data"])
         self.assertIn("UnicodeDecodeError", env["error"])
-        self.assertEqual(len(list(self.out.glob("*.json"))), 11)
+        self.assertEqual(len(list(self.out.glob("*.json"))), 13)
 
     def test_one_write_failure_leaves_the_others_and_fails_the_verb(self):
         real = snapshot._write_atomic
@@ -490,7 +510,7 @@ class ForkedRunTests(unittest.TestCase):
 
     def _run(self, entry, cmd=("smd", "x", "--json"), **kw):
         run = snapshot.forked_run(entry)
-        kw.setdefault("timeout", 10)
+        kw.setdefault("timeout", 11)
         return run(list(cmd), stdin=subprocess.DEVNULL, capture_output=True,
                    text=True, errors="replace", **kw)
 

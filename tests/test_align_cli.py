@@ -686,7 +686,12 @@ def _quiet_live_stages():
     return mock.patch.multiple(
         smd,
         _align_refresh_image_files=lambda tag, **kw: [],
+        _align_grant_operator_groups=lambda **kw: None,
         _align_bringup=lambda **kw: [],
+        # Lists the host's units.  On a busy machine systemctl was slow enough
+        # for subprocess to poll with time.sleep, which a test that counts
+        # sleeps saw (2026-12-29).
+        _align_warn_unit_load=lambda: None,
         # The unit moves read topology, checkouts and systemctl.
         _align_unit_moves=lambda *a, **kw: [],
         # The routing step runs a child smd as root (uniform routing).
@@ -2626,6 +2631,7 @@ class AlignMakeLiveApplyTests(unittest.TestCase):
             m_record, m_history = _apply_patches(
                 st, rel=APPLY_REL, live=LIVE_ALIGNED,
                 _align_refresh_image_files=m_images, _align_bringup=m_bringup,
+                _align_grant_operator_groups=mock.MagicMock(),
                 _align_restart=m_restart, _align_fast_checks=m_checks,
                 _align_services=mock.Mock(return_value=services or {"hf-timestd": ["hf-a.service"]}),
                 _align_staleness=mock.Mock(return_value=staleness or _staleness(
@@ -3003,6 +3009,73 @@ class AlignMakeLiveApplyTests(unittest.TestCase):
         live = m["record_live"].call_args[0][1]
         self.assertNotIn("hf-timestd", live["failed"])
         self.assertNotIn("failed to restart on an earlier run", out)
+
+    # --- K3LR, 2026-12-29: align exited 1 on every run and skipped turning on the FRC
+    # dashboard.  An earlier run's failure stayed carried for codar-sounder, since retired,
+    # and for ka9q-web, which runs from a .socket: neither has a .service unit, and "no
+    # units" counted as down for ever. ---
+
+    def _carry_failed(self, component, services, enabled, active, disabled=()):
+        def fake_run(argv, **kw):
+            if argv[:2] == ["systemctl", "is-active"]:
+                up = argv[-1] in active
+                return subprocess.CompletedProcess(argv, 0 if up else 3,
+                                                   "active\n" if up else "inactive\n", "")
+            if argv[:2] == ["systemctl", "show"]:
+                state = "disabled" if argv[2] in disabled else "enabled"
+                return subprocess.CompletedProcess(argv, 0, f"UnitFileState={state}\nConditionResult=yes\n", "")
+            return subprocess.CompletedProcess(argv, 0, "", "")
+        prior = dict(_LIVE_PASSED, restarted=[], failed=[component])
+        return self._quiet_run(prior, extra_patches=[
+            mock.patch("subprocess.run", fake_run),
+            mock.patch.object(smd, "_align_services", lambda *a, **k: services),
+            mock.patch.object(smd, "_align_enabled_names", lambda: enabled)])
+
+    def test_a_carried_failure_of_a_component_since_switched_off_is_dropped(self):
+        rc, out, m = self._carry_failed("codar-sounder", {}, {"hf-timestd"}, set())
+        self.assertEqual(m["record_live"].call_args[0][1]["failed"], [])
+        self.assertNotIn("failed to restart on an earlier run", out)
+        self.assertEqual(rc, 0)
+
+    def test_a_carried_failure_of_a_socket_only_component_that_listens_is_dropped(self):
+        rc, out, m = self._carry_failed("ka9q-web", {"ka9q-web": ["ka9q-web-x.socket"]},
+                                        {"ka9q-web"}, {"ka9q-web-x.socket"})
+        self.assertEqual(m["record_live"].call_args[0][1]["failed"], [])
+        self.assertEqual(rc, 0)
+
+    def test_a_carried_failure_of_a_socket_only_component_not_listening_stays(self):
+        rc, out, m = self._carry_failed("ka9q-web", {"ka9q-web": ["ka9q-web-x.socket"]},
+                                        {"ka9q-web"}, set())
+        self.assertEqual(m["record_live"].call_args[0][1]["failed"], ["ka9q-web"])
+        self.assertEqual(rc, 1)
+
+    def test_a_socket_the_operator_disabled_does_not_hold_the_failure(self):
+        two = {"ka9q-web": ["ka9q-web-x.socket", "ka9q-web-y.socket"]}
+        rc, out, m = self._carry_failed("ka9q-web", two, {"ka9q-web"}, {"ka9q-web-x.socket"},
+                                        disabled={"ka9q-web-y.socket"})
+        self.assertEqual(m["record_live"].call_args[0][1]["failed"], [])
+
+    def test_with_every_socket_disabled_nothing_listens_and_the_failure_stays(self):
+        rc, out, m = self._carry_failed("ka9q-web", {"ka9q-web": ["ka9q-web-x.socket"]}, {"ka9q-web"},
+                                        set(), disabled={"ka9q-web-x.socket"})
+        self.assertEqual(m["record_live"].call_args[0][1]["failed"], ["ka9q-web"])
+
+    def test_an_empty_topology_file_switches_nothing_off(self):
+        with tempfile.TemporaryDirectory() as d:
+            topo = Path(d) / "topology.toml"
+            topo.write_text("")
+            with mock.patch.object(smd, "TOPOLOGY_PATH", topo):
+                self.assertIsNone(smd._align_enabled_names())
+
+    def test_a_carried_failure_of_an_enabled_component_without_units_stays(self):
+        rc, out, m = self._carry_failed("psk-recorder", {}, {"psk-recorder"}, set())
+        self.assertEqual(m["record_live"].call_args[0][1]["failed"], ["psk-recorder"])
+        self.assertEqual(rc, 1)
+
+    def test_a_carried_failure_stays_when_the_topology_cannot_be_read(self):
+        rc, out, m = self._carry_failed("codar-sounder", {}, None, set())
+        self.assertEqual(m["record_live"].call_args[0][1]["failed"], ["codar-sounder"])
+        self.assertEqual(rc, 1)
 
     def test_prior_restart_unit_enabled_and_inactive_is_still_a_failure(self):
         rc, out, m = self._carry_run("inactive", "UnitFileState=enabled\nConditionResult=yes\n")

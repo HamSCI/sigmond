@@ -62,18 +62,18 @@ def test_the_profile_carries_the_block_and_installs_through_profile_install():
     assert 'base64 -d > /etc/sigmond/site-profile.toml"' not in text
 
 
-def test_the_summary_tells_a_fresh_install_how_to_set_the_switch_to_upload():
+def test_the_summary_points_a_fresh_install_to_its_setup_steps():
     text = WIZARD.read_text()
     summary = text[text.index("SUMMARY=$(cat <<SEOF"):text.index("SEOF\n)")]
     assert "$SINK_NOTE" in summary
     note = text[text.index('SINK_NOTE=""'):text.index("SUMMARY=$(cat <<SEOF")]
-    assert "smd sink upload" in note
+    assert "sigmond-vm smd setup" in note
     # Only a fresh install (a non-empty UPLOADS_TOML) gets the note.
     for uploads, shown in (("", False), ("x", True)):
         out = subprocess.run(["bash", "-c", f"set -u\nUPLOADS_TOML={uploads!r}\n{note}"
                               'printf %s "$SINK_NOTE"'],
                              capture_output=True, text=True, timeout=30).stdout
-        assert ("smd sink upload" in out) is shown, (uploads, out)
+        assert ("sigmond-vm smd setup" in out) is shown, (uploads, out)
 
 
 def test_the_mark_is_defined_and_the_block_is_built_before_the_wizard_writes_it():

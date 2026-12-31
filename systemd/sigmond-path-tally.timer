@@ -1,0 +1,13 @@
+# /etc/systemd/system/sigmond-path-tally.timer
+[Unit]
+Description=Hourly tally of stored rows, for smd path
+Documentation=https://github.com/HamSCI/sigmond
+
+[Timer]
+OnCalendar=*-*-* *:00:30
+AccuracySec=5s
+# A missed hour stays missed: a late run would book two hours as one.
+Persistent=false
+
+[Install]
+WantedBy=timers.target
