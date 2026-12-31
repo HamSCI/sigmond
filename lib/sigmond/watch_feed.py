@@ -3,8 +3,9 @@
 station-web runs no subprocess, so this small service does it.  A reader's
 page touches ``<request dir>/<name>``.  While that file is fresh, the service
 runs ``smd watch <name> -v --json`` once, however many readers there are (once
-for each receiver, for chirp and hfdl), and keeps the last blocks in ``<out dir>/<name>.json``.  A minute after the last
-touch it stops the watch and removes both files.  With nothing asked for,
+for each receiver, for chirp and hfdl), and keeps the last blocks in
+``<out dir>/<name>.json``.  A minute after the last touch it stops the watch
+and removes both files.  With nothing asked for,
 the service ends, or waits when told to ``stay``.
 
 The request's name only picks from WATCHES.  Nothing a request holds or is
@@ -38,7 +39,9 @@ MAX_LINE = 4 * 1024 * 1024
 
 # bin/smd carries no .py name, so Python compiles all of it at every start, and
 # each watch then holds about 90 MB.  Compiled once and loaded ready, 27 MB
-# (AC0G-ND, 2026-12-28: six watches ran past a 300 MB limit).
+# (AC0G-ND, 2026-12-28: six watches ran past a 300 MB limit).  It has to start
+# in smd's own venv: started elsewhere, smd restarts itself there from the
+# script, and the compiled copy is lost (AC0G-B4, 2026-12-31: 550 MB).
 _COMPILE = "import py_compile, sys; py_compile.compile(sys.argv[1], cfile=sys.argv[2], doraise=True)"
 _RUN = ("import marshal, sys; __file__ = sys.argv[1]; _f = sys.argv[2]; "
         "sys.argv = [__file__, *sys.argv[3:]]; "
@@ -52,18 +55,24 @@ class Smd:
     def __init__(self, script: Path, cache: Path):
         self.script, self.pyc, self.stamp = Path(script), cache / "smd.pyc", None
 
+    def python(self) -> str:
+        """The interpreter bin/smd would restart itself in."""
+        own = self.script.resolve().parent.parent / "venv" / "bin" / "python"
+        return str(own) if own.is_file() else sys.executable
+
     def argv(self, *args: str) -> List[str]:
+        python = self.python()
         try:
             st = self.script.resolve().stat()
             stamp = (st.st_ino, st.st_mtime_ns, st.st_size)
             if stamp != self.stamp:
                 # In a child: the memory compiling takes goes back with it.
-                subprocess.run([sys.executable, "-c", _COMPILE, str(self.script), str(self.pyc)],
+                subprocess.run([python, "-c", _COMPILE, str(self.script), str(self.pyc)],
                                check=True, capture_output=True, timeout=60)
                 self.stamp = stamp
-            return [sys.executable, "-c", _RUN, str(self.script), str(self.pyc), *args]
+            return [python, "-c", _RUN, str(self.script), str(self.pyc), *args]
         except (OSError, subprocess.SubprocessError):
-            return [sys.executable, str(self.script), *args]
+            return [python, str(self.script), *args]
 
 
 def trim(blocks: List[dict], rows: int = ROWS) -> List[dict]:

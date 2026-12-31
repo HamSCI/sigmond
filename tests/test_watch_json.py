@@ -310,3 +310,15 @@ def test_every_watch_with_json_is_offered():
     src = Path(__file__).resolve().parents[1].joinpath("bin/smd").read_text()
     for name in wf.WATCHES:
         assert f"_add_watch_json_arg(p_w_{name})" in src
+
+
+def test_a_watch_starts_in_the_scripts_own_venv(tmp_path):
+    """Started elsewhere, bin/smd restarts itself there and drops the compiled copy."""
+    script = tmp_path / "bin" / "smd"
+    script.parent.mkdir()
+    script.write_text("import sys; print(sys.prefix, __file__)\n")
+    subprocess.run([sys.executable, "-m", "venv", "--without-pip", str(tmp_path / "venv")], check=True)
+    argv = wf.Smd(script, tmp_path).argv("watch")
+    assert argv[0] == str(tmp_path / "venv/bin/python") and argv[1] == "-c"
+    out = subprocess.run(argv, capture_output=True, text=True, check=True).stdout.split()
+    assert out == [str(tmp_path / "venv"), str(script)]
