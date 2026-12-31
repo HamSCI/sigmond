@@ -937,9 +937,11 @@ sees it on the board; ask them.** Tracked as a gap —
 
 ## Passwords and logins
 
-One password unlocks both machines at first, and the factory default is
-published in the install guide — so **change it**. There are two places, and
-changing one does not change the other:
+One password unlocks both machines at first.  A station installed from an
+image with this change makes its own on first boot; an older station still
+uses the factory default, which the install guide once published, so
+**change it** there.  There are two places, and changing one does not change
+the other:
 
 `[host]` — on the Proxmox host, after `ssh root@<host address>`:
 
@@ -953,7 +955,36 @@ passwd
 passwd
 ```
 
-Full detail, including the factory default and the Proxmox GUI login:
+Full detail, including the Proxmox GUI login:
+[INSTALL.md §10](https://github.com/HamSCI/sigmond-proxmox/blob/main/INSTALL.md#10-logins--and-change-the-password).
+
+**Log in with a key, not a password.**  Log in as `root` at the station's own
+screen; the station menu appears.  Choose *Let someone log in with a key*, then
+*Keys from a GitHub user name* and type the GitHub name of the person who will
+log in.  The station fetches that person's public keys, shows them, and asks
+before it adds them.  From then on that person logs in to the `[VM]` from their
+own computer with `ssh -p 2222 sigmond@<host address>` (or `hamsci@`), and no
+password.  A USB stick holding a `.pub` file works the same way.  Over ssh, on
+the `[host]`, the command reads `sigmond-add-key github <name>`.
+
+The same menu lists the keys that can log in and removes one; removing a key
+ends that person's access.  A key added this way opens the `[VM]` only, never
+the `[host]`.  `ssh-copy-id` to the VM still works for now, but it needs a
+password login, which the station will turn off.
+
+**Recording the password.**  First boot shows the station's password on the
+console screen.  Write it down, then run `sigmond-password-recorded` on the
+`[host]`: it asks you to type the password back, up to three tries, and the
+screen stops showing it once you get it right.  Keep it in a password manager,
+or in a sealed envelope with your site's IT office, never taped to the station.
+
+**If you forget the password.**  On a funded station, the station's owner or
+site contact asks Rob or Michael.  They run `station-pw reset` from the HamSCI
+side.  The station makes a new password and shows it on its own console screen
+only: it never travels by email, chat or phone, so a caller who only claims to
+own the station learns nothing.  Someone at the station reads it there and
+types it back with `sigmond-password-recorded`.  A community station with no
+HamSCI tunnel recovers at the machine itself; the steps sit in
 [INSTALL.md §10](https://github.com/HamSCI/sigmond-proxmox/blob/main/INSTALL.md#10-logins--and-change-the-password).
 
 If you typed a wrong answer to the setup wizard — reporter ID, grid square,
