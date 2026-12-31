@@ -402,7 +402,7 @@ and no stage counter above moved.  Two sister guests of the same size read zero.
 **What reads these today.**  `sigmond-integrity` samples every machine once a minute, client-only ones included,
 and keeps 30 days in `/var/lib/sigmond/integrity/`.  From v3.100 it counts loss stage by stage: USB, FFT and sending
 on a receiver; the wire (reassembly failures, UDP errors, network-card drops) and each client's receive queue, by the
-socket's owner, on a client machine.  It reads the compaction counters and CPU pressure as cause evidence.  Any
+socket's owner, on a client machine.  From v3.105 it also counts the samples hf-timestd had to fill in.  It reads the compaction counters and CPU pressure as cause evidence.  Any
 counter that moves makes an event with its likely causes.  Each hour it also records what the machine gets asked to
 carry and what it has.  The heartbeat turns the hour's events into the `integrity` verdict, now part of the station's
 headline, and `smd doctor loss` reports them by stage.  `docs/PACKET-LOSS-DIAGNOSTICS.md` says how to read them.
