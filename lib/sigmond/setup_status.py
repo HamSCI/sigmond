@@ -115,7 +115,8 @@ def tail_rows(db_path: Optional[str], target_db: str, table: str,
               limit: int = TAIL_ROWS, oldest: bool = False) -> Optional[List[tuple]]:
     """The newest rows of one sink table, newest first, as (epoch, payload);
     or with `oldest` the oldest, oldest first.
-    None when there is no store to read; [] when the table holds nothing."""
+    None when there is no store to read; [] when the table holds nothing.
+    The install makes an empty file, and the first row stored makes the table."""
     if not db_path or not os.path.exists(db_path):
         return None
     conn = sqlite3.connect(f'file:{db_path}?mode=ro', uri=True, timeout=5)
@@ -123,6 +124,10 @@ def tail_rows(db_path: Optional[str], target_db: str, table: str,
         got = conn.execute(
             'SELECT queued_at, payload_json FROM pending_uploads WHERE target_db = ? '
             f'AND target_table = ? ORDER BY id {"ASC" if oldest else "DESC"} LIMIT ?', (target_db, table, limit)).fetchall()
+    except sqlite3.OperationalError as exc:
+        if 'no such table' not in str(exc):
+            raise
+        got = []
     finally:
         conn.close()
     out = []
@@ -310,8 +315,10 @@ def configure(env: SetupEnv) -> dict:
     else:
         psws_text, psws_cmd = f'{sid}; no key yet', 'smd psws enroll'
     # The wizard on the Proxmox host is the one documented way to correct these
-    # (docs/operator/day-2.md).  Bare metal has none yet, so none is offered.
+    # (docs/operator/day-2.md).  Bare metal has none for the names yet; a grid
+    # square has its own command there.
     redo = 'sigmond-setup --reconfigure' if env.appliance() else None
+    regrid = redo or 'smd config identity --grid GRID'
     facts = [
         {'name': 'Callsign', 'value': st.call or None, 'from': FROM[''],
          'command': redo},
@@ -319,7 +326,7 @@ def configure(env: SetupEnv) -> dict:
          'command': redo},
         {'name': 'Grid square', 'value': st.grid[:6] or None,
          'from': FROM.get(st.location_source, st.location_source or FROM['']),
-         'command': None if st.location_source == 'gpsdo' else redo},
+         'command': None if st.location_source == 'gpsdo' else regrid},
         {'name': 'Antenna', 'value': getattr(prof, 'description', '') or None, 'from': FROM[''],
          'command': redo},
         {'name': 'PSWS station', 'value': psws_text, 'from': 'the PSWS web site',

@@ -342,6 +342,17 @@ def grid6(lat: float, lon: float) -> str:
             + chr(97 + int((lon % 2) * 12)) + chr(97 + int((lat % 1) * 24)))
 
 
+def is_grid_centre(lat, lon) -> bool:
+    """True when a position is the centre of a 4- or 6-character grid square,
+    to the six decimals we write: a grid put it there, no GPS or survey did."""
+    try:
+        g = grid6(lat, lon)
+        centres = [grid_centre(g), grid_centre(g[:4])]
+    except (TypeError, ValueError):
+        return False
+    return any(abs(lat - la) <= 1.1e-6 and abs(lon - lo) <= 1.1e-6 for la, lo in centres)
+
+
 def normalize_grid(grid: str) -> str:
     """``em47JW`` -> ``EM47jw``; at most six characters, the map's grid."""
     g = (grid or '').strip()[:6]
@@ -958,7 +969,8 @@ def _num(v):
 
 def _decide_position(fp: FilePlan, found: list, st: StationIdentity) -> None:
     """lat and lon as ONE position: both move or neither.  A grid centre
-    only fills a placeholder; it never replaces a numeric position."""
+    fills a placeholder or replaces another grid's centre, which an earlier
+    grid put there; it never replaces a measured position."""
     if not found:
         return
     cur = {spec.role: (concrete, v) for spec, concrete, v in found}
@@ -980,8 +992,8 @@ def _decide_position(fp: FilePlan, found: list, st: StationIdentity) -> None:
             la0, la1, lo0, lo1 = grid_bounds(st.grid)
             inside = all((la0 <= n < la1) if r == 'lat' else (lo0 <= n < lo1)
                          for r, n in nums.items())
-            if not inside:
-                kept = (nums.get('lat'), nums.get('lon'))
+            kept = (nums.get('lat'), nums.get('lon'))
+            if not inside and not is_grid_centre(*kept):
                 if None not in kept:
                     # The file's own grid, where it agrees with the position
                     # it keeps, stays too: no grid/position hybrid.
@@ -996,7 +1008,9 @@ def _decide_position(fp: FilePlan, found: list, st: StationIdentity) -> None:
                     f'as it is, since the station knows only its grid.  Give '
                     f'it a position: smd config location --from-gps, or smd '
                     f'config identity --lat --lon')
-            return
+                return
+            if inside:
+                return
     for r, (concrete, v) in cur.items():
         fp.changes.append(Change(concrete, v, want[r], r))
 

@@ -75,6 +75,17 @@ def test_a_confirmed_station_that_stores_may_send():
     assert doc['uploads']['blocked'] == [] and doc['uploads']['command'] == 'smd sink upload'
 
 
+def test_bare_metal_offers_the_command_that_corrects_a_typed_grid():
+    def grid_cmd(source, appliance):
+        ident = NS(call='N0CALL', reporter_id='N0CALL/B', grid='EM38ww', location_source=source,
+                   reporters={'N0CALL/B'})
+        doc = ss.build(env(identity=lambda: ident, appliance=lambda: appliance))
+        return next(f['command'] for f in doc['configure']['facts'] if f['name'] == 'Grid square')
+    assert grid_cmd('grid', False) == 'smd config identity --grid GRID'
+    assert grid_cmd('grid', True) == 'sigmond-setup --reconfigure'
+    assert grid_cmd('gpsdo', False) is None
+
+
 def test_a_confirmation_lapses_when_the_name_changes():
     doc = ss.build(env('hold', ss.CONFIRMED_REASON, confirmed={**YES, 'reports_as': 'W1AW'}))
     assert doc['configure']['confirmed'] is None and doc['uploads']['blocked']
@@ -220,6 +231,14 @@ def test_tail_rows_reads_only_the_newest(tmp_path):
     c.commit()
     assert [p['n'] for _t, p in ss.tail_rows(str(db), 'psk', 'spots', 3)] == [8, 7, 6]
     assert ss.tail_rows(str(tmp_path / 'none'), 'psk', 'spots') is None
+
+
+def test_tail_rows_on_the_empty_file_an_install_makes(tmp_path):
+    (tmp_path / 'sink.db').touch()
+    assert ss.tail_rows(str(tmp_path / 'sink.db'), 'psk', 'spots') == []
+    (tmp_path / 'bad.db').write_text('not a database at all' * 100)
+    with pytest.raises(sqlite3.DatabaseError):
+        ss.tail_rows(str(tmp_path / 'bad.db'), 'psk', 'spots')
 
 
 def test_a_check_that_crashes_fails_and_keeps_the_rest():
