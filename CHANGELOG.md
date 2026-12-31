@@ -10,6 +10,45 @@ what has run on real hardware.  A release that no station has yet installed says
 
 ---
 
+## sigmond v4.0 (draft)
+
+### What moves, and why
+
+- **A key login to the station, granted at its console: `sigmond-add-key`.**  Operators added
+  their ssh keys with `ssh-copy-id`, which logs in by password, so password ssh could not go
+  off.  The console menu now offers *Let someone log in with a key*: keys from a GitHub user
+  name, or from `.pub` files on a USB stick, reach the decoder VM's `sigmond` and `hamsci`
+  accounts, never the host's root.  The same command runs on the host over ssh
+  (`sigmond-add-key github <name>`, `usb`, `file <path>`, `paste`, `--list`, `--remove <n>`).
+  - The host checks each key before it writes: no options such as `command=`, a known type,
+    and RSA of at least 3072 bits.  It shows each key's fingerprint and asks first.
+  - Keys land in root-owned files, `/etc/ssh/operator_keys.d/<user>` in the VM, written through
+    the guest agent; nobody logged in to the VM can add one.  Each line records where the key
+    came from and when, and `/var/log/sigmond/add-key.log` on the host records each add and
+    removal.
+  - The wizard's `10-sigmond-operator.conf` lists the new path; on an older VM the command adds
+    it, checks with `sshd -t`, and puts the file back if sshd refuses.
+  - pm-align carries the command to stations set up before this release.
+- **The wizard's summary and the operator docs name the station's own password.**  The
+  appliance image no longer ships a shared root password (sigmond-proxmox, same release).
+- **Recording the station password takes typing it back, and HamSCI can reset a forgotten one.**
+  `sigmond-password-recorded` asks for the password up to three times before the console panel
+  stops showing it, so a mistyped note shows up at install.  `--vaulted` skips the check where no
+  keyboard reaches the station.  `sigmond-password-reset` sets a new password on the host and
+  copies it to the VM's `root`, `hamsci` and `sigmond`; the panel shows it until someone types it
+  back.  `station-pw reset` in hamsci-ops drives it over ssh and vaults the result, so the new
+  password appears only on the station's screen and in the vault.  Exit 6 means the host took it
+  and the VM did not; `sigmond-password-reset --sync-vm` finishes the job.  pm-align carries both
+  commands to older stations.
+
+- **The image no longer carries the login that built it.**  Each image left a `build` account in
+  the decoder VM, with one ssh key that every image shared and `sudo` without a password.  The
+  build now removes the account as its last step (sigmond-proxmox `close-build-account.sh`), and
+  the nested install test checks that it is gone.  A station installed earlier keeps the account
+  until someone removes it.
+
+---
+
 ## sigmond v3.103.1 — blessed 2026-12-30
 
 ### What moves, and why

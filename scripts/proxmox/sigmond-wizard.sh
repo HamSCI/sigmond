@@ -4970,7 +4970,7 @@ gexec 30 "H=\$(getent passwd sigmond | cut -d: -f6); case \"\$H\" in ''|/|/nonex
 # StrictModes silently ignored those keys (observed: ssr/ssh-copy-id
 # looped forever re-adding a key sshd refused to trust). The 'offending'
 # group is sigmond's own private group, so this is safe here.
-gexec 30 "install -d -m 755 /etc/ssh/authorized_keys.d && printf '%s\n' '$PUB' > /etc/ssh/authorized_keys.d/sigmond && chmod 644 /etc/ssh/authorized_keys.d/sigmond && install -d /etc/ssh/sshd_config.d && printf 'PasswordAuthentication yes\nPermitRootLogin no\nStrictModes no\nAuthorizedKeysFile .ssh/authorized_keys /etc/ssh/authorized_keys.d/%%u\n' > /etc/ssh/sshd_config.d/10-sigmond-operator.conf && rm -f /etc/ssh/sshd_config.d/50-sigmond-no-root.conf && { systemctl reload ssh 2>/dev/null || systemctl reload sshd 2>/dev/null || systemctl restart ssh 2>/dev/null || systemctl restart sshd; }" \
+gexec 30 "install -d -m 755 /etc/ssh/authorized_keys.d && printf '%s\n' '$PUB' > /etc/ssh/authorized_keys.d/sigmond && chmod 644 /etc/ssh/authorized_keys.d/sigmond && install -d /etc/ssh/sshd_config.d && printf 'PasswordAuthentication yes\nPermitRootLogin no\nStrictModes no\nAuthorizedKeysFile .ssh/authorized_keys /etc/ssh/authorized_keys.d/%%u /etc/ssh/operator_keys.d/%%u\n' > /etc/ssh/sshd_config.d/10-sigmond-operator.conf && rm -f /etc/ssh/sshd_config.d/50-sigmond-no-root.conf && { systemctl reload ssh 2>/dev/null || systemctl reload sshd 2>/dev/null || systemctl restart ssh 2>/dev/null || systemctl restart sshd; }" \
     || say "WARN: could not set VM ssh policy (password on / remote root off)"
 gexec 30 "systemctl enable --now serial-getty@ttyS0.service" || true
 # operator comfort (rob 2026-07-30): tmux mouse mode for every login user
@@ -5328,12 +5328,46 @@ run_item() {
     echo
     "$@"; rc=$?
     [ "$rc" -eq 0 ] || echo "($* ended with exit status $rc)"
+    return "$rc"
 }
 
 pause() {
     echo
     printf 'Press Enter to return to the menu'
     read -r _ || echo
+}
+
+# Let someone log in to the decoder VM with a key (sigmond-add-key).  Keys
+# open the station, never this host.  Returns 1 when the operator backs out,
+# so the menu skips its pause.  The number to remove is asked below the list,
+# on a plain prompt, so the list stays on the screen.
+keys_menu() {
+    local choice name n
+    choice=$(whiptail --title "Let someone log in with a key" --notags --cancel-button Back \
+                 --menu "A key opens the station (the decoder VM), never this host.  Esc goes back." \
+                 16 72 4 \
+                 github "Keys from a GitHub user name" \
+                 usb "Keys from a USB stick (.pub files)" \
+                 list "List the keys that can log in" \
+                 remove "Remove a key" 3>&1 1>&2 2>&3) || return 1
+    case "$choice" in
+        github)
+            name=$(whiptail --title "Keys from GitHub" --inputbox \
+                       "GitHub user name of the person who will log in:" 10 72 3>&1 1>&2 2>&3) || return 1
+            [ -n "$name" ] || return 1
+            run_item sigmond-add-key github "$name" ;;
+        usb) run_item sigmond-add-key usb ;;
+        list) run_item sigmond-add-key --list ;;
+        remove)
+            run_item sigmond-add-key --list || return 0
+            echo
+            printf 'Number of the key to remove (Enter keeps them all): '
+            read -r n || n=""
+            case "$n" in ''|*[!0-9]*) return 0 ;; esac
+            run_item sigmond-add-key --remove "$n" ;;
+        *) return 1 ;;
+    esac
+    return 0
 }
 
 # Until Shell or Esc.  Always returns 0, so the login carries on.
@@ -5349,7 +5383,8 @@ menu_loop() {
             *) items+=(remote-on "Remote access on (state unknown)"
                        remote-off "Remote access off (state unknown)") ;;
         esac
-        items+=(net "Test gateway and DNS (IPv4 and IPv6)" shell "Shell")
+        items+=(keys "Let someone log in with a key"
+                net "Test gateway and DNS (IPv4 and IPv6)" shell "Shell")
         choice=$(whiptail --title "$title" --notags --cancel-button Shell \
                      --menu "Choose with the arrow keys and Enter.  Esc leaves for a shell." \
                      20 72 8 "${items[@]}" 3>&1 1>&2 2>&3)
@@ -5361,6 +5396,7 @@ menu_loop() {
             remote) run_item sigmond-setup "--rac-$acts" ;;
             remote-on) run_item sigmond-setup --rac-on ;;
             remote-off) run_item sigmond-setup --rac-off ;;
+            keys) keys_menu || continue ;;
             net) echo; net_test ;;
             *) return 0 ;;
         esac
@@ -5400,6 +5436,822 @@ if [ -n "${BASH_VERSION:-}" ] && [ -z "${SIGMOND_MENU_SHOWN:-}" ] && shopt -q lo
 fi
 CHOOKEOF
 chmod 644 /etc/profile.d/sigmond-console-menu.sh
+# -- sigmond-add-key: a key login to the decoder VM, granted from this host --
+# Replaces ssh-copy-id, which needs password login, so that password ssh can
+# go off (hamsci-ops docs/security/2026-12-23-hardening-stage1-plan.md).  Keys
+# reach the VM's sigmond and hamsci accounts only, never this host's root.
+# Design: docs/superpowers/specs/2026-12-23-console-add-key-design.md.
+# pm-align carries it (WIZARD_HEREDOCS_SIGN_IN).
+cat > /usr/local/sbin/sigmond-add-key <<'ADDKEYEOF'
+#!/usr/bin/python3
+"""sigmond-add-key - let someone log in to the decoder VM with an ssh key.
+
+  sigmond-add-key github <user>    keys from https://github.com/<user>.keys
+  sigmond-add-key usb              *.pub files on a USB stick (read-only)
+  sigmond-add-key file <path>      one .pub file
+  sigmond-add-key paste            key lines on standard input
+  sigmond-add-key --list           the keys that can log in, numbered
+  sigmond-add-key --remove <n>     remove key n (as --list numbers it)
+    --yes                          do not ask before changing anything
+
+Keys go to the VM's sigmond and hamsci accounts, in root-owned files under
+/etc/ssh/operator_keys.d, never to this host's root.  Each stored line says
+where the key came from and when.  Keep this file ASCII."""
+import os
+import re
+import stat
+import subprocess
+import sys
+from dataclasses import dataclass
+from datetime import datetime, timezone
+
+KEY_TYPES = frozenset({
+    "ssh-ed25519",
+    "ecdsa-sha2-nistp256", "ecdsa-sha2-nistp384", "ecdsa-sha2-nistp521",
+    "sk-ssh-ed25519@openssh.com", "sk-ecdsa-sha2-nistp256@openssh.com",
+    "ssh-rsa",
+})
+MIN_RSA_BITS = 3072
+ACCOUNTS = ("sigmond", "hamsci")
+_B64 = re.compile(r"^[A-Za-z0-9+/]+={0,3}$")
+
+
+@dataclass
+class Key:
+    type: str
+    blob: str
+    comment: str
+    added: str
+
+    def line(self) -> str:
+        parts = [self.type, self.blob]
+        if self.comment:
+            parts.append(self.comment)
+        if self.added:
+            parts.append("added=" + self.added)
+        return " ".join(parts)
+
+
+def stamp(source: str, now: datetime) -> str:
+    return f"{source},{now.astimezone(timezone.utc):%Y-%m-%dT%H:%MZ}"
+
+
+def _ascii(text: str) -> str:
+    return text.encode("ascii", "ignore").decode("ascii")
+
+
+def _comment(tokens) -> str:
+    # an "added=" token belongs to our record, never to an offered comment
+    return _ascii(" ".join(t for t in tokens if not t.startswith("added="))).strip()
+
+
+def ssh_keygen(key: Key, run=subprocess.run):
+    """(bits, 'SHA256:...') as ssh-keygen reads the key, or None."""
+    try:
+        r = run(["ssh-keygen", "-l", "-f", "-"], input=f"{key.type} {key.blob}\n",
+                capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    f = r.stdout.split()
+    if r.returncode != 0 or len(f) < 2 or not f[0].isdigit():
+        return None
+    return int(f[0]), f[1]
+
+
+def parse_offered(text: str, source: str, now: datetime, keygen):
+    """(keys, messages): the acceptable keys in `text`, and one message for
+    each line refused."""
+    keys, msgs = [], []
+    added = stamp(source, now)
+    in_ssh2 = False
+    for n, raw in enumerate(text.splitlines(), 1):
+        line = raw.replace("\ufeff", "").strip()
+        if line.startswith("---- BEGIN SSH2 PUBLIC KEY"):
+            in_ssh2 = True
+            msgs.append(f"line {n}: refused, this is PuTTY's SSH2 format; export the OpenSSH one-line key "
+                        "(PuTTYgen: 'Public key for pasting into OpenSSH authorized_keys file')")
+            continue
+        if in_ssh2:
+            in_ssh2 = not line.startswith("---- END SSH2 PUBLIC KEY")
+            continue
+        if not line or line.startswith("#"):
+            continue
+        tokens = line.split()
+        if tokens[0] not in KEY_TYPES:
+            if any(t in KEY_TYPES for t in tokens[1:]):
+                msgs.append(f"line {n}: refused, it carries options before the key")
+            else:
+                msgs.append(f"line {n}: refused, not a key type this station accepts")
+            continue
+        if len(tokens) < 2 or not _B64.match(tokens[1]):
+            msgs.append(f"line {n}: refused, the key data is malformed")
+            continue
+        key = Key(tokens[0], tokens[1], _comment(tokens[2:]), added)
+        read = keygen(key)
+        if read is None:
+            msgs.append(f"line {n}: refused, ssh-keygen cannot read the key")
+            continue
+        bits, _fp = read
+        if key.type == "ssh-rsa" and bits < MIN_RSA_BITS:
+            msgs.append(f"line {n}: refused, an RSA key needs at least {MIN_RSA_BITS} bits (this one has {bits})")
+            continue
+        keys.append(key)
+    return keys, msgs
+
+
+def parse_stored(text: str):
+    keys = []
+    for raw in text.splitlines():
+        tokens = raw.split()
+        if len(tokens) < 2:
+            continue
+        added = ""
+        if len(tokens) > 2 and tokens[-1].startswith("added="):
+            added = tokens[-1][len("added="):]
+            tokens = tokens[:-1]
+        keys.append(Key(tokens[0], tokens[1], " ".join(tokens[2:]), added))
+    return keys
+
+
+def render(keys) -> str:
+    return "".join(k.line() + "\n" for k in keys)
+
+
+def merge(stored, offered):
+    """(new stored list, the keys actually added); a stored blob is kept."""
+    have = {k.blob for k in stored}
+    out, added = list(stored), []
+    for k in offered:
+        if k.blob not in have:
+            have.add(k.blob)
+            out.append(k)
+            added.append(k)
+    return out, added
+
+
+def remove(stored, n: int):
+    """(the rest, the key removed); n counts from 1."""
+    if not 1 <= n <= len(stored):
+        raise ValueError(f"no key {n}: the list holds {len(stored)}")
+    return stored[:n - 1] + stored[n:], stored[n - 1]
+
+
+# -- where keys come from ------------------------------------------------------
+
+GITHUB_USER_RE = re.compile(r"^[A-Za-z0-9-]{1,39}$")
+FETCH_TIMEOUT = 15
+MAX_KEYS_BYTES = 65536
+MAX_STORED_BYTES = 32768    # one account's file; base64 twice stays well under MAX_ARG_STRLEN
+
+
+class SourceError(Exception):
+    """What the operator reads when keys cannot be had."""
+
+
+def from_github(user: str, urlopen=None) -> str:
+    import urllib.error
+    import urllib.request
+    urlopen = urlopen or urllib.request.urlopen
+    if not GITHUB_USER_RE.match(user or ""):
+        raise SourceError(f"not a GitHub user name: {_ascii(user or '')!r}")
+    url = f"https://github.com/{user}.keys"
+    try:
+        body = urlopen(url, timeout=FETCH_TIMEOUT).read(MAX_KEYS_BYTES + 1)
+    except urllib.error.HTTPError as e:
+        if e.code == 404:
+            raise SourceError(f"no GitHub user named {user}") from None
+        raise SourceError(f"GitHub answered {e.code} for {url}") from None
+    except (urllib.error.URLError, OSError) as e:
+        raise SourceError(f"could not reach GitHub ({e}); check the network test in the menu") from None
+    if len(body) > MAX_KEYS_BYTES:
+        raise SourceError(f"GitHub's answer for {user} is too large to be a key list")
+    text = body.decode("utf-8", "replace")
+    if not text.strip():
+        raise SourceError(f"GitHub user {user} has no public keys; add one at github.com/settings/keys")
+    return text
+
+
+def from_file(path: str) -> str:
+    try:
+        with open(path, "rb") as f:
+            body = f.read(MAX_KEYS_BYTES + 1)
+    except OSError as e:
+        raise SourceError(f"cannot read {path}: {e.strerror}") from None
+    if len(body) > MAX_KEYS_BYTES:
+        raise SourceError(f"{path} is too large to be a key file")
+    if body[:2] in (b"\xff\xfe", b"\xfe\xff") or b"\x00" in body:
+        raise SourceError(f"{path} was saved as UTF-16 (Notepad's 'Unicode'); save it as UTF-8 or ANSI")
+    try:
+        return body.decode("utf-8")
+    except UnicodeDecodeError:
+        raise SourceError(f"{path} is not a text key file") from None
+
+
+def _removable_partitions(run):
+    """Unmounted partitions on removable or USB disks.  Many USB SSDs report
+    RM=0, so HOTPLUG and TRAN=usb count too, inherited from the disk.  A
+    partition already mounted is never touched: a host that boots from a USB
+    disk must not have its own system mounted again."""
+    import json
+    r = run(["lsblk", "-J", "-o", "NAME,PATH,RM,HOTPLUG,TRAN,TYPE,FSTYPE,MOUNTPOINT"],
+            capture_output=True, text=True, timeout=10)
+    if r.returncode != 0:
+        raise SourceError("lsblk could not list the disks")
+    yes = (True, "1", 1)
+    found = []
+
+    def walk(devs, outer):
+        for d in devs or ():
+            mine = outer or d.get("rm") in yes or d.get("hotplug") in yes or d.get("tran") == "usb"
+            if (mine and d.get("fstype") and d.get("type") in ("part", "disk")
+                    and not d.get("mountpoint") and not d.get("children")):
+                found.append(d["path"])
+            walk(d.get("children"), mine)
+    walk(json.loads(r.stdout).get("blockdevices"), False)
+    return found
+
+
+def from_usb(run=subprocess.run, mkdtemp=None, notes=None):
+    """(file name, text) for each *.pub at the top of each removable
+    partition, mounted read-only and always unmounted again.  A file that
+    cannot be used, or a stick that will not unmount, adds a line to `notes`."""
+    import tempfile
+    mkdtemp = mkdtemp or tempfile.mkdtemp
+    notes = notes if notes is not None else []
+    parts = _removable_partitions(run)
+    if not parts:
+        raise SourceError("no USB stick found; plug it in, wait a few seconds, and try again")
+    got = []
+    for dev in parts:
+        mp = mkdtemp(prefix="sigmond-add-key.")
+        r = run(["mount", "-o", "ro,nosuid,nodev,noexec", dev, mp], capture_output=True, text=True, timeout=30)
+        if r.returncode != 0:
+            os.rmdir(mp)
+            continue
+        try:
+            for name in sorted(os.listdir(mp)):
+                path = os.path.join(mp, name)
+                # lstat: a link on the stick must not read a file of this host
+                if not (name.endswith(".pub") and stat.S_ISREG(os.lstat(path).st_mode)):
+                    continue
+                try:
+                    got.append((name, from_file(path)))
+                except SourceError as e:
+                    notes.append(f"usb:{name}: skipped, {str(e).replace(path, 'this file')}")
+        except OSError as e:
+            raise SourceError(f"could not read the USB stick ({e.strerror})") from None
+        finally:
+            u = run(["umount", mp], capture_output=True, text=True, timeout=30)
+            if u.returncode != 0:
+                notes.append(f"could not unmount {dev}; it is still mounted at {mp}.  "
+                             f"Run 'umount {mp}' before you pull the stick.")
+            else:
+                try:
+                    os.rmdir(mp)
+                except OSError:
+                    pass
+    if not got:
+        raise SourceError("no usable .pub file on the USB stick; put the key file at its top level")
+    return got
+
+
+# -- the VM side ------------------------------------------------------------------
+# One fixed ASCII bash script, run in the VM as root by the guest agent.  It
+# arrives base64-encoded, as an argument (the wizard's gexec form), so the
+# request holds ASCII whatever it carries.  SIGMOND_KEYS_ROOT is for tests.
+VM_SCRIPT = r'''PATH="$PATH:/usr/sbin:/sbin"
+R="${SIGMOND_KEYS_ROOT:-}"
+D="$R/etc/ssh/operator_keys.d"
+C="$R/etc/ssh/sshd_config.d/10-sigmond-operator.conf"
+account() { case "$1" in sigmond|hamsci) return 0 ;; esac
+            echo "not an account this tool serves: $1"; exit 3; }
+case "$1" in
+get)
+    account "$2"; cat "$D/$2" 2>/dev/null; exit 0 ;;
+put)
+    account "$2"
+    install -d -m 755 "$D" 2>/dev/null || { echo "cannot make $D"; exit 1; }
+    f="$D/$2"
+    { printf %s "$3" | base64 -d > "$f.tmp"; } 2>/dev/null \
+        || { rm -f "$f.tmp" 2>/dev/null; echo "cannot write $f.tmp"; exit 1; }
+    chmod 644 "$f.tmp" || { echo "cannot set the mode of $f.tmp"; exit 1; }
+    if [ "$(id -u)" = 0 ]; then chown 0:0 "$f.tmp" || { echo "cannot give $f.tmp to root"; exit 1; }; fi
+    mv -f "$f.tmp" "$f" || { echo "cannot put $f in place"; exit 1; } ;;
+ensure-sshd)
+    [ -f "$C" ] || { echo "no sigmond ssh settings in the VM: run sigmond-setup --reconfigure"; exit 2; }
+    # sshd -t and -T need this directory, which a socket-activated sshd may not have made
+    [ -n "$R" ] || install -d -m 755 /run/sshd 2>/dev/null
+    # what sshd will use, not what one file says: an earlier drop-in can override ours
+    effective() { sshd -T -C user=sigmond,host=localhost,addr=127.0.0.1 2>/dev/null \
+                  | grep -Eqi '^authorizedkeysfile.*[[:space:]]/etc/ssh/operator_keys\.d/%u([[:space:]]|$)'; }
+    OVERRIDE="another ssh setting in the VM overrides AuthorizedKeysFile, so these keys would not log in"
+    if grep -Eq '^AuthorizedKeysFile.*[[:space:]]/etc/ssh/operator_keys\.d/%u([[:space:]]|$)' "$C"; then
+        effective && exit 0
+        echo "$OVERRIDE"; exit 1
+    fi
+    cp -p "$C" "$C.bak" || { echo "cannot back up $C"; exit 1; }
+    undo() { mv -f "$C.bak" "$C"; echo "$1; the VM's ssh settings are as they were"; exit 1; }
+    if grep -q '^AuthorizedKeysFile' "$C"; then
+        sed -i '/^AuthorizedKeysFile/ s|$| /etc/ssh/operator_keys.d/%u|' "$C" || undo "could not edit $C"
+    else
+        printf '%s\n' 'AuthorizedKeysFile .ssh/authorized_keys /etc/ssh/authorized_keys.d/%u /etc/ssh/operator_keys.d/%u' >> "$C" \
+            || undo "could not edit $C"
+    fi
+    err=$(sshd -t 2>&1) || undo "sshd -t refused the change: $err"
+    effective || undo "$OVERRIDE"
+    rm -f "$C.bak"
+    systemctl reload ssh 2>/dev/null || systemctl reload sshd 2>/dev/null \
+        || { echo "the VM's ssh settings changed, but ssh did not reload; restart the VM before these keys work"; exit 5; } ;;
+*)
+    echo "unknown operation: $1"; exit 3 ;;
+esac
+'''
+VM_RUN = 'eval "$(printf %s "$1" | base64 -d)"'
+
+
+class VMError(Exception):
+    """The VM did not answer, so nothing there is known to have changed."""
+
+
+def resolve_vmid(env=os.environ, unit="/etc/systemd/system/sigmond-import.service", run=subprocess.run) -> str:
+    """The wizard's order: SIGMOND_VMID, the import unit, the only VM, 100."""
+    v = (env.get("SIGMOND_VMID") or "").strip()
+    if v.isdigit():
+        return v
+    try:
+        with open(unit) as f:
+            m = re.search(r"^Environment=SIGMOND_VMID=(\d+)", f.read(), re.M)
+        if m:
+            return m.group(1)
+    except OSError:
+        pass
+    try:
+        r = run(["qm", "list"], capture_output=True, text=True, timeout=30)
+        ids = [ln.split()[0] for ln in r.stdout.splitlines()[1:] if ln.split() and ln.split()[0].isdigit()]
+    except (OSError, subprocess.SubprocessError):
+        ids = []
+    return ids[0] if len(ids) == 1 else "100"
+
+
+def vm_call(vmid: str, op: str, *args: str, run=subprocess.run):
+    """(exit code, standard output) of one VM_SCRIPT operation, run through
+    the guest agent (qm guest exec).  VMError when the agent gives no answer."""
+    import base64
+    import json
+    import shlex
+    cmd = "set -- " + shlex.join([op, *args]) + "\n" + VM_SCRIPT
+    b64 = base64.b64encode(cmd.encode("ascii")).decode("ascii")
+    argv = ["qm", "guest", "exec", str(vmid), "--timeout", "30", "--", "bash", "-c", VM_RUN, "bash", b64]
+    try:
+        r = run(argv, capture_output=True, text=True, timeout=60)
+    except (OSError, subprocess.SubprocessError) as e:
+        raise VMError(f"could not ask the VM's guest agent ({e})") from None
+    try:
+        ans = json.loads(r.stdout)
+    except ValueError:
+        ans = None
+    if not isinstance(ans, dict) or "exitcode" not in ans:
+        why = (r.stderr or r.stdout or "").strip().splitlines()
+        raise VMError("the VM's guest agent did not answer" + (f": {why[-1]}" if why else ""))
+    return int(ans["exitcode"]), ans.get("out-data", "")
+
+
+# -- the command --------------------------------------------------------------------
+
+USAGE = __doc__.split("\n\n")[1]
+LOG_PATH = "/var/log/sigmond/add-key.log"
+
+
+def _tty_ask(prompt: str) -> str:
+    """The answer from the terminal; paste has used standard input up."""
+    try:
+        with open("/dev/tty", "r+") as tty:
+            tty.write(prompt)
+            tty.flush()
+            return tty.readline()
+    except OSError:
+        return None
+
+
+def _who(env) -> str:
+    if env.get("SUDO_USER"):
+        return env["SUDO_USER"]
+    conn = (env.get("SSH_CONNECTION") or "").split()
+    return conn[0] if conn else "console"
+
+
+def main(argv, *, stdin=sys.stdin, out=sys.stdout, run=subprocess.run, urlopen=None, now=None,
+         euid=os.geteuid, log_path=LOG_PATH, env=os.environ, ask=None) -> int:
+    """Every account must end up holding the same keys.  So list and remove
+    work on the union of the accounts, an add fills each account with what it
+    lacks, and any failure names the accounts already changed: a second run
+    then finishes the job."""
+    def say(text=""):
+        print(text, file=out)
+
+    args = [a for a in argv if a != "--yes"]
+    yes = len(args) != len(argv)
+    mode = args[0] if args else ""
+    want = {"github": 2, "file": 2, "usb": 1, "paste": 1, "--list": 1, "--remove": 2}
+    if mode not in want or len(args) != want[mode] or (mode == "--remove" and not args[1].isdigit()):
+        say(USAGE)
+        return 2
+    if euid() != 0:
+        say("sigmond-add-key: run as root (at the console, or with sudo)")
+        return 1
+    now = now or datetime.now(timezone.utc)
+    keygen = lambda k: ssh_keygen(k, run=run)
+    if ask is None:
+        ask = _tty_ask if mode == "paste" else (lambda p: (out.write(p), out.flush(), stdin.readline())[2])
+
+    def confirm(question):
+        if yes:
+            return True
+        answer = ask(question + " [y/N] ")
+        if answer is None:
+            say("No terminal to ask on; nothing changed.  Add --yes to run without asking.")
+            return False
+        return answer.strip().lower() in ("y", "yes")
+
+    def log(action, key, account):
+        bits_fp = keygen(key) or (0, "SHA256:?")
+        source = key.added.split(",")[0] if key.added else "unrecorded"
+        try:
+            os.makedirs(os.path.dirname(log_path), exist_ok=True)
+            with open(log_path, "a") as f:
+                f.write(f"{now:%Y-%m-%dT%H:%MZ} {action} {source} {bits_fp[1]} {key.type} "
+                        f"account={account} by={_who(env)}\n")
+        except OSError as e:
+            say(f"(could not write {log_path}: {e.strerror})")
+
+    def show(n, key, holders=ACCOUNTS):
+        bits, fp = keygen(key) or (0, "SHA256:?")
+        src = key.added.split(",")[0] if key.added else "unrecorded"
+        when = key.added.split(",")[1] if "," in key.added else ""
+        only = "" if len(holders) == len(ACCOUNTS) else f"  [{' and '.join(holders)} only]"
+        prefix = f"{n:3}  " if n else "     "
+        say(f"{prefix}{key.type} {bits} {fp}  {key.comment or '(no comment)'}  from {src} {when}".rstrip() + only)
+
+    done = []           # accounts already changed by this run
+    verb = "changed"
+    try:
+        vmid = resolve_vmid(env=env, run=run)
+        say(f"Station: decoder VM {vmid}")
+
+        def stored(account):
+            rc, text = vm_call(vmid, "get", account, run=run)
+            if rc != 0:
+                raise VMError(f"could not read {account}'s keys in the VM ({text.strip()})")
+            return parse_stored(text)
+
+        def put(account, keys):
+            import base64
+            if len(render(keys)) > MAX_STORED_BYTES:
+                return False, (f"the key list would pass {MAX_STORED_BYTES // 1024} KiB, more than one "
+                               "request carries; remove some keys first")
+            rc, text = vm_call(vmid, "put", account, base64.b64encode(render(keys).encode()).decode(), run=run)
+            return rc == 0, text.strip()
+
+        def union(have):
+            """[(key, [accounts holding it])], in the first account's order."""
+            seen, rows = {}, []
+            for account in ACCOUNTS:
+                for k in have[account]:
+                    if k.blob not in seen:
+                        seen[k.blob] = []
+                        rows.append((k, seen[k.blob]))
+                    seen[k.blob].append(account)
+            return rows
+
+        def stopped(account, why):
+            say(f"The change reached {', '.join(done) or 'no account'} but NOT {account}"
+                f"{': ' + why if why else ''}.  Run it again to finish.")
+            return 1
+
+        if mode == "--list":
+            have = {a: stored(a) for a in ACCOUNTS}
+            rows = union(have)
+            if not rows:
+                say("No keys added with sigmond-add-key; only the station's built-in keys can log in.")
+            for n, (k, holders) in enumerate(rows, 1):
+                show(n, k, holders)
+            return 0
+
+        if mode == "--remove":
+            have = {a: stored(a) for a in ACCOUNTS}
+            rows = union(have)
+            n = int(args[1])
+            if not 1 <= n <= len(rows):
+                say(f"no key {n}: the list holds {len(rows)}")
+                return 1
+            gone, holders = rows[n - 1]
+            show(0, gone, holders)
+            if not confirm(f"Remove this key from {' and '.join(ACCOUNTS)} on the station?"):
+                say("Nothing changed.")
+                return 3
+            verb = "removal"
+            for account in ACCOUNTS:
+                rest = [k for k in have[account] if k.blob != gone.blob]
+                if len(rest) == len(have[account]):
+                    continue
+                ok, why = put(account, rest)
+                if not ok:
+                    return stopped(account, why)
+                done.append(account)
+                log("remove", gone, account)
+            say("Removed.  That key no longer logs in.")
+            return 0
+
+        # an add: fetch, check, show, ask, write
+        try:
+            if mode == "github":
+                offered = [(f"github:{args[1]}", from_github(args[1], urlopen=urlopen))]
+            elif mode == "file":
+                offered = [(f"file:{os.path.basename(args[1])}", from_file(args[1]))]
+            elif mode == "usb":
+                notes = []
+                try:
+                    offered = [(f"usb:{name}", text) for name, text in from_usb(run=run, notes=notes)]
+                finally:
+                    for n in notes:
+                        say(n)
+            else:
+                offered = [("pasted", stdin.read(MAX_KEYS_BYTES + 1)[:MAX_KEYS_BYTES])]
+        except SourceError as e:
+            say(str(e))
+            return 1
+        keys = []
+        for source, text in offered:
+            got, msgs = parse_offered(text, source, now, keygen)
+            for m in msgs:
+                say(f"{source}: {m}")
+            keys += got
+        if not keys:
+            say("No key to add.")
+            return 1
+        have = {a: stored(a) for a in ACCOUNTS}
+        # what some account lacks; one copy of each key
+        _, new = merge([], [k for k in keys if any(k.blob not in {h.blob for h in have[a]} for a in ACCOUNTS)])
+        if not new:
+            say("Every key offered can already log in.  Nothing changed.")
+            return 4
+        say("Keys to add:")
+        for k in new:
+            show(0, k)
+        if not confirm(f"Add these keys for {' and '.join(ACCOUNTS)} on the station?"):
+            say("Nothing changed.")
+            return 3
+        rc, text = vm_call(vmid, "ensure-sshd", run=run)
+        reload_note = text.strip() if rc == 5 else ""
+        if rc not in (0, 5):
+            say(text.strip() or "the VM's ssh settings could not take the key path")
+            return 1
+        for account in ACCOUNTS:
+            merged, added = merge(have[account], new)
+            if not added:
+                continue
+            ok, why = put(account, merged)
+            if not ok:
+                return stopped(account, why)
+            done.append(account)
+            for k in added:
+                log("add", k, account)
+        say(f"Added {len(new)} key(s) for {' and '.join(ACCOUNTS)}.")
+        if reload_note:
+            say(reload_note)
+            return 1
+        say("They log in with:  ssh -p 2222 sigmond@<this station's address>")
+        return 0
+    except VMError as e:
+        if done:
+            rest = [a for a in ACCOUNTS if a not in done]
+            say(f"{e}.  The {verb} reached {', '.join(done)} but NOT {', '.join(rest)}.  "
+                "Run it again once the VM answers.")
+        else:
+            say(f"{e}.  Nothing was changed in the VM; run it again once the VM answers.")
+        return 1
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
+ADDKEYEOF
+chmod 755 /usr/local/sbin/sigmond-add-key
+# -- the station password: typed back before the panel hides it --------------
+# sigmond-proxmox firstboot writes the same text at install; this copy reaches
+# stations set up before it (pm-align, WIZARD_HEREDOCS_SIGN_IN), which a
+# remote sigmond-password-reset needs.  tests/test_password_tools.py holds the
+# two copies equal.
+cat > /usr/local/sbin/sigmond-password-recorded <<'SPREOF'
+#!/bin/bash
+# sigmond-password-recorded - stop showing the station password on the panel,
+# once the person at the console proves they wrote it down by typing it back.
+#
+#   sigmond-password-recorded            ask for the password (three tries)
+#   sigmond-password-recorded --vaulted  HamSCI has it in the vault; no typing
+#
+# The password itself does not change.  The same text stands in sigmond's
+# wizard (which pm-align carries) and in sigmond-proxmox firstboot; a sigmond
+# test holds the two equal.  Test knobs: SIGMOND_STATION_PW_FILE, SIGMOND_PW_TTY.
+F="${SIGMOND_STATION_PW_FILE:-/root/sigmond-station-password}"
+TTY="${SIGMOND_PW_TTY:-/dev/tty}"
+ADVICE="Keep it in a password manager, or in a sealed envelope with your site's IT office.
+Never tape it to the station.  Whoever has it controls the station.
+If HamSCI set up your station, it holds a recovery copy; if not, yours is the only one."
+[ "$(id -u)" = 0 ] || { echo "run as root" >&2; exit 2; }
+if [ ! -s "$F" ]; then
+    echo "Nothing to record: the panel shows no station password."
+    exit 0
+fi
+done_() {
+    rm -f "$F"
+    systemctl start --no-block sigmond-issue.service 2>/dev/null || true
+    echo "Recorded.  The console panel no longer shows the station password."
+    echo "$ADVICE"
+    exit 0
+}
+[ "${1:-}" = --vaulted ] && done_
+if ! { exec 3<"$TTY"; } 2>/dev/null; then
+    echo "No terminal to type on.  At the console, run it again; HamSCI, after vaulting, adds --vaulted."
+    exit 2
+fi
+want=$(head -n 1 "$F")
+trap 'stty echo <&3 2>/dev/null' EXIT
+trap 'exit 130' INT TERM
+for try in 1 2 3; do
+    printf 'Type the station password from your written copy: ' >&2
+    stty -echo <&3 2>/dev/null
+    IFS= read -r got <&3 || got=""
+    stty echo <&3 2>/dev/null
+    echo >&2
+    [ "$got" = "$want" ] && done_
+    [ "$try" -lt 3 ] && echo "That does not match.  Check your copy and try again." >&2
+done
+echo "Three tries did not match.  The panel keeps showing the password; copy it again, then rerun this."
+exit 1
+SPREOF
+chmod 755 /usr/local/sbin/sigmond-password-recorded
+# -- sigmond-password-reset: a new station password, shown only at the station --
+# For a forgotten password.  HamSCI runs it over a key login (hamsci-ops
+# station-pw reset feeds --stdin and keeps the vault); the new password then
+# shows on this station's console panel, never to whoever asked.
+cat > /usr/local/sbin/sigmond-password-reset <<'PWRESETEOF'
+#!/usr/bin/python3
+"""sigmond-password-reset - give this station a new password.
+
+  sigmond-password-reset            make a new station password
+  sigmond-password-reset --stdin    take it from standard input (station-pw reset)
+  sigmond-password-reset --sync-vm  copy the host's current password to the VM
+
+Sets this host's root password, copies it to the decoder VM's sigmond, hamsci
+and root accounts, and shows it on the console panel until someone at the
+station types it back (sigmond-password-recorded).  It prints no password.
+Exit: 0 done; 1 nothing changed; 2 usage or a refused password; 6 the host
+changed but the VM did not (run --sync-vm once the VM is up).  Keep this file
+ASCII."""
+import base64
+import json
+import os
+import re
+import secrets
+import shlex
+import subprocess
+import sys
+
+ALPHABET = "abcdefghjkmnpqrstuvwxyz23456789"
+VM_ACCOUNTS = ("sigmond", "hamsci", "root")
+PW_FILE = "/root/sigmond-station-password"
+VM_RUN = 'eval "$(printf %s "$1" | base64 -d)"'
+
+
+def make_password() -> str:
+    s = "".join(secrets.choice(ALPHABET) for _ in range(20))
+    return "-".join(s[i:i + 4] for i in range(0, 20, 4))
+
+
+def check_password(pw: str):
+    """Why `pw` is refused, or None."""
+    if not 14 <= len(pw) <= 128:
+        return "a station password needs 14 to 128 characters"
+    if not all(33 <= ord(c) <= 126 for c in pw):
+        return "a station password takes printable ASCII only, with no spaces"
+    if ":" in pw:
+        return "a station password cannot hold ':'"
+    return None
+
+
+def resolve_vmid(env, run, unit="/etc/systemd/system/sigmond-import.service") -> str:
+    """The wizard's order: SIGMOND_VMID, the import unit, the only VM, 100."""
+    v = (env.get("SIGMOND_VMID") or "").strip()
+    if v.isdigit():
+        return v
+    try:
+        with open(unit) as f:
+            m = re.search(r"^Environment=SIGMOND_VMID=(\d+)", f.read(), re.M)
+        if m:
+            return m.group(1)
+    except OSError:
+        pass
+    try:
+        r = run(["qm", "list"], capture_output=True, text=True, timeout=30)
+        ids = [ln.split()[0] for ln in r.stdout.splitlines()[1:] if ln.split() and ln.split()[0].isdigit()]
+    except (OSError, subprocess.SubprocessError):
+        ids = []
+    return ids[0] if len(ids) == 1 else "100"
+
+
+def copy_to_vm(run, env):
+    """Root's hash into the VM accounts, base64 as an argument.  (ok, why).
+    The request goes through qm guest exec, the wizard's gexec form."""
+    try:
+        r = run(["getent", "shadow", "root"], capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.SubprocessError):
+        return False, "cannot read root's password hash on this host"
+    fields = r.stdout.split(":")
+    if r.returncode != 0 or len(fields) < 2 or not fields[1].startswith("$"):
+        return False, "cannot read root's password hash on this host"
+    hb64 = base64.b64encode(fields[1].encode("ascii")).decode("ascii")
+    cmd = (f"H=$(printf %s {shlex.quote(hb64)} | base64 -d)\n"
+           f"for u in {' '.join(VM_ACCOUNTS)}; do\n"
+           f"  getent passwd \"$u\" >/dev/null || continue\n"
+           f"  usermod -p \"$H\" \"$u\" || exit 1\n"
+           f"done\n")
+    vmid = resolve_vmid(env, run)
+    argv = ["qm", "guest", "exec", vmid, "--timeout", "30", "--", "bash", "-c", VM_RUN, "bash",
+            base64.b64encode(cmd.encode("ascii")).decode("ascii")]
+    r = None
+    try:
+        r = run(argv, capture_output=True, text=True, timeout=60)
+        ans = json.loads(r.stdout)
+    except (OSError, subprocess.SubprocessError, ValueError):
+        ans = None
+    if not isinstance(ans, dict) or "exitcode" not in ans:
+        why = ((r.stderr or "").strip().splitlines() or [""])[-1] if r is not None else ""
+        return False, f"the VM {vmid} guest agent did not answer{': ' + why if why else ''}"
+    if ans["exitcode"] != 0:
+        return False, f"the VM {vmid} refused the change"
+    return True, ""
+
+
+def main(argv, *, stdin=sys.stdin, out=sys.stdout, run=subprocess.run, euid=os.geteuid,
+         env=os.environ, pw_file=PW_FILE) -> int:
+    def say(text):
+        print(text, file=out)
+
+    if len(argv) > 1 or (argv and argv[0] not in ("--stdin", "--sync-vm")):
+        say(__doc__.split("\n\n")[1])
+        return 2
+    if euid() != 0:
+        say("sigmond-password-reset: run as root")
+        return 2
+    mode = argv[0] if argv else ""
+    if mode == "--sync-vm":
+        ok, why = copy_to_vm(run, env)
+        say("The VM accounts now take the host's password." if ok else f"{why}.  Nothing changed in the VM.")
+        return 0 if ok else 6
+    if mode == "--stdin":
+        pw = stdin.readline().rstrip("\r\n")
+        why = check_password(pw)
+        if why:
+            say(f"{why}.  Nothing changed.")
+            return 2
+    else:
+        pw = make_password()
+    r = run(["chpasswd"], input=f"root:{pw}\n", capture_output=True, text=True, timeout=30)
+    if r.returncode != 0:
+        say("chpasswd refused the new password.  Nothing changed.")
+        return 1
+    # From here on root has the new password: no failure may report "nothing changed" (exit 1).
+    old = os.umask(0o077)
+    try:
+        with open(pw_file, "w") as f:
+            f.write(pw + "\n")
+        os.chmod(pw_file, 0o600)
+        shown = ""
+    except OSError as e:
+        shown = f"cannot write {pw_file} ({e.strerror}), so the console cannot show it"
+    finally:
+        os.umask(old)
+    ok, why = copy_to_vm(run, env)
+    try:
+        run(["systemctl", "start", "--no-block", "sigmond-issue.service"], capture_output=True, text=True, timeout=30)
+    except (OSError, subprocess.SubprocessError):
+        pass
+    if shown:
+        say(f"The host took the new password, but {shown}.")
+        say("Whoever set it holds the only copy; run sigmond-password-reset again once the disk has room.")
+        return 6
+    say("The station password changed.  It shows on the station's console screen until someone")
+    say("there types it back (sigmond-password-recorded).")
+    if not ok:
+        say(f"The host took it, but {why}; the VM accounts keep the old password.  "
+            "Run sigmond-password-reset --sync-vm once the VM is up.")
+        return 6
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
+PWRESETEOF
+chmod 755 /usr/local/sbin/sigmond-password-reset
 
 # ── PROVE the operator login works (don't just claim it) ───────────────────
 # Key login, host→VM, via the same helper path the operator will use.
@@ -5844,8 +6696,8 @@ SUMMARY=$(cat <<SEOF
 ──────────────────────────────────────────────────────
  Sigmond station configured: $REPORTER @ $GRID
  Host (Proxmox):
-   login:   $(_hl login root) — password set at install (image default:
-            $(_hl pw hamsci-sigmond) — CHANGE IT: run 'passwd')
+   login:   $(_hl login root) — this station's own password, shown at
+            install; the decoder VM's accounts use the same one
    ssh:     ssh $(_hl login root)@$(_hl addr "${HOSTIP:-<host-ip>}")
    web GUI: $(_hl addr "https://$(ipurl "${HOSTIP:-<host-ip>}"):8006")
  Decoder VM $VMID:

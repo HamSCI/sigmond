@@ -402,7 +402,10 @@ login on the `[host]`:
 
 - **From another computer:** `ssh root@<host address>`. The console panel
   prints that command. Under `Passwords`, beside `host  root`, it says which password to use:
-  `the password you set at install`, or
+  `the station password, shown at install`.  On a new station the panel
+  shows the password itself, with `<-- WRITE IT DOWN, then run`, until
+  someone runs `sigmond-password-recorded` on the host.  An older station
+  still on the image's shared password shows
   `hamsci-sigmond   <-- image default, CHANGE IT`.
 - **At the station, with a keyboard and the monitor.** On a station with the
   private link, installed at v3.66 or later, the panel's third line reads
