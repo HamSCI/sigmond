@@ -120,6 +120,7 @@ AFFINITY_UNITS = {
     'sigmond-snapshot.service':          'other',
     'sigmond-snapshot-request.service':  'other',
     'sigmond-component-fetch.service':   'other',
+    'sigmond-watch-feed.service':        'other',
     'sigmond-path-tally.service':        'other',
 }
 

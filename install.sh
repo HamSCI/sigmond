@@ -925,6 +925,15 @@ if [[ -f "$REPO_DIR/systemd/sigmond-snapshot.conf" ]]; then
     ok "sigmond-snapshot.conf installed"
 fi
 
+# Live rows for station-web's client pages (lib/sigmond/watch_feed.py).
+if [[ -f "$REPO_DIR/systemd/sigmond-watch-feed.conf" ]]; then
+    info "Installing sigmond-watch-feed.conf → /etc/tmpfiles.d/"
+    $SUDO install -m 0644 "$REPO_DIR/systemd/sigmond-watch-feed.conf" /etc/tmpfiles.d/
+    $SUDO systemd-tmpfiles --create /etc/tmpfiles.d/sigmond-watch-feed.conf \
+        || warn "sigmond-watch-feed.conf: could not create /run/sigmond/watch* — the client pages show no live rows until it exists (next boot re-applies it)"
+    ok "sigmond-watch-feed.conf installed"
+fi
+
 # The storage ledger's lock and status file live in /run/sigmond, which the
 # tick refuses unless it stands root:root and unwritable by group or other.
 if [[ -f "$REPO_DIR/systemd/sigmond-storage.conf" ]]; then
@@ -1377,6 +1386,9 @@ $SUDO systemctl enable --now --no-reload sigmond-timing-reconcile.timer 2>/dev/n
 # on greenfield; on a host without station-web the files simply go unread.
 $SUDO systemctl enable --now --no-reload sigmond-snapshot.timer 2>/dev/null || true
 $SUDO systemctl enable --now --no-reload sigmond-snapshot-request.path 2>/dev/null || true
+$SUDO systemctl enable --now --no-reload sigmond-watch-feed.path 2>/dev/null \
+    && ok "sigmond-watch-feed.path enabled (live rows on the client pages)" \
+    || warn "could not enable sigmond-watch-feed.path"
 $SUDO systemctl enable --now --no-reload sigmond-component-fetch.timer 2>/dev/null || true
 # This install may have changed the catalog, the docs or the CLI: write the
 # static snapshots now rather than at the next 6 h tick.  --no-block: the

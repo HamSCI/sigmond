@@ -1,0 +1,18 @@
+# /etc/systemd/system/sigmond-watch-feed.path
+[Unit]
+Description=Watch for a reader of station-web's live rows
+Documentation=https://github.com/HamSCI/sigmond
+
+[Path]
+# One path for each watch the feed knows (sigmond.watch_feed.WATCHES), and no
+# glob: a stray file would match for ever and start the feed again and again.
+PathExists=/run/sigmond/watch-request/wspr
+PathExists=/run/sigmond/watch-request/psk
+PathExists=/run/sigmond/watch-request/meteor
+PathExists=/run/sigmond/watch-request/chirp
+PathExists=/run/sigmond/watch-request/hfdl
+PathExists=/run/sigmond/watch-request/mag
+Unit=sigmond-watch-feed.service
+
+[Install]
+WantedBy=paths.target

@@ -19,6 +19,8 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Callable, Optional
 
+from sigmond import watch_json
+
 WINDOW_S = 30.0          # chirp-recorder's default [processing] interval_s
 
 
@@ -136,7 +138,39 @@ def format_window(sweeps: dict, wall: str, cap: Optional[int],
     return lines
 
 
-def run(rows_dir: Path, cap: Optional[int], *,
+def _round(v, places: int):
+    return round(v, places) if isinstance(v, (int, float)) else None
+
+
+def json_window(sweeps: dict, wall: str, cap: Optional[int], empty: int,
+                receiver: str = '') -> None:
+    """The same window as data (sigmond.watch_json)."""
+    if not watch_json.active():
+        return
+    rows, total = [], 0
+    for k, s in sweeps.items():
+        total += len(s['arrivals'])
+        for a in watch_json.cap_rows(s['arrivals'], cap):
+            rows.append({
+                'time': str(a.get('time', ''))[11:19],
+                'mhz': round((a.get('centre_hz') or 0) / 1e6, 4),
+                'sweep_khz_s': round((a.get('rate_hz_per_s') or 0) / 1e3, 2),
+                'delay_ms': round((a.get('delay_ns') or 0) / 1e6, 3),
+                'level_db': _round(a.get('level_db'), 1),
+                'over_noise_db': _round(a.get('margin_db'), 1),
+                'doppler_hz': _round(a.get('doppler_hz'), 3),
+                'one_of': ', '.join(s['expected'])})
+    watch_json.emit(
+        'chirp', wall,
+        {'Echoes': total,
+         'Sweeps heard': sum(1 for s in sweeps.values() if s['arrivals']),
+         'Sweeps': len(sweeps)},
+        receiver=receiver, rows=rows, more=total - len(rows),
+        alert='Nothing written: is chirp-recorder running?'
+              if not sweeps and empty >= 2 else None)
+
+
+def run(rows_dir: Path, cap: Optional[int], *, receiver: str = '',
         out: Callable = lambda s: print(s, flush=True),
         clock: Callable = time.time, sleep: Callable = time.sleep) -> int:
     def utc(t):
@@ -149,6 +183,7 @@ def run(rows_dir: Path, cap: Optional[int], *,
             sleep(max(0.1, fire - clock()))
             sweeps = rollup(tail.read(utc(clock())))
             empty = 0 if sweeps else empty + 1
+            json_window(sweeps, f'{utc(fire):%H:%M:%S}', cap, empty, receiver)
             for line in format_window(sweeps, f'{utc(fire):%H:%M:%S}', cap,
                                       empty):
                 out(line)

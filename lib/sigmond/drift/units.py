@@ -70,6 +70,11 @@ INSTALL_ENABLED_TIMERS = (
     "sigmond-storage.timer",
     "sigmond-storage-expire.timer",
 )
+# The .path units install.sh enables; align enables them the same way.
+INSTALL_ENABLED_PATHS = (
+    "sigmond-snapshot-request.path",
+    "sigmond-watch-feed.path",
+)
 # `smd archive add` enables it, `smd archive remove --forget` disables it:
 # align enables it only while /etc/sigmond/archive.toml names a drive.
 ARCHIVE_HEALTH_TIMER = "sigmond-archive-health.timer"
@@ -190,6 +195,26 @@ def own_unit_files(sigmond_repo: Path) -> list:
     for pat in _OWN_GLOBS:
         out.extend(sorted((Path(sigmond_repo) / "systemd").glob(pat)))
     return [p for p in out if p.is_file()]
+
+
+def install_own_tmpfiles(sigmond_repo: Path, dest: Path) -> list:
+    """Copy sigmond's missing or changed tmpfiles.d entries into ``dest``, as
+    install.sh does once.  They say so in their first line; the other
+    sigmond-*.conf files are unit drop-ins.  Returns the paths written."""
+    wrote = []
+    for src in sorted((Path(sigmond_repo) / "systemd").glob("sigmond-*.conf")):
+        text = src.read_bytes()
+        if not text.startswith(b"# /etc/tmpfiles.d/"):
+            continue
+        dst = Path(dest) / src.name
+        if not _differs(src, dst):
+            continue
+        tmp = dst.with_name(f".{src.name}.new")
+        tmp.write_bytes(text)
+        os.chmod(tmp, 0o644)
+        os.replace(tmp, dst)
+        wrote.append(dst)
+    return wrote
 
 
 def _differs(src: Path, dst: Path) -> bool:

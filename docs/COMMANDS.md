@@ -67,7 +67,7 @@ instance) narrows the scope.
 | `smd storage status` | How full each disk is, and what each client holds.  `share`, `directive`, `expire` and `compact` change that |
 | `smd notify status\|list\|test` | Fault notices waiting to go out |
 | `smd fleet status\|doctor\|roster\|update\|pubkeys` | The same questions, asked of many stations at once |
-| `smd watch <target>` | Live tail for `wspr`, `psk`, `hfdl`, `chirp`, `codar`, `hf-tec`, `mag`, `meteor`, `superdarn`, `ka9q`, `radiod`, `uploads`, `verifier`, `usb`, `gpsdo` |
+| `smd watch <target>` | Live tail for `wspr`, `psk`, `hfdl`, `chirp`, `codar`, `hf-tec`, `mag`, `meteor`, `superdarn`, `ka9q`, `radiod`, `uploads`, `verifier`, `usb`, `gpsdo`.  `wspr`, `psk`, `hfdl`, `chirp`, `meteor` and `mag` take `--json`, which station-web's client pages read |
 | `smd admin log [<client>] [--files] [--level L]` | Follow journal (or `--files` for file logs); `--level` records the client's level in `coordination.env`; the client takes it when it next starts |
 | `smd admin diag [net\|cpu-affinity\|cpu-freq]` | Network / CPU diagnostics; `cpu-freq --radiod-max-mhz N --other-max-mhz N --save` keeps the caps across reboots |
 | `smd admin web-front` | nginx on port 8000 in front of station-web, so the FRC dashboard answers at `/frc/`: `on`, `off`, `status` |
