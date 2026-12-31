@@ -196,6 +196,11 @@ def misfits(plan, enabled: Sequence[str]) -> List[str]:
             other[f'{f.component} is set up for {f.instance}, which is not this station.  '
                   f'See: smd config reconcile'] = None
         for c in f.changes:
+            # psk-recorder's and meteor-scatter's installers write the bare
+            # callsign here; [instance] reporter_id names their spots.
+            if c.key == 'station.callsign' and plan.station.call and \
+                    str(c.old).strip().upper() == plan.station.call.upper():
+                continue
             if c.role in IDENTITY_ROLES:
                 what = 'position' if c.role in ('lat', 'lon') else \
                     f'{c.key} = {str(c.old) or "nothing"}'

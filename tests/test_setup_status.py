@@ -91,7 +91,7 @@ def test_only_a_running_senders_identity_counts():
     def f(comp, role='call', live=True, old='W1AW'):
         return NS(component=comp, live=live, changes=[NS(key='k', role=role, old=old)],
                   notes=[], unreadable=False, instance=None)
-    plan = NS(station=NS(reporters={'N0CALL/B'}), files=[f('hf-tec'), f('station-web'), f('wspr-recorder', live=False),
+    plan = NS(station=NS(call='N0CALL', reporters={'N0CALL/B'}), files=[f('hf-tec'), f('station-web'), f('wspr-recorder', live=False),
                      f('hf-timestd', role='radiod_status'), f('psk-recorder'),
                      f('mag-recorder', role='lat', old=38.918763)])
     got = ss.misfits(plan, ['station-web', 'wspr-recorder', 'hf-timestd', 'psk-recorder',
@@ -324,6 +324,18 @@ def test_a_real_plan_reports_a_wrong_reporter_an_instance_of_another_station_and
     text = ' '.join(got)
     assert len(got) == 4 and 'WD_RECEIVER_CALL = W3USR/004' in text and '38.9' not in text
     assert 'psk-recorder is set up for W3USR/004' in text and 'damaged' in text
+
+
+@pytest.mark.parametrize('key,old,fine', [
+    ('station.callsign', 'AC0G', True), ('station.callsign', 'W3USR', False),
+    ('WD_RECEIVER_CALL', 'AC0G', False)])
+def test_only_the_station_callsign_key_may_hold_the_bare_callsign(key, old, fine):
+    """AC0G-B4's meteor-scatter, 2026-12-31: a new install writes it so."""
+    from sigmond import client_identity as ci
+    st = ci.StationIdentity(call='AC0G', reporter_id='AC0G/B4', reporters={'AC0G/B4'})
+    f = ci.FilePlan('meteor-scatter', Path('/x'), '/x', 'instance', 'toml', instance='AC0G/B4')
+    ci._decide(f, ci.KeySpec(key, 'reporter_id', False), key, old, st)
+    assert f.changes and (ss.misfits(ci.Plan(st, [f]), ['meteor-scatter']) == []) is fine
 
 
 def test_a_wspr_spot_goes_out_under_its_rx_call():
