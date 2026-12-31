@@ -221,6 +221,62 @@ def test_a_watch_that_fails_says_why(feed):
     wf_done.join(10)
 
 
+def test_each_receiver_gets_its_own_watch_and_one_failing_leaves_the_other(tmp_path):
+    """Two CODAR receivers on one station: both show, on one page."""
+    import selectors
+    cmd = tmp_path / "smd"
+    cmd.write_text("import json, sys, time\n"
+                   "r = sys.argv[sys.argv.index('--instance') + 1]\n"
+                   "if r == 'B': sys.exit('no data for B')\n"
+                   "print(json.dumps({'receiver': r, 'rows': []}), flush=True)\n"
+                   "time.sleep(30)\n")
+    sel = selectors.DefaultSelector()
+    f = wf.Feed("chirp", wf.Smd(cmd, tmp_path), tmp_path, sel, time.time(),
+                each=lambda name: ["A", "B"])
+    try:
+        def both():
+            for key, _ in sel.select(0.1):
+                key.data.read(time.time())
+            doc = json.loads((tmp_path / "chirp.json").read_text())
+            return doc if doc["blocks"] and doc["error"] else None
+        doc = wait_for(both)
+        assert [b["receiver"] for b in doc["blocks"]] == ["A"]
+        assert doc["error"] == "B: no data for B"
+        a, b = f.runs
+        assert a.proc is not None and b.proc is None
+        f.revive(b.retry_at - 1)
+        assert b.proc is None
+        f.revive(b.retry_at)
+        assert b.proc is not None
+    finally:
+        f.stop()
+    assert not (tmp_path / "chirp.json").exists() and not sel.get_map()
+
+
+@pytest.mark.parametrize("units, want", [
+    ("", []), ("chirp-recorder@A.service loaded active running x\n", []),
+    ("chirp-recorder@B.service loaded active\nchirp-recorder@AC0G\\x3dB4.service loaded active\n",
+     ["AC0G\\x3dB4", "B"])])
+def test_receivers_beyond_the_first(units, want):
+    asked = []
+    def run(argv, **kw):
+        asked.append(argv[-1])
+        return subprocess.CompletedProcess(argv, 0, units, "")
+    assert wf.receivers("chirp", run) == want
+    assert asked == ["chirp-recorder@*.service"]
+    assert wf.receivers("psk", run) == [] and len(asked) == 1
+
+
+def test_the_path_unit_names_every_watch_and_runs_without_root():
+    root = Path(__file__).resolve().parents[1]
+    path = (root / "systemd/sigmond-watch-feed.path").read_text()
+    assert {ln.rsplit("/", 1)[1] for ln in path.splitlines()
+            if ln.startswith("PathExists=")} == set(wf.WATCHES)
+    unit = (root / "systemd/sigmond-watch-feed.service").read_text()
+    assert "User=sigmond\n" in unit and "NoNewPrivileges=yes" in unit and "MemoryMax=" in unit
+    assert "--stay" not in unit
+
+
 def test_smd_is_compiled_once_and_again_when_it_changes(tmp_path):
     f = tmp_path / "prog"
     f.write_text("import sys\nif __name__ == '__main__': print(1, __file__, sys.argv)")

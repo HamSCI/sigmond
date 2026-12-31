@@ -2,8 +2,8 @@
 
 station-web runs no subprocess, so this small service does it.  A reader's
 page touches ``<request dir>/<name>``.  While that file is fresh, the service
-runs ``smd watch <name> -v --json`` once, however many readers there are, and
-keeps the last blocks in ``<out dir>/<name>.json``.  A minute after the last
+runs ``smd watch <name> -v --json`` once, however many readers there are (once
+for each receiver, for chirp and hfdl), and keeps the last blocks in ``<out dir>/<name>.json``.  A minute after the last
 touch it stops the watch and removes both files.  With nothing asked for,
 the service ends, or waits when told to ``stay``.
 
@@ -27,6 +27,8 @@ from typing import Callable, Dict, List
 
 #: The watches with --json, by the name `smd watch` takes.
 WATCHES = ("wspr", "psk", "meteor", "chirp", "hfdl", "mag")
+#: These two show one receiver at a time, so each receiver gets its own.
+PER_RECEIVER = {"chirp": "chirp-recorder", "hfdl": "hfdl-recorder"}
 IDLE_S = 60.0           # stop this long after the last reader's touch
 BLOCKS = 20             # blocks kept: 5 min of FT8, 40 min of WSPR
 ROWS = 1500             # rows kept over all blocks; the oldest lose theirs
@@ -77,17 +79,30 @@ def trim(blocks: List[dict], rows: int = ROWS) -> List[dict]:
     return out
 
 
-class Feed:
-    """One running watch."""
+def receivers(name: str, run: Callable = subprocess.run) -> List[str]:
+    """The receivers a watch needs one process each for, by unit instance.
+    The other watches cover every receiver by themselves: []."""
+    client = PER_RECEIVER.get(name)
+    if client is None:
+        return []
+    try:
+        r = run(["systemctl", "list-units", "--no-legend", "--plain", "--no-pager",
+                 "--type=service", "--state=active", f"{client}@*.service"],
+                capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.SubprocessError):
+        return []
+    got = sorted(ln.split()[0].split("@", 1)[1].rsplit(".", 1)[0]
+                 for ln in r.stdout.splitlines() if "@" in ln)
+    return got if len(got) > 1 else []
 
-    def __init__(self, name: str, smd: Smd, out: Path, sel, now: float,
-                 popen: Callable = subprocess.Popen):
-        self.name, self.out, self.sel = name, out / f"{name}.json", sel
-        self.smd, self.popen = smd, popen
-        self.blocks: deque = deque(maxlen=BLOCKS)
+
+class Run:
+    """One running watch process."""
+
+    def __init__(self, feed: "Feed", args: tuple):
+        self.feed, self.args = feed, args
         self.proc, self.buf, self.error, self.retry_at = None, b"", None, 0.0
         self.said: deque = deque(maxlen=5)      # what it printed that was no JSON
-        self.started = self.alive_at = now
         self.start()
 
     def start(self) -> None:
@@ -95,13 +110,12 @@ class Feed:
         self.said.clear()
         # Errors share the pipe: a second one, unread, could fill and block
         # the watch.  Its own session, so stop() also ends its journalctl.
-        self.proc = self.popen(self.smd.argv("watch", self.name, "-v", "--json"),
-                               stdin=subprocess.DEVNULL,
-                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                               start_new_session=True)
+        self.proc = self.feed.popen(
+            self.feed.smd.argv("watch", self.feed.name, "-v", "--json", *self.args),
+            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT, start_new_session=True)
         os.set_blocking(self.proc.stdout.fileno(), False)
-        self.sel.register(self.proc.stdout, selectors.EVENT_READ, self)
-        self.write()
+        self.feed.sel.register(self.proc.stdout, selectors.EVENT_READ, self)
 
     def read(self, now: float) -> None:
         data = os.read(self.proc.stdout.fileno(), 262144)
@@ -122,22 +136,64 @@ class Feed:
                     self.said.append(text[:300])
                 continue
             if isinstance(doc, dict):
-                self.blocks.append(doc)
+                self.feed.blocks.append(doc)
                 fresh = True
         if fresh:
-            self.write()
+            self.feed.write()
 
     def ended(self, now: float) -> None:
-        self.sel.unregister(self.proc.stdout)
+        self.feed.sel.unregister(self.proc.stdout)
         self.proc.stdout.close()
         code = self.proc.wait()
         self.error = self.said[0] if self.said else f"the watch ended with code {code}"
         self.proc, self.retry_at = None, now + RETRY_S
+        self.feed.write()
+
+    def stop(self) -> None:
+        if self.proc is None:
+            return
+        self.feed.sel.unregister(self.proc.stdout)
+        for sig, wait in ((signal.SIGTERM, 5), (signal.SIGKILL, 5)):
+            try:
+                os.killpg(self.proc.pid, sig)
+            except ProcessLookupError:
+                pass
+            try:
+                self.proc.wait(timeout=wait)
+                break
+            except subprocess.TimeoutExpired:
+                continue
+        self.proc.stdout.close()
+        self.proc = None
+
+
+class Feed:
+    """One watch on the page: a process, or one for each receiver, and the
+    file their blocks share."""
+
+    def __init__(self, name: str, smd: Smd, out: Path, sel, now: float,
+                 popen: Callable = subprocess.Popen, each: Callable = receivers):
+        self.name, self.out, self.sel = name, out / f"{name}.json", sel
+        self.smd, self.popen = smd, popen
+        self.started = self.alive_at = now
+        which = [("--instance", r) for r in each(name)] or [()]
+        self.blocks: deque = deque(maxlen=BLOCKS * len(which))
+        self.runs: List[Run] = []
+        for args in which:
+            self.runs.append(Run(self, args))
         self.write()
 
+    def revive(self, now: float) -> None:
+        for r in self.runs:
+            if r.proc is None and now >= r.retry_at:
+                r.start()
+                self.write()
+
     def write(self) -> None:
+        errors = [": ".join(filter(None, [r.args[1] if r.args else "", r.error]))
+                  for r in self.runs if r.error]
         doc = {"v": 1, "watch": self.name, "started_at": self.started,
-               "written_at": time.time(), "error": self.error,
+               "written_at": time.time(), "error": "; ".join(errors) or None,
                "blocks": trim(list(self.blocks))}
         tmp = self.out.with_suffix(".tmp")
         tmp.write_text(json.dumps(doc, ensure_ascii=False, separators=(",", ":")),
@@ -152,20 +208,8 @@ class Feed:
             os.utime(self.out)
 
     def stop(self) -> None:
-        if self.proc is not None:
-            self.sel.unregister(self.proc.stdout)
-            for sig, wait in ((signal.SIGTERM, 5), (signal.SIGKILL, 5)):
-                try:
-                    os.killpg(self.proc.pid, sig)
-                except ProcessLookupError:
-                    pass
-                try:
-                    self.proc.wait(timeout=wait)
-                    break
-                except subprocess.TimeoutExpired:
-                    continue
-            self.proc.stdout.close()
-            self.proc = None
+        for r in self.runs:
+            r.stop()
         self.out.unlink(missing_ok=True)
 
 
@@ -206,8 +250,8 @@ def serve(requests: Path, out: Path, smd: Path, *, stay: bool = False,
                 feed = feeds.get(name)
                 if feed is None:
                     feeds[name] = Feed(name, command, out, sel, now, popen)
-                elif feed.proc is None and now >= feed.retry_at:
-                    feed.start()
+                else:
+                    feed.revive(now)
             for feed in feeds.values():
                 feed.alive(now)
             if not feeds and not stay:

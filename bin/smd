@@ -11533,7 +11533,7 @@ _ALIGN_SDR_RECOVER_TIMER = 'sigmond-sdr-recover.timer'
 
 
 def _align_own_units(sigmond_repo, *, unit_dir=Path('/etc/systemd/system'),
-                     run=None) -> list:
+                     run=None, tmpfiles_dir=None) -> list:
     """Install sigmond's own units (install.sh does this once; updates never
     rerun it), then daemon-reload when any landed.  A unit a drift exception
     covers stays as it is; a replaced unit is kept as .bak-drift-<stamp>
@@ -11544,10 +11544,24 @@ def _align_own_units(sigmond_repo, *, unit_dir=Path('/etc/systemd/system'),
     run = run or subprocess.run
     try:
         wrote = drift_units.install_own_units(sigmond_repo, unit_dir, run=run)
+        # A test's unit_dir is its own; leave the host's tmpfiles.d alone then.
+        if tmpfiles_dir is None and Path(unit_dir) == Path('/etc/systemd/system'):
+            tmpfiles_dir = Path('/etc/tmpfiles.d')
+        confs = (drift_units.install_own_tmpfiles(sigmond_repo, tmpfiles_dir)
+                 if tmpfiles_dir else [])
     except OSError as exc:
         return [align_apply.Step('sigmond-units', 'failed',
                                  f'could not install units: {exc}')]
     steps = []
+    # Before any unit starts: each names a directory under /run a unit needs.
+    for conf in confs:
+        r = _align_run(['systemd-tmpfiles', '--create', str(conf)], run=run,
+                       timeout=60, action=f'systemd-tmpfiles --create {conf}')
+        steps.append(align_apply.Step(
+            'sigmond-tmpfiles', 'installed',
+            conf.name + ('' if r.returncode == 0 else
+                         f' (its directories wait for the next boot: '
+                         f'{(r.stderr or "").strip()})')))
     if wrote:
         r = _align_run(['systemctl', 'daemon-reload'], run=run, timeout=60,
                        action='systemctl daemon-reload')
@@ -11661,7 +11675,7 @@ def _align_own_timers_due(unit_dir, run, exceptions_path=None) -> tuple:
     there (final review I4)."""
     from sigmond import archive as ar
     from sigmond.drift import units as drift_units
-    wanted = list(drift_units.INSTALL_ENABLED_TIMERS)
+    wanted = [*drift_units.INSTALL_ENABLED_TIMERS, *drift_units.INSTALL_ENABLED_PATHS]
     if ar.CONFIG.exists():
         wanted.append(drift_units.ARCHIVE_HEALTH_TIMER)
     if 'ka9q-radio' in _locally_managed():

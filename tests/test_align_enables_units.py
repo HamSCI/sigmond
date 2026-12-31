@@ -248,6 +248,36 @@ def test_python_list_matches_install_sh():
         set(drift_units.INSTALL_ENABLED_TIMERS))
 
 
+def test_python_path_list_matches_install_sh():
+    from sigmond.drift import units as drift_units
+    text = (_REPO / "install.sh").read_text()
+    want = {m for ln in text.splitlines()
+            if "systemctl enable" in ln and not ln.lstrip().startswith("#")
+            for m in re.findall(r"\bsigmond-[\w.@-]+\.path\b", ln)}
+    assert set(drift_units.INSTALL_ENABLED_PATHS) == want
+
+
+def test_align_installs_the_tmpfiles_entries_and_makes_their_directories(tmp_path):
+    """The live rows need /run/sigmond/watch on a station already in the field."""
+    units, conf = tmp_path / "u", tmp_path / "t"
+    units.mkdir(), conf.mkdir()
+    calls = []
+
+    def run(argv, **kw):
+        calls.append(list(argv))
+        return subprocess.CompletedProcess(argv, 0, "", "")
+    steps = smd._align_own_units(_REPO, unit_dir=units, tmpfiles_dir=conf, run=run)
+    want = {p.name for p in (_REPO / "systemd").glob("*.conf")
+            if p.read_text().startswith("# /etc/tmpfiles.d/")}
+    assert {p.name for p in conf.iterdir()} == want >= {"sigmond-watch-feed.conf"}
+    assert {s.detail for s in steps if s.component == "sigmond-tmpfiles"} == want
+    made = [c for c in calls if c[0] == "systemd-tmpfiles"]
+    assert len(made) == len(want) and all(c[1] == "--create" for c in made)
+    calls.clear()
+    assert smd._align_own_units(_REPO, unit_dir=units, tmpfiles_dir=conf, run=run) == []
+    assert calls == []
+
+
 def _timers(*, archive=False, enabled=(), no_restart=False, rc=0, excepted=(),
             masked=(), out=None):
     """Run the real _align_start_timers against a tmp unit dir holding every
@@ -271,7 +301,8 @@ def _timers(*, archive=False, enabled=(), no_restart=False, rc=0, excepted=(),
         tmp = Path(tmp)
         unit_dir = tmp / "units"
         unit_dir.mkdir()
-        for src in (_REPO / "systemd").glob("sigmond-*.timer"):
+        for src in [*(_REPO / "systemd").glob("sigmond-*.timer"),
+                    *(_REPO / "systemd").glob("sigmond-*.path")]:
             (unit_dir / src.name).write_text(src.read_text())
         cfg = tmp / "archive.toml"
         if archive:
@@ -295,7 +326,8 @@ def _enabled_by(calls):
 def test_own_timers_install_set_enabled():
     from sigmond.drift import units as drift_units
     calls = _timers()
-    assert _enabled_by(calls) == set(drift_units.INSTALL_ENABLED_TIMERS)
+    assert _enabled_by(calls) == {*drift_units.INSTALL_ENABLED_TIMERS,
+                                  *drift_units.INSTALL_ENABLED_PATHS}
     # A clean run starts what it enables, as install.sh's `enable --now`.
     assert ["systemctl", "enable", "--now", "sigmond-storage.timer"] in calls
 
