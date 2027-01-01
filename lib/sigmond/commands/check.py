@@ -58,6 +58,7 @@ CHECK_META = {
     'storage':           ('platform.storage', 'platform', None),
     'archive':           ('platform.archive', 'platform', None),
     'services':          ('platform.services', 'platform', None),
+    'log rotation':      ('platform.log-rotation', 'platform', None),
     'magnetometer':      ('sensor.magnetometer', 'sensor', 'mag-recorder'),
     'PSK':               ('decode.psk', 'decode', 'psk-recorder'),
     'WSPR':              ('decode.wspr', 'decode', 'wspr-recorder'),
@@ -183,6 +184,8 @@ class Env:
     # {reporter: (newest spot on wsprdaemon.org, newest on wsprnet)}, epoch
     # seconds or None; raises WsprnetUnanswered when no server answers
     wsprnet: Callable[[Sequence[str]], Tuple[str, dict]] = None
+    # names in /etc/logrotate.d that no package ships any more
+    obsolete_logrotate: Callable[[], List[str]] = lambda: []
 
 
 def _installed(name: str) -> bool:
@@ -223,7 +226,8 @@ def default_env() -> Env:
                decoder_note=_decoder_note,
                radiod_diagnose=_radiod_diagnose, radiod_serials=_radiod_serials,
                present_serials=_present_serials, radiod_status=_radiod_status,
-               wspr_reporters=_wspr_reporters, wsprnet=ask_wsprnet)
+               wspr_reporters=_wspr_reporters, wsprnet=ask_wsprnet,
+               obsolete_logrotate=obsolete_logrotate_files)
 
 
 def _decoder_note() -> Optional[str]:
@@ -1295,6 +1299,96 @@ def services_line(env: Env) -> Line:
 
 
 # ---------------------------------------------------------------------------
+# Log rotation
+# ---------------------------------------------------------------------------
+# One bad file in /etc/logrotate.d fails the whole unit every night while the
+# other logs still rotate, so nobody notices (K9TRV-2 and K9TRV-3, 2027-01-01:
+# an Ubuntu upgrade moved cloud-init's file to cloud-init-base and left the
+# old copy).  Hence WAIT, this file's "needs a look".
+
+LOGROTATE_DIR = Path('/etc/logrotate.d')
+LOGROTATE_UNIT = 'logrotate.service'
+LOGROTATE_TIMER = 'logrotate.timer'
+LOGROTATE_WINDOW_MIN = 48 * 60      # the timer runs daily
+_LOGROTATE_DUPLICATE = re.compile(r'^error: ([^/\s:]+):\d+ duplicate log entry for ')
+
+
+def last_logrotate_run(journal: Sequence[str]) -> Tuple[bool, List[str]]:
+    """(failed, its error lines) for the newest run in the unit's journal."""
+    failed, errors = False, []
+    for ln in journal:
+        if ln.startswith(f'Starting {LOGROTATE_UNIT}'):
+            failed, errors = False, []
+        elif ln.startswith('error: '):
+            errors.append(ln)
+        elif ln.startswith(f'{LOGROTATE_UNIT}: Failed with result'):
+            failed = True
+    return failed, errors
+
+
+def obsolete_logrotate_files(run=subprocess.run) -> List[str]:
+    """Names in /etc/logrotate.d that dpkg calls obsolete: the package that
+    installed them no longer ships them.  Empty where there is no dpkg."""
+    try:
+        r = run(['dpkg-query', '-W', '-f', '${Conffiles}\n'], capture_output=True,
+                text=True, errors='replace', timeout=15, check=False)
+    except (OSError, subprocess.SubprocessError):
+        return []
+    names = []
+    for ln in (r.stdout or '').splitlines():
+        parts = ln.split()
+        if (len(parts) == 3 and parts[2] == 'obsolete'
+                and os.path.dirname(parts[0]) == '/etc/logrotate.d'):
+            names.append(os.path.basename(parts[0]))
+    return names
+
+
+def leftover_of(name: str, obsolete: Sequence[str], where: Path) -> Optional[str]:
+    """The obsolete file that says exactly what `name` says, or None.  Only an
+    identical copy is safe to move away."""
+    try:
+        want = (where / name).read_bytes()
+    except OSError:
+        return None
+    for other in obsolete:
+        try:
+            if other != name and (where / other).read_bytes() == want:
+                return other
+        except OSError:
+            pass
+    return None
+
+
+def logrotate_line(env: Env) -> Line:
+    label = 'log rotation'
+    svc = env.service(LOGROTATE_UNIT)
+    if svc.state == 'absent':
+        return Line(ABSENT, label, 'logrotate is not installed')
+    try:
+        failed, errors = last_logrotate_run(env.journal([LOGROTATE_UNIT], LOGROTATE_WINDOW_MIN))
+    except Unreadable:
+        failed, errors = False, []      # the unit's own state still counts
+    # A reboot clears systemd's failed state, so the journal counts too.
+    if failed or svc.state == 'failed':
+        for err in errors:
+            m = _LOGROTATE_DUPLICATE.match(err)
+            old = m and leftover_of(m.group(1), env.obsolete_logrotate(), LOGROTATE_DIR)
+            if old:
+                return Line(WAIT, label,
+                            f'the last run failed: {LOGROTATE_DIR}/{old} is a leftover copy of '
+                            f'{m.group(1)}.  This line clears at the next daily run.  '
+                            f'{FIX}sudo mv {LOGROTATE_DIR}/{old} /var/backups/')
+        why = errors[0][len('error: '):] if errors else 'no reason in the journal'
+        return Line(WAIT, label, f'the last run failed: {why}.  '
+                                 f'{RUN}sudo journalctl -u {LOGROTATE_UNIT}')
+    timer = env.service(LOGROTATE_TIMER)
+    if timer.state != 'active':
+        return Line(WAIT, label, f'{LOGROTATE_TIMER} is {timer.state}, so logs do not rotate.  '
+                                 f'{FIX}sudo systemctl enable --now {LOGROTATE_TIMER}')
+    return Line(OK, label, 'the last run had no errors')
+
+
+# ---------------------------------------------------------------------------
 # Uploads
 # ---------------------------------------------------------------------------
 
@@ -1807,6 +1901,7 @@ CHECKS: List[Tuple[str, Callable[[Env], Optional[Line]]]] = [
     ('storage', storage_line),
     ('archive', archive_line),
     ('services', services_line),
+    ('log rotation', logrotate_line),
     ('topology', topology_line),
     ('drift', drift_line),
     ('uploads', uploads_line),
