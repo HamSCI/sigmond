@@ -2,7 +2,7 @@
 
 > **Audience:** operator
 > **Status:** current
-> **Verified against:** sigmond fix/check-log-rotation on 2027-01-01 — code (lib/sigmond/commands/check.py), and a run on K9TRV-2
+> **Verified against:** sigmond de31a2a on 2027-01-01 — code (lib/sigmond/commands/check.py), and a run on K9TRV-2
 > **Canonical for:** what the log rotation check in `smd check` means
 
 Check id: `platform.log-rotation`
