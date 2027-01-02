@@ -10,7 +10,7 @@ what has run on real hardware.  A release that no station has yet installed says
 
 ---
 
-## sigmond v4.0 (draft)
+## sigmond v4.0 — blessed 2027-01-02
 
 Version 4 marks three changes since v3: a station's own web pages now serve the person who runs it, a
 new station has one guided path from first start to first upload, and each station holds its own
@@ -21,13 +21,14 @@ password.
 #### The station's web pages
 
 - **The pages on port 8000 start from the operator's questions.**  *Station* says in one sentence
-  whether the station works and what needs doing.  *Setup*, *Check*, *Clients*, *Timing*, *Science*
-  and *Listen* follow.  Each client has its own page: what it does, what it heard, what it stored and
-  what it sent.  Every page names the command that shows the same thing in a terminal.
+  whether the station works and what needs doing, and it leads to *Setup*, *Check* and the path of the
+  data.  *Science* holds a page for each thing the station measures: timing, WWV/H, WSPR, FT8 and FT4,
+  CODAR chirps, HFDL, the magnetometer, GRAPE and others.  *Contesting* and *Docs* complete the menu.
+  A page names the terminal command that shows the same thing, where one exists.
 - **Each client's page shows its rows as they come in,** the same rows `smd watch` prints, for WSPR,
   FT8/FT4, meteor scatter, CODAR chirps, HFDL and the magnetometer.  `sigmond-watch-feed.service`
   runs only while somebody has such a page open and ends a minute after the last one closes.  Six at
-  once took 141 MB on AC0G-B4.
+  once took 127 to 141 MB on AC0G-B4.
 - **Each client's page shows the path of its data**: received, decoded, stored, sent, arrived.
   `smd path` prints the same.  It counts what each step holds, so a step that loses data stands out.
 - **The pages give the station's grid square and never its exact position.**
@@ -91,8 +92,12 @@ password.
   receiver added without its own configuration used to record under its neighbour's name.
 - **One late transmitter no longer resets wspr-recorder's clock.**  The recorder judged its timing by
   the average of a cycle's spots.  It now takes the median, and only when most of the spots agree.
-- **hf-timestd records WWVB's arrival times and carrier phase,** and the *Timing* page charts both.
+- **hf-timestd records WWVB's arrival times and carrier phase,** and the *WWV/H* page charts both.
   `[wwvb] arrival_rows` turns the arrival times off.
+- **hf-timestd no longer reports WWV's tick as WWVH's.**  Both stations share four frequencies, and
+  most WWVH rows away from the Pacific were WWV heard twice.  Expect far fewer WWVH rows: on AC0G-B4
+  they fell from about 1,800 in 12 hours to 165, while WWV's rose a little.  Older WWVH rows stay as
+  they were.
 - **hf-timestd's measuring step uses about a quarter less CPU** for the same rows, and hfdl-recorder,
   chirp-recorder and hamsci-dsp each do less work for the same result.
 - **GRAPE packages carry the PSWS station and instrument numbers from the station's settings.**
@@ -110,17 +115,39 @@ password.
   not tell which of the two radiods the recorder used, so it did nothing (KFS-OMNI-SW, 2026-12-30).
 - **Leftover codar-sounder settings no longer fail every align** on a station without the program
   (WW0WWV, 2026-12-30).
+- **Align installs the contesting dashboard before it starts it.**  On a station built without our
+  image, align could start a dashboard whose files were downloaded but never installed (K9TRV-2,
+  2026-12-31).
+- **`smd check` reports a failed log rotation.**  One bad settings file fails it every night without
+  a word.  A machine upgraded to Ubuntu 26.04 can hold such a leftover, and the new line names the
+  repair.
 - **`smd validate` no longer prints latitude and longitude.**
 - **`smd admin release-list --write` follows the branch the catalog names.**  It read only a
   component's main, which for the contesting dashboard holds another program.
 
 ### How it was proven
 
-- *To be written at the bless: the image, nested, update and two bare-metal tests, and the 24-hour
-  canary on AC0G-B4 and SIGMA.*
-- AC0G-B4 has run the new pages, the live rows and `smd path` since 2026-12-31 12:52Z.
+- **The image builder's five tests passed by 2027-01-02** (sigmond 293dc41f, image builder
+  27afc34b).  It built the image and installed it from scratch inside a virtual machine.  It carried
+  a v3.103 station forward to v4.0, back, and forward again.  It installed sigmond from the install
+  page on a fresh Debian 13 and on a fresh Ubuntu 26.04.  None of those machines had a receiver.
+- **An earlier build of v4.0 passed the same tests, then failed on two stations.**  It ran 24 hours
+  on AC0G-B4 and SIGMA from 2026-12-31.  Every sample carried a time 0.3 s late, and the timing
+  tables almost stopped filling.  No other station received it.  sigmond had dated a reading of the
+  radio's clock by when it was handed over, 0.3 s after it arrived.  ka9q-python 3.34.1 and
+  hf-timestd bf0e98f7 correct that, and a new check counts the timing rows on each test station.
+- **The same two stations ran this build before the bless,** AC0G-B4 and SIGMA,
+  each from 2027-01-02 00:55 UTC.  Over the 12 hours from 01:00 to 13:00 UTC no file's time label
+  jumped on any of the 12 channels.  Each station wrote a timing solution every minute.  No service
+  failed or restarted, and the memory limit stopped nothing.  All 360 WSPR cycles from each station
+  reached wsprdaemon.org, and FT8 spots arrived for every minute.  SIGMA's network card dropped about
+  354,000 packets, as many as before this release; the cause is not known.
+- **The daily GRAPE job did not run in those 12 hours.**  Both stations held it back while the first
+  build's late times are dealt with.
+- AC0G-B4 ran trial copies of the new pages, the live rows and `smd path` from 12:52 UTC on 2026-12-31.  The
+  live rows first ran past their memory limit there; the fix is in this release.
 - A fresh install on Debian 13 followed the install page from an empty machine on 2026-12-31.  It
-  found four faults, all corrected here.  It had no receiver.
+  found four faults, all corrected here.
 
 ---
 
