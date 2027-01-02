@@ -212,6 +212,20 @@ kernel compacting memory behind radiod's back: `/etc/sysctl.d/99-sigmond-compact
 `/etc/tmpfiles.d/sigmond-thp.conf` sets transparent huge pages' defrag to `never`.  `smd doctor`
 reports any of these not in force.
 
+**On Ubuntu 26.04, an update can stop with "are the same file".**  The message reads
+`install: '…' and '/etc/systemd/system/<name>' are the same file`, and align then moves that part
+back and restarts nothing.  Ubuntu 26.04 carries a new `install` command that will not copy a file
+over a link to itself; Debian's replaces the link.  Remove the one link the message names, then
+align again:
+
+```bash
+sudo rm /etc/systemd/system/<name>
+smd align --apply
+```
+
+Another part may stop the same way; repeat the two commands with the name it gives.  Remove only
+the link named: nothing puts the others back.  sigmond v4.1 carries the repair for sigmond itself.
+
 Debian itself stays yours.  Update it as you would any machine you run; sigmond pins none of its
 packages.  After a kernel update, reboot as usual; radiod and the clients start on their own.
 
