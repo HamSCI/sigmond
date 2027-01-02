@@ -381,7 +381,10 @@ Each hour the heartbeat folds the events into the `integrity` block.
   v3.101).
 - VALID: no events, and every stage counted.
 
-The block joins the fleetboard's headline rollup.  A machine whose newest
+An INVALID hour makes the station's condition on the fleet board ATTENTION,
+with the words "lost samples in the last hour" (`lib/sigmond/condition.py`).
+
+The block also joins the envelope's own rollup.  A machine whose newest
 machine row says role `none`, or a station with no machine row and no radiod,
 reads n/a and stays out of the verdict.  Role `none` reads n/a only when the
 hour holds no event: a machine that lost its role but lost data first gets

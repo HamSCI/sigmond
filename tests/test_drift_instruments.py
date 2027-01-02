@@ -10,6 +10,8 @@ import json
 import os
 import sys
 import time
+
+import pytest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "lib"))
@@ -173,6 +175,23 @@ def test_magnetometer_stale_is_fault_missing_is_absent(tmp_path):
     assert ins.magnetometer_entries(dev_path=tmp_path / "gone",
                                     sysfs_root=tmp_path / "n", spool=spool,
                                     declared=False) == []
+
+
+@pytest.mark.parametrize("seen", [True, False])
+def test_an_absent_magnetometer_says_whether_it_was_ever_here(tmp_path, monkeypatch, seen):
+    out = ins.magnetometer_entries(dev_path=tmp_path / "gone", sysfs_root=tmp_path / "n",
+                                   spool=tmp_path, declared=True, seen_before=lambda: seen)
+    assert out[0]["detail"] == {"seen_before": seen}
+    # The live reader asks the record the drift report keeps.
+    from sigmond.drift import devices
+    asked = []
+    monkeypatch.setattr(devices, "seen_before", lambda name: asked.append(name) or seen)
+    monkeypatch.setattr(ins, "_mag_declared", lambda: True)
+    monkeypatch.setattr(ins.magnetometer_entries, "__kwdefaults__",
+                        dict(ins.magnetometer_entries.__kwdefaults__,
+                             dev_path=tmp_path / "gone", sysfs_root=tmp_path / "n"))
+    got = ins.station_readers()["magnetometer"]()
+    assert got[0]["detail"] == {"seen_before": seen} and asked == ["mag-recorder"]
 
 
 def test_magnetometer_found_by_usb_id(tmp_path):
