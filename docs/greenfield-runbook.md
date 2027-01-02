@@ -203,6 +203,9 @@ What `apply` already put in place (confirm via validate / the files):
   `net.core.rmem_max = 64 MiB`. ka9q-python requests 8 MiB SO_RCVBUF per socket
   (kernel doubles to 16 MiB); stock Debian's ~208 KiB clamps it and *every*
   multicast subscriber drops packets. Validate rule: `kernel_rcvbuf_adequate`.
+- **UDP early demux off** — the same file sets `net.ipv4.udp_early_demux = 0`. With it on,
+  the kernel can hand one recorder's multicast stream to another recorder on the same
+  port, and no counter shows it. `smd doctor` reports it as `udp-early-demux`.
 - **CPU affinity** — radiod pinned to its cores via systemd `CPUAffinity`
   drop-ins; all other services kept off them. Validate rule:
   `cpu_isolation_runtime`. (Worked example: radiod = cores 0,1; everything else

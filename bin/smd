@@ -19697,7 +19697,8 @@ def _compaction_findings(paths=None) -> list:
 
 def _rmem_findings() -> list:
     """The effective net.core.rmem_max or rmem_default below what sigmond's
-    99-sigmond-multicast.conf sets, naming the sysctl.d file that wins.
+    99-sigmond-multicast.conf sets, naming the sysctl.d file that wins, and
+    UDP early demux left on.
     Only where sigmond's own file is installed: a host without it is
     `smd apply`'s first job, and harmonize's kernel_rcvbuf_adequate rule
     reports it."""
@@ -19733,6 +19734,16 @@ def _rmem_findings() -> list:
         out.append(Finding('sigmond', kind,
                            f'{key} is {now}, below sigmond\'s {ours}: {where}; '
                            f'{fix}.  Services pick up the change at their next restart'))
+    demux = sysctl_rmem.live(sysctl_rmem.DEMUX_PROC)
+    if demux not in (None, sysctl_rmem.DEMUX_WANTED):
+        key = sysctl_rmem.EARLY_DEMUX
+        later = [p for p, k, _ in sysctl_rmem.overriding() if k == key]
+        fix = (f'edit {later[-1]}, which turns it on, then run sysctl --system' if later
+               else 'smd align --apply (or smd apply) turns it off')
+        out.append(Finding('sigmond', 'udp-early-demux',
+                           f'{key} is {demux}, sigmond wants {sysctl_rmem.DEMUX_WANTED}: the '
+                           f'kernel can hand one recorder\'s multicast stream to another '
+                           f'recorder on the same port; {fix}.  It takes effect at once'))
     return out
 
 

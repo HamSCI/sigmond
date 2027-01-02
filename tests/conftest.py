@@ -489,7 +489,7 @@ def _station_role_in_tmp(tmp_path, monkeypatch):
 @pytest.fixture(scope='session')
 def _healthy_sysctl_tree(tmp_path_factory):
     """One healthy sysctl.d tree for the whole session: sigmond's file
-    current, rmem_max 64 MiB, rmem_default 8 MiB.  Built once, since the
+    current, rmem_max 64 MiB, rmem_default 8 MiB, early demux off.  Built once, since the
     devbox's /tmp is a tmpfs with a fixed inode count."""
     from sigmond import sysctl_rmem
     root = tmp_path_factory.mktemp('no-host-sysctl')
@@ -498,6 +498,7 @@ def _healthy_sysctl_tree(tmp_path_factory):
     (d / sysctl_rmem.SIGMOND_CONF_NAME).write_text(sysctl_rmem.SIGMOND_CONF_TEXT)
     (root / 'rmem_max').write_text(f'{sysctl_rmem.CEILING}\n')
     (root / 'rmem_default').write_text(f'{sysctl_rmem.DEFAULT}\n')
+    (root / 'udp_early_demux').write_text(f'{sysctl_rmem.DEMUX_WANTED}\n')
     return root
 
 
@@ -515,6 +516,7 @@ def _no_host_sysctl(monkeypatch, _healthy_sysctl_tree):
     monkeypatch.setattr(sysctl_rmem, 'SYSCTL_CONF', root / 'sysctl.conf')
     monkeypatch.setattr(sysctl_rmem, 'RMEM_PROC', root / 'rmem_max')
     monkeypatch.setattr(sysctl_rmem, 'RMEM_DEFAULT_PROC', root / 'rmem_default')
+    monkeypatch.setattr(sysctl_rmem, 'DEMUX_PROC', root / 'udp_early_demux')
 
 
 # --- TMPDIR leak guard (ledger devbox-tmp-inode-exhaustion) ---------------

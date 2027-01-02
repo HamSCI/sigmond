@@ -183,6 +183,7 @@ You suspect…                       | Look at…
 ------------------------------------|----------
 Receiver socket buffer overflow     | `udp.rcvbuf_errors_rate`
 Socket buffer too small             | `udp.rcvbuf_errors_rate` AND `net.core.rmem_max`
+Stream handed to the wrong recorder | No counter moves.  `/proc/sys/net/ipv4/udp_early_demux` must read 0; a clean `tcpdump` proves nothing
 NIC ring saturation                 | `nics.<iface>.rx_missed_errors`, `rx_no_buffer_count`
 Wrong NIC counter? Check link speed | `nics.<iface>.multicast` should be increasing
 Softirq starving DSP thread         | `cpu_per_core[i].soft` for the NIC's IRQ core
