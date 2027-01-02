@@ -55,7 +55,9 @@ PAUSE_S = 0.02
 
 # The space cap (Rob, 2026-12-15): an unshipped row is never trimmed by age;
 # the queue is bounded by size instead.  A busy station queues ~60k FT rows a
-# day plus a few thousand WSPR/noise rows, so a week-long outage is tens of MB.
+# day plus a few thousand WSPR/noise rows, so a week-long outage stays well under
+# the cap.  Four busy receivers on one host queue ~5 GB a day (KFS-MAIN,
+# 2027-01-02): there, set PSK_RETENTION_MIN and WSPR_RETENTION_MIN to a few hours.
 # SINK_MAX_MB overrides.  Past the cap, shipped rows go first, then the oldest
 # unshipped ones, loudly, and the drop is recorded for `smd doctor`.
 DEFAULT_SINK_MAX_MB = 2048
@@ -523,10 +525,7 @@ def sink_used_bytes(db_path: str, opener: Optional[Opener] = None) -> int:
     DELETE frees pages at once, without a VACUUM shrinking the file."""
     conn = (opener or _default_opener)(db_path)
     try:
-        pc = conn.execute("PRAGMA page_count").fetchone()[0]
-        fl = conn.execute("PRAGMA freelist_count").fetchone()[0]
-        ps = conn.execute("PRAGMA page_size").fetchone()[0]
-        return int((pc - fl) * ps)
+        return _used(conn)
     finally:
         conn.close()
 
@@ -541,25 +540,50 @@ class CapReport:
     errors: List[str] = field(default_factory=list)
 
 
-def _drop_oldest(conn, where: str, params: list, cap: int, counts: Dict[str, int],
-                 batch: int = 500) -> None:
-    def used() -> int:
-        pc = conn.execute("PRAGMA page_count").fetchone()[0]
-        fl = conn.execute("PRAGMA freelist_count").fetchone()[0]
-        ps = conn.execute("PRAGMA page_size").fetchone()[0]
-        return (pc - fl) * ps
-    while used() > cap:
+def _used(conn) -> int:
+    pc = conn.execute("PRAGMA page_count").fetchone()[0]
+    fl = conn.execute("PRAGMA freelist_count").fetchone()[0]
+    ps = conn.execute("PRAGMA page_size").fetchone()[0]
+    return (pc - fl) * ps
+
+
+def _drop_oldest(conn, cap: int, rep: CapReport, clause: Callable[[], Tuple[str, list]],
+                 *, shipped_only: bool, batch: int = 500) -> None:
+    """Delete rows in queue order, ``batch`` at a time, until under ``cap``.
+
+    Walks the primary key once.  Ids are AUTOINCREMENT, so id order is the order
+    rows were queued; ordering by queued_at, which has no index, read and sorted
+    the whole sink for every batch (KFS-MAIN, 2026-12-31: 33 h on a 9.5 GB sink,
+    slower than the recorders filled it).
+
+    ``clause`` is asked again for every batch: hs-uploader keeps shipping during
+    a pass, and a row it has just shipped must not be reported as never uploaded.
+    """
+    last_id, batches = -1, 0
+    while _used(conn) > cap:
+        shipped, params = clause()
+        where = f"id > ? AND ({shipped})" if shipped_only else "id > ?"
+        args = [*params, last_id, *(params if shipped_only else []), batch]
         rows = conn.execute(
-            f"SELECT id, target_db, target_table FROM pending_uploads "
-            f"WHERE {where} ORDER BY queued_at, id LIMIT ?", [*params, batch]).fetchall()
+            f"SELECT id, target_db, target_table, ({shipped}) FROM pending_uploads "
+            f"WHERE {where} ORDER BY id LIMIT ?", args).fetchall()
         if not rows:
             return
         with conn:
             conn.executemany("DELETE FROM pending_uploads WHERE id = ?",
                              [(r[0],) for r in rows])
-        for _, db, tbl in rows:
+        for _, db, tbl, was_shipped in rows:
+            counts = rep.dropped_shipped if was_shipped else rep.dropped_unshipped
             k = f"{db}.{tbl}"
             counts[k] = counts.get(k, 0) + 1
+        last_id = rows[-1][0]
+        batches += 1
+        if batches % 200 == 0:          # keep the WAL file small, as execute_trim does
+            try:
+                conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+            except sqlite3.Error:
+                pass
+        time.sleep(PAUSE_S)
 
 
 def enforce_space_cap(
@@ -572,31 +596,32 @@ def enforce_space_cap(
 ) -> CapReport:
     """Bound the sink by size: past ``cap_bytes``, delete rows already shipped
     (oldest first), then -- only if still over -- the oldest unshipped rows,
-    logged at WARNING with per-target counts and recorded in DROP_RECORD_PATH."""
+    logged at WARNING with per-target counts and recorded in DROP_RECORD_PATH.
+    Without ``guard``, hs-uploader's progress is read afresh for every batch."""
     from sigmond.sink_shipped import has_local_column
     cap = int(cap_bytes if cap_bytes is not None else sink_cap_bytes())
     rep = CapReport(cap_bytes=cap)
     if not Path(db_path).exists():
         return rep
-    guard = guard if guard is not None else load_guard()
     conn = None
     try:
         conn = (opener or _default_opener)(db_path)
-        pc = conn.execute("PRAGMA page_count").fetchone()[0]
-        fl = conn.execute("PRAGMA freelist_count").fetchone()[0]
-        ps = conn.execute("PRAGMA page_size").fetchone()[0]
-        rep.used_before = (pc - fl) * ps
+        rep.used_before = _used(conn)
         if rep.used_before > cap:
-            gsql, gparams = guard.deletable_clause(local_column=has_local_column(conn))
-            _drop_oldest(conn, gsql, gparams, cap, rep.dropped_shipped)
-            _drop_oldest(conn, "1", [], cap, rep.dropped_unshipped)
+            local = has_local_column(conn)
+
+            def clause() -> Tuple[str, list]:
+                g = guard if guard is not None else load_guard()
+                return g.deletable_clause(local_column=local)
+
+            # The second walk takes what hs-uploader shipped during the first.
+            for shipped_only in (True, True, False):
+                _drop_oldest(conn, cap, rep, clause, shipped_only=shipped_only)
             try:
                 conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
             except sqlite3.Error:
                 pass
-        pc = conn.execute("PRAGMA page_count").fetchone()[0]
-        fl = conn.execute("PRAGMA freelist_count").fetchone()[0]
-        rep.used_after = (pc - fl) * ps
+        rep.used_after = _used(conn)
     except sqlite3.Error as exc:
         rep.errors.append(f"space cap on {db_path}: {exc}")
     finally:
