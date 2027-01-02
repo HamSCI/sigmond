@@ -77,7 +77,8 @@ Run the steps in this order.  Each step on B4 or the rig goes on the claude-bus 
    ./test-bare-metal.sh vN --system ubuntu-26.04
    ```
 
-7. **Canaries: AC0G-B4 and SIGMA,** for about a day.  B4 runs Proxmox (`smd align` in the VM,
+7. **Canaries: AC0G-B4 and SIGMA,** for 12 hours at least, across 01:00-11:00Z, when the daily and
+   nightly jobs run.  B4 runs Proxmox (`smd align` in the VM,
    `pm-align` on its host); SIGMA runs bare metal.  Each aligns to the candidate's manifest, copied
    from the rig.  No Release exists yet:
 
@@ -99,7 +100,15 @@ Run the steps in this order.  Each step on B4 or the rig goes on the claude-bus 
 
    Every line those tools print names the target `CANDIDATE vN (not blessed)`.  Watch what a
    release can break: services stable, no OOM kills, uploads arriving at wd30, timing healthy, an
-   align free of surprises.  A third canary joins only when B4 or SIGMA shows a problem.
+   align free of surprises.  Count the timing products too, 20 minutes after each align and again at
+   the verdict:
+
+   ```bash
+   ssh <station> 'sudo -n python3 -' < release/canary-timing.py
+   ```
+
+   v4.0's first canary labelled every sample 0.3 s late for a day and made almost no timing rows,
+   while every other check passed (2026-12-31).  A third canary joins only when B4 or SIGMA shows a problem.
 
 8. **A sigmond bug found on the way means a new candidate.**  Delete `release/frozen.toml`, fix the bug
    on main, write the list again (step 1), and build again from the fixed commit.  No tag exists yet, so none moves, and the

@@ -117,6 +117,27 @@ def test_align_enables_and_starts_what_became_standard(align):
     assert align.ran == [] and align.calls == ['on', 'on']
 
 
+@pytest.mark.parametrize('built,rc,installs,enabled', [
+    (False, 0, 1, True),        # K9TRV-2 2026-12-31: cloned by install.sh, never installed
+    (False, 1, 1, False),       # a failed install enables nothing
+    (True, 0, 0, True)])        # already built: no second install
+def test_align_installs_a_bare_clone_before_it_enables_it(
+        align, monkeypatch, tmp_path, built, rc, installs, enabled):
+    repo = tmp_path / 'suite/frc-contesting'
+    prog = repo / 'venv/bin/frc-dashboard'
+    (repo / 'deploy.toml').write_text(f'[build]\nproduces = ["{prog}"]\n')
+    if built:
+        prog.parent.mkdir(parents=True)
+        prog.write_text('')
+    seen = []
+    monkeypatch.setattr(align, '_align_install_and_repair', lambda r, b: seen.append(r) or rc)
+    align.topo(station_web=True, psk_recorder=True)
+    assert align.go() is bool(rc)
+    assert seen == [repo] * installs
+    assert load_topology(align.TOPOLOGY_PATH).is_enabled('frc-contesting') is enabled
+    assert bool(align.ran) is enabled
+
+
 @pytest.mark.parametrize('topo', [
     dict(station_web=True, psk_recorder=True, frc_contesting=False),
     dict(station_web=True, psk_recorder=False), dict(psk_recorder=True)])

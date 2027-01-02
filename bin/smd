@@ -12121,6 +12121,21 @@ def _align_standard_due() -> dict:
     return {n: w for n, w in due.items() if n not in local}
 
 
+def _align_never_built(repo: Path) -> bool:
+    """True when a program deploy.toml's ``[build] produces`` names does not
+    exist: the checkout is there, but its installer never ran.  sigmond's
+    install.sh clones the standard clients and leaves the install to `smd
+    install`, and to align a clone at the pinned commit is `current`."""
+    from sigmond.component_state import _produces_paths
+    import tomllib
+    try:
+        with open(repo / 'deploy.toml', 'rb') as f:
+            made = _produces_paths(tomllib.load(f))
+    except (OSError, ValueError, AttributeError):
+        return False
+    return any(not (repo / p).exists() for p in made)
+
+
 def _align_standard_clients(*, no_restart: bool, base='/opt/git/sigmond',
                             run=None) -> bool:
     """Enable and start each client that became standard here
@@ -12147,6 +12162,16 @@ def _align_standard_clients(*, no_restart: bool, base='/opt/git/sigmond',
     run = run or subprocess.run
     failed = False
     for name in due:
+        if _align_never_built(Path(base) / name):
+            # K9TRV-2, 2026-12-31: enabled from a bare clone, both FRC
+            # services failed for want of /usr/local/bin/frc-spot-store and
+            # frc-dashboard, and align called them started.
+            print(f'  {name}: cloned but never installed: running install.sh ...')
+            rc = _align_install_and_repair(Path(base) / name, base)
+            if rc:
+                print(f'  {name}: install.sh exited {rc}: not enabled')
+                failed = True
+                continue
         try:
             _topology_enable(name)
         except Exception as exc:

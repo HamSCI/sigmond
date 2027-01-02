@@ -97,7 +97,7 @@ password.
 - **hf-timestd's measuring step uses about a quarter less CPU** for the same rows, and hfdl-recorder,
   chirp-recorder and hamsci-dsp each do less work for the same result.
 - **GRAPE packages carry the PSWS station and instrument numbers from the station's settings.**
-- **`ka9q` works at the command line** (ka9q-python 3.34.0).  `ka9q monitor` plays a channel, and
+- **`ka9q` works at the command line** (ka9q-python 3.34.1).  `ka9q monitor` plays a channel, and
   every setting asked of radiod is checked against what radiod reports back.
 - **ka9q-web moves to 2.97.0**, with new controls and direct WAV recording.  It needs
   zlib's header files (`zlib1g-dev`); the install and the update fetch them where they are missing.
