@@ -292,6 +292,63 @@ def test_a_cap_drop_is_recorded_for_doctor(station, monkeypatch):
     assert data["at"].startswith("2026-12-10")
 
 
+def _big_rows(c, n):
+    """n unshipped-looking FT rows, one a minute, oldest first; returns ids."""
+    ids = []
+    for m in range(n, 0, -1):
+        t = NOW - timedelta(minutes=m)
+        ids.append(c.execute(
+            "INSERT INTO pending_uploads (target_db, target_table, payload_json, "
+            "queued_at) VALUES ('psk','spots',?,?)",
+            (json.dumps({"time": t.strftime("%Y-%m-%dT%H:%M:00Z"), "pad": "x" * 2000}),
+             t.isoformat())).lastrowid)
+    c.commit()
+    return ids
+
+
+def test_rows_shipped_during_a_cap_pass_are_not_reported_lost(station, monkeypatch):
+    """KFS-MAIN, 2026-12-30: a 19 h pass judged 62,000 rows by the progress it
+    read at its start, and reported spots that had reached the server as lost."""
+    monkeypatch.setattr(st, "PAUSE_S", 0)
+    monkeypatch.setattr(st, "DROP_RECORD_PATH", station["tmp"] / "sink-dropped.json")
+    _big_rows(station["conn"], 3000)
+    _cursor(station["w"], "sqlite:wspr.cycle",
+            (NOW - timedelta(minutes=2400)).strftime("%Y-%m-%dT%H:%M:00Z"))
+    loads = []
+
+    def load():
+        loads.append(1)
+        if len(loads) == 2:                     # hs-uploader catches up mid-pass
+            _cursor(station["w"], "sqlite:wspr.cycle", NOW.strftime("%Y-%m-%dT%H:%M:00Z"))
+        return _guard(station)
+
+    monkeypatch.setattr(st, "load_guard", load)
+    rep = st.enforce_space_cap(station["sink"], st.sink_used_bytes(station["sink"]) // 4)
+    assert rep.errors == [] and rep.used_after <= rep.cap_bytes
+    assert sum(rep.dropped_shipped.values()) > 600
+    assert rep.dropped_unshipped == {}
+    assert not (station["tmp"] / "sink-dropped.json").exists()
+
+
+def test_the_cap_walks_the_sink_once_and_never_sorts_it(station, monkeypatch):
+    monkeypatch.setattr(st, "PAUSE_S", 0)
+    monkeypatch.setattr(st, "DROP_RECORD_PATH", station["tmp"] / "sink-dropped.json")
+    _big_rows(station["conn"], 2000)
+    selects = []
+
+    def opener(path):
+        conn = sqlite3.connect(path)
+        conn.set_trace_callback(
+            lambda q: selects.append(q) if q.startswith("SELECT id") else None)
+        return conn
+
+    st.enforce_space_cap(station["sink"], 1, guard=_guard(station), opener=opener)
+    assert len(selects) > 3
+    for q in selects:
+        plan = " ".join(r[3] for r in station["conn"].execute("EXPLAIN QUERY PLAN " + q))
+        assert "TEMP B-TREE" not in plan and "rowid>" in plan, plan
+
+
 def test_default_cap_is_generous_and_env_overridable(monkeypatch):
     monkeypatch.delenv("SINK_MAX_MB", raising=False)
     assert st.sink_cap_bytes() >= 1024 * 1024 * 1024
