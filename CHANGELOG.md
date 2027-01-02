@@ -111,28 +111,33 @@ password.
   not tell which of the two radiods the recorder used, so it did nothing (KFS-OMNI-SW, 2026-12-30).
 - **Leftover codar-sounder settings no longer fail every align** on a station without the program
   (WW0WWV, 2026-12-30).
+- **Align installs the contesting dashboard before it starts it.**  On a station built without our
+  image, align could start a dashboard whose files were downloaded but never installed (K9TRV-2,
+  2026-12-31).
+- **`smd check` reports a failed log rotation.**  One bad settings file fails it every night without
+  a word.  A machine upgraded to Ubuntu 26.04 can hold such a leftover, and the new line names the
+  repair.
 - **`smd validate` no longer prints latitude and longitude.**
 - **`smd admin release-list --write` follows the branch the catalog names.**  It read only a
   component's main, which for the contesting dashboard holds another program.
 
 ### How it was proven
 
-- **The image builder's five tests passed on 2026-12-31** (sigmond 44781d86, image builder 27afc34b).
-  It built the image and installed it from scratch inside a virtual machine.  It carried a v3.103
-  station forward to v4.0, back, and forward again.  It installed sigmond from the install page on a
-  fresh Debian 13 and on a fresh Ubuntu 26.04.  None of those machines had a receiver.
-- **The first build failed both install tests.**  ka9q-web had begun to need `zlib1g-dev`, and sigmond
-  did not install it.  The second build, this one, does.  The nested test also stopped twice on checks
-  of its own that knew only version 3; the image needed no change for those.
-- **Two stations ran it before the bless,** AC0G-B4 from 2026-12-31 20:24 UTC and SIGMA from 20:32 UTC.
-  FILL-CANARY-RESULT
-- AC0G-B4 ran trial copies of the new pages, the live rows and `smd path` from 12:52 UTC that day.  The
+- **The image builder's five tests passed by FILL-TESTS-DATE** (sigmond 293dc41f, image builder
+  27afc34b).  It built the image and installed it from scratch inside a virtual machine.  It carried
+  a v3.103 station forward to v4.0, back, and forward again.  It installed sigmond from the install
+  page on a fresh Debian 13 and on a fresh Ubuntu 26.04.  None of those machines had a receiver.
+- **An earlier build of v4.0 passed the same tests, then failed on two stations.**  It ran 24 hours
+  on AC0G-B4 and SIGMA from 2026-12-31.  Every sample carried a time 0.3 s late, and the timing
+  tables almost stopped filling.  No other station received it.  sigmond had dated a reading of the
+  radio's clock by when it was handed over, 0.3 s after it arrived.  ka9q-python 3.34.1 and
+  hf-timestd bf0e98f7 correct that, and a new check counts the timing rows on each test station.
+- **The same two stations ran this build before the bless,** AC0G-B4 from FILL-B4-START and SIGMA
+  from FILL-SIGMA-START.  FILL-CANARY-RESULT
+- AC0G-B4 ran trial copies of the new pages, the live rows and `smd path` from 12:52 UTC on 2026-12-31.  The
   live rows first ran past their memory limit there; the fix is in this release.
 - A fresh install on Debian 13 followed the install page from an empty machine on 2026-12-31.  It
   found four faults, all corrected here.
-- **Known, and not fixed here:** on a station built without our image, align can start the contesting
-  dashboard when its files were downloaded but never installed (K9TRV-2, 2026-12-31).  `smd install
-  frc-contesting` puts it right.  The fix, sigmond #165, comes in the next release.
 
 ---
 
