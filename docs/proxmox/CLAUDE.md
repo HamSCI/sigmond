@@ -134,6 +134,9 @@ sigmond-host-vhost-cpu.sh remove          # undo; kernel threads at the next reb
   1.4 GHz. KFS runs its pair at 3.2 GHz (`HOUSEKEEPING_FREQ_KHZ` in the
   VM's `cpu-pin` hookscript); the split has not been tried at 1.4 GHz.
 - The two CPUs are still one physical core, so they share its execution units.
+- Run `remove` before giving the host's CPUs to the VM. Otherwise the split
+  refuses the new layout and host services stay on their old CPU until a
+  reboot.
 
 Inside the guest, `install.sh` pairs the existing xhci pin with
 `sigmond-guest-irq-affinity.service` (movable non-xhci IRQs + the unbound
