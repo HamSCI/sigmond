@@ -887,9 +887,15 @@ ok "Venv ready at $VENV_DIR"
 info "Installing sigmond systemd units → /etc/systemd/system/"
 for _unit in "$REPO_DIR"/systemd/sigmond-*.service "$REPO_DIR"/systemd/sigmond-*.timer "$REPO_DIR"/systemd/sigmond-*.path; do
     [[ -f "$_unit" ]] || continue
-    $SUDO install -m 0644 "$_unit" /etc/systemd/system/
+    _dst="/etc/systemd/system/${_unit##*/}"
+    # smd links a few of these units into this checkout (loopback-multicast,
+    # the timing and radiod watchdogs).  Debian's `install` replaces such a
+    # link; Ubuntu 26.04's (uutils) stops with "are the same file", and set -e
+    # then fails every align (K9TRV-exp, 2027-01-02).  So drop the link first.
+    if [[ -L "$_dst" ]]; then $SUDO rm -f "$_dst"; fi
+    $SUDO install -m 0644 "$_unit" "$_dst"
 done
-unset _unit
+unset _unit _dst
 ok "sigmond systemd units installed"
 
 # tmpfiles.d entries.  sigmond has exactly one today: the heartbeat spool
