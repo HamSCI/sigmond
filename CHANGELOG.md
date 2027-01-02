@@ -10,7 +10,7 @@ what has run on real hardware.  A release that no station has yet installed says
 
 ---
 
-## sigmond v4.0 — blessed FILL-DATE
+## sigmond v4.0 — blessed 2027-01-02
 
 Version 4 marks three changes since v3: a station's own web pages now serve the person who runs it, a
 new station has one guided path from first start to first upload, and each station holds its own
@@ -94,6 +94,10 @@ password.
   the average of a cycle's spots.  It now takes the median, and only when most of the spots agree.
 - **hf-timestd records WWVB's arrival times and carrier phase,** and the *WWV/H* page charts both.
   `[wwvb] arrival_rows` turns the arrival times off.
+- **hf-timestd no longer reports WWV's tick as WWVH's.**  Both stations share four frequencies, and
+  most WWVH rows away from the Pacific were WWV heard twice.  Expect far fewer WWVH rows: on AC0G-B4
+  they fell from about 1,800 in 12 hours to 165, while WWV's rose a little.  Older WWVH rows stay as
+  they were.
 - **hf-timestd's measuring step uses about a quarter less CPU** for the same rows, and hfdl-recorder,
   chirp-recorder and hamsci-dsp each do less work for the same result.
 - **GRAPE packages carry the PSWS station and instrument numbers from the station's settings.**
@@ -123,7 +127,7 @@ password.
 
 ### How it was proven
 
-- **The image builder's five tests passed by FILL-TESTS-DATE** (sigmond 293dc41f, image builder
+- **The image builder's five tests passed by 2027-01-02** (sigmond 293dc41f, image builder
   27afc34b).  It built the image and installed it from scratch inside a virtual machine.  It carried
   a v3.103 station forward to v4.0, back, and forward again.  It installed sigmond from the install
   page on a fresh Debian 13 and on a fresh Ubuntu 26.04.  None of those machines had a receiver.
@@ -132,8 +136,14 @@ password.
   tables almost stopped filling.  No other station received it.  sigmond had dated a reading of the
   radio's clock by when it was handed over, 0.3 s after it arrived.  ka9q-python 3.34.1 and
   hf-timestd bf0e98f7 correct that, and a new check counts the timing rows on each test station.
-- **The same two stations ran this build before the bless,** AC0G-B4 from FILL-B4-START and SIGMA
-  from FILL-SIGMA-START.  FILL-CANARY-RESULT
+- **The same two stations ran this build before the bless,** AC0G-B4 and SIGMA,
+  each from 2027-01-02 00:55 UTC.  Over the 12 hours from 01:00 to 13:00 UTC no file's time label
+  jumped on any of the 12 channels.  Each station wrote a timing solution every minute.  No service
+  failed or restarted, and the memory limit stopped nothing.  All 360 WSPR cycles from each station
+  reached wsprdaemon.org, and FT8 spots arrived for every minute.  SIGMA's network card dropped about
+  354,000 packets, as many as before this release; the cause is not known.
+- **The daily GRAPE job did not run in those 12 hours.**  Both stations held it back while the first
+  build's late times are dealt with.
 - AC0G-B4 ran trial copies of the new pages, the live rows and `smd path` from 12:52 UTC on 2026-12-31.  The
   live rows first ran past their memory limit there; the fix is in this release.
 - A fresh install on Debian 13 followed the install page from an empty machine on 2026-12-31.  It

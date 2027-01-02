@@ -2,7 +2,7 @@
 
 > **Audience:** operator
 > **Status:** current
-> **Verified against:** sigmond v4.0 (blessed FILL-DATE): the rig's bare-metal install tests follow this page word for word, on a fresh Debian 13 machine and a fresh Ubuntu 26.04 machine, for every release.
+> **Verified against:** sigmond v4.0 (blessed 2027-01-02): the rig's bare-metal install tests follow this page word for word, on a fresh Debian 13 machine and a fresh Ubuntu 26.04 machine, for every release.
 > **Canonical for:** installing sigmond on a machine you already run (no Proxmox)
 > **The other way:** to turn a dedicated mini-PC into a station from the Proxmox USB image (Proxmox
 > host plus a decoder VM), follow the appliance guide,
