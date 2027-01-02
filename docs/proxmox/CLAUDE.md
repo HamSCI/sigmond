@@ -106,6 +106,35 @@ was assumed to cover them:
   offset STEPPED") and lost a WSPR cycle.  host-apply leaves an active
   unit running; new arguments apply at the next boot.
 
+#### A CPU for the VM's network threads (opt-in)
+
+The VM's vhost-net threads carry every packet it sends or receives.
+host-apply puts them on the host's own CPU pair, together with host
+services, IRQs and kernel threads. On a VM that multicasts radio streams to
+other hosts, a burst of host work can hold a vhost thread up long enough to
+lose RTP packets. This was seen on KFS-OMNI-SW-PM (5560U). The sign is that
+recorders on other hosts log sample gaps within seconds of a host timer job,
+while recorders inside the VM log none.
+
+`scripts/proxmox/sigmond-host-vhost-cpu.sh`, run as root on the host, splits
+the pair. The last CPU carries only vhost threads; everything movable goes
+to the rest. Nothing installs it by default.
+
+```bash
+bash sigmond-host-vhost-cpu.sh status     # which CPU is which; changes nothing
+bash sigmond-host-vhost-cpu.sh install    # apply now, at boot and every 2 minutes
+sigmond-host-vhost-cpu.sh remove          # undo; kernel threads at the next reboot
+```
+
+- It takes the host's CPUs from `radiod-vm-fence`, and refuses a host with
+  fewer than two, a host that shares its CPUs with the VM
+  (`HOST_RESERVE_PAIRS=0`), and a running VM with no `affinity`.
+- All other host work then runs on one CPU thread of a 12- or 16-thread
+  Beelink, at the housekeeping clock. That defaults to the worker clock,
+  1.4 GHz. KFS runs its pair at 3.2 GHz (`HOUSEKEEPING_FREQ_KHZ` in the
+  VM's `cpu-pin` hookscript); the split has not been tried at 1.4 GHz.
+- The two CPUs are still one physical core, so they share its execution units.
+
 Inside the guest, `install.sh` pairs the existing xhci pin with
 `sigmond-guest-irq-affinity.service` (movable non-xhci IRQs + the unbound
 workqueue pool onto the non-radiod CPUs), and smd's radiod drop-ins now

@@ -65,6 +65,7 @@ state.
 | `host-discover.sh`            | scp'd to host (or run locally by host-setup, `--no-vm`) | Detects VMID, USB controllers, IOMMU groups, CPU. |
 | `host-apply.sh`               | scp'd to host (or run locally by host-setup) | Base: vfio/grub/initramfs. With VMID: hookscript + qm config. |
 | `host-verify.sh`              | scp'd to Proxmox host    | Post-reboot check that vfio-pci took ownership.        |
+| `sigmond-host-vhost-cpu.sh`   | ON the Proxmox host (root), by hand | Opt-in: one host CPU for the VMs' network threads only (`docs/proxmox/CLAUDE.md`). |
 | `cpu-pin-VMID.sh.template`    | Rendered into /var/lib/vz/snippets/ | Per-vCPU pin + per-pCPU freq pin (min==max) hookscript.|
 | `sigmond-install-resume.service` | Installed in /etc/systemd/system/ | Oneshot that resumes bootstrap after reboot.   |
 
