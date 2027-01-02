@@ -26,7 +26,7 @@ def _coord(call="AC0G-B4", grid="EM38ww"):
 
 
 def _rx888():
-    return {"type": "rx888", "model": "RX888 mk2", "state": "present"}
+    return {"type": "rx888", "model": "RX888 mk2", "state": "ok"}
 
 
 def _env(verdict="VALID", n_units=2, **over):
@@ -73,7 +73,7 @@ def test_row_columns_and_identity():
     row = status_row.build(_env(verdict="INVALID"), coord=_coord("AC0G-B4", "EM38ww"),
                            devices=[_rx888()], clients={"wspr-recorder": "active"})
     assert row["reporter_id"] == row["station"] == row["rx_call"] == "AC0G-B4"
-    assert row["verdict"] == "INVALID" and row["interval_sec"] == 300
+    assert row["verdict"] == "WORKING" and row["interval_sec"] == 300
     assert row["schema_version"] == 1 and row["rx_grid"] == "EM38ww"
     assert json.loads(row["blocks_json"])["doctor"]["age_s"] == 600
     assert json.loads(row["blocks_json"])["timing"]["age_s"] is None
@@ -85,10 +85,22 @@ def test_row_key_set_is_exactly_the_design_columns():
     assert set(_row()) == COLUMNS
 
 
-def test_verdict_is_one_of_the_four():
-    for v in heartbeat_schema.VERDICTS:
-        assert status_row.build(_env(verdict=v), coord=_coord(), devices=[],
-                                clients={})["verdict"] == v
+def test_verdict_is_the_condition_and_not_the_rollup():
+    for v in heartbeat_schema.VERDICTS:         # the doctor block and the rollup
+        row = status_row.build(_env(verdict=v), coord=_coord(), devices=[_rx888()], clients={})
+        assert row["verdict"] == "WORKING"
+        assert json.loads(row["blocks_json"])["doctor"]["verdict"] == v
+    row = status_row.build(_env(), coord=_coord(), clients={},
+                           devices=[{"type": "rx888", "model": "RX888", "state": "absent"}])
+    assert (row["verdict"], row["reason"]) == ("NOT_RECORDING", "RX888 missing")
+
+
+def test_housekeeping_rides_beside_the_blocks():
+    env = _env(verdict="INVALID")
+    env["blocks"]["doctor"]["data"] = {"findings": [{"kind": "ownership"}, {"kind": "untracked"}]}
+    row = status_row.build(env, coord=_coord(), devices=[_rx888()], clients={})
+    assert row["verdict"] == "WORKING"
+    assert json.loads(row["blocks_json"])["housekeeping"] == {"n": 2, "reason": "ownership, untracked"}
 
 
 def test_row_size_under_8kb():

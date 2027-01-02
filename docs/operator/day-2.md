@@ -912,6 +912,18 @@ to the fleet board, where your admin watches it
 (`CONTRIBUTING.md` [§10](../../CONTRIBUTING.md#10-fleet-situational-awareness--the-heartbeat-and-the-board);
 `interval_sec = 300` in the live config on both b4 and dasi002).
 
+The status row sums the station up in one word:
+
+| Word | What it means |
+|---|---|
+| `WORKING` | It records, and sigmond sees no fault. |
+| `ATTENTION` | It records, and something wants mending: a lost instrument, lost samples, stuck uploads, a full disk. The reason says what. |
+| `NOT_RECORDING` | The receiver has gone, or `radiod` does not run. |
+| `UNKNOWN` | Nothing tells sigmond whether it records. |
+
+Housekeeping, such as a file with the wrong owner, never changes the word.
+Run `smd doctor` to see it.
+
 Three things worth knowing:
 
 - **Availability is judged by arrival, not by self-report.** A station that

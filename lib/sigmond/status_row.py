@@ -1,7 +1,8 @@
 """The sigmondb.station_status row: one per five-minute heartbeat tick.
 
 ``build`` turns the tick's envelope into the row, using exactly the columns
-of the design (2026-12-23-station-status-design.md).  ``insert`` queues it
+of the design (2026-12-23-station-status-design.md).  Its verdict is the
+station's condition (``sigmond.condition``), not the envelope's rollup.  ``insert`` queues it
 through the hamsci sink; hs-uploader carries it to wsprdaemon-server.
 
 The tick spawns no subprocess.  Every source here reads files: the
@@ -135,6 +136,7 @@ def build(envelope: dict, *, coord, devices: list, clients: dict,
           cgroup_root: Path = CGROUP_ROOT) -> dict:
     """The station_status row for one tick.  Columns as in the design; the
     server adds sender, received_at and ingested_at."""
+    from . import condition
     from .coordination import station_designator
     from .drift import publish
     station = station_designator(coord)
@@ -142,11 +144,13 @@ def build(envelope: dict, *, coord, devices: list, clients: dict,
         from . import station_role
         role = station_role.role()
     role = role if role in ("full", "radiod-only") else "full"
-    rollup = envelope.get("rollup") or {}
-    verdict = rollup.get("verdict")
-    from .heartbeat_schema import VERDICTS
-    if verdict not in VERDICTS:
-        verdict = "INDETERMINATE"
+    services = _services(envelope, cgroup_root)
+    judged = condition.judge(envelope, devices=devices, clients=clients,
+                             services=services, role=role)
+    blocks = _blocks(envelope)
+    # Beside the blocks, whose own verdicts stay as the envelope has them.
+    blocks["housekeeping"] = {"n": len(judged["housekeeping"]),
+                              "reason": ", ".join(judged["housekeeping"])[:120]}
     grid6, _src = publish.position(coord)
     uptime = envelope.get("uptime_s")
     return {
@@ -159,11 +163,10 @@ def build(envelope: dict, *, coord, devices: list, clients: dict,
         "rx_grid": grid6,
         "uptime_s": int(uptime) if isinstance(uptime, (int, float)) else 0,
         "interval_sec": int(envelope.get("interval_sec") or 300),
-        "verdict": verdict,
-        "reason": str(rollup.get("reason") or "")[:300],
-        "blocks_json": _fit(_blocks(envelope), _BUDGET["blocks_json"]),
-        "services_json": _fit(_services(envelope, cgroup_root),
-                              _BUDGET["services_json"]),
+        "verdict": judged["verdict"],
+        "reason": judged["reason"],
+        "blocks_json": _fit(blocks, _BUDGET["blocks_json"]),
+        "services_json": _fit(services, _BUDGET["services_json"]),
         "devices_json": _fit(list(devices or []), _BUDGET["devices_json"]),
         "clients_json": _fit(dict(clients or {}), _BUDGET["clients_json"]),
         "timing_json": _fit(_timing(envelope), _BUDGET["timing_json"]),

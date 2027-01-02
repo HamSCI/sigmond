@@ -196,10 +196,13 @@ def _newest_sample_age(spool: Path, t: float) -> Optional[float]:
 def magnetometer_entries(*, dev_path: Path = MAG_DEV,
                          sysfs_root: Path = SYSFS_USB,
                          spool: Path = MAG_SPOOL, declared: bool = False,
+                         seen_before: Callable[[], bool] = lambda: False,
                          now: Callable[[], float] = time.time) -> list:
     """The RM3100 (its Pololu USB adapter, or the udev link): ok while
     samples arrive, fault when they stopped, unknown with none yet, absent
-    when the station runs mag-recorder (``declared``) but has no sensor."""
+    when the station runs mag-recorder (``declared``) but has no sensor.
+    An absent one says in ``detail`` whether it has recorded here before: the
+    fleet board alarms for a lost sensor, not for one never fitted."""
     serial, present = "", Path(dev_path).exists()
     for _name, rd in _usb_devices(sysfs_root):
         if (rd("idVendor").lower() == _POLOLU_VID
@@ -207,7 +210,8 @@ def magnetometer_entries(*, dev_path: Path = MAG_DEV,
             present, serial = True, rd("serial")
             break
     if not present:
-        return ([entry("magnetometer", "RM3100", "absent")]
+        return ([entry("magnetometer", "RM3100", "absent", "",
+                       {"seen_before": bool(seen_before())})]
                 if declared else [])
     age = _newest_sample_age(spool, now())
     if age is None:
@@ -295,6 +299,8 @@ def station_readers(*, coord=None, receivers=None) -> dict:
         from sigmond import sdr_map
         return sdr_map.instance_serials(coord=coord)
 
+    from .devices import seen_before
+
     def declared():
         try:
             return _mag_declared()
@@ -304,7 +310,8 @@ def station_readers(*, coord=None, receivers=None) -> dict:
     return {
         "rx888": lambda: rx888_entries(radiod_serials=radiod_serials()),
         "gpsdo": lambda: gpsdo_entries(),
-        "magnetometer": lambda: magnetometer_entries(declared=declared()),
+        "magnetometer": lambda: magnetometer_entries(
+            declared=declared(), seen_before=lambda: seen_before("mag-recorder")),
         "ts1": lambda: ts1_entries(),
         "kiwisdr": lambda: kiwisdr_entries(receivers or ()),
     }
